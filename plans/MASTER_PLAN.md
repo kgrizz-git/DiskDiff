@@ -1,0 +1,30 @@
+# DiskDiff — Master Plan
+
+**Status:** active (repo seeded 2026-12-07; no code yet)
+**Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (draft, awaiting user review) → `dev-docs/brainstorms/`.
+
+## Where we are
+
+Research, 21 product decisions, and a reviewed draft spec are done (in `dev-docs/`). This repo starts empty of code by design. Each step below begins **only on explicit user go-ahead** — finishing a step never auto-starts the next.
+
+## Steps
+
+| # | Step | Detail plan | Gate to proceed |
+|---|---|---|---|
+| 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/repo-setup.md` | User go |
+| 1 | Phase-0 spikes (+ exFAT GO/NO-GO) | `plans/phase-0-spikes.md` | Spec sign-off + user go |
+| 2 | Phase-1 MVP (scan-first foundation) | `plans/phase-1-mvp.md` | P0 GO + user go |
+| 3 | Phase-2 growth release + attribution | `plans/phase-2-growth-attribution.md` | P1 exit + user go |
+| 4 | Phase-3 speed & reach (optional) | `plans/phase-3-speed-reach.md` | P2 release + user go |
+| 5 | Repo polish: badges, docs, release hygiene | `plans/repo-polish.md` | Something real works + user go |
+
+Steps 1–4 track spec §7; each detail plan quotes its exit criteria from the spec rather than restating them.
+
+## Rules for the whole build
+
+1. **Decisions are binding.** `dev-docs/DECISIONS.md` Q1–Q21 + adjudications (FR-052 TM exclusion, DiskDiff name provisional). Deviation requires a new dated decision entry, never a silent edit.
+2. **Template seed is a menu, not a mandate.** Step 0 surveys `~/MyCode/project-seed-template` (private) and adopts single files with a written reason each — never bulk-copy directories. The template's own guidance says the same ("menu, not mandate"; "keep additions small").
+3. **Spec §7 exit criteria are the gates.** A phase is done when its exit checklist passes, verified by running things (perf gates, `du` agreement) — not by code existing.
+4. **Safety posture from day one of code:** local-only, Trash-only deletion, no auto-delete, current-user scope (spec §4/§6). No network code, no telemetry, no accounts — ever.
+5. **Repo polish comes last.** No badges, no release docs, no marketing copy until the app does something (step 5). The README disclaimer stays until the first real release.
+6. **Public repo, private development pace.** The GitHub repo is public from the start (user choice), but that changes nothing about review discipline: PRs, passing CI, and the `du`-agreement gate before merge.

@@ -1,0 +1,40 @@
+# scratch / local
+tmp/
+temp/
+*.log
+
+# python (tooling, hooks)
+.venv/
+__pycache__/
+.ruff_cache/
+
+# node (possible future frontend tooling)
+node_modules/
+
+# rust engine
+target/
+
+# swift / xcode
+build/
+DerivedData/
+*.xcuserdata/
+*.xcuserstate
+
+# local databases / test fixtures output
+*.sqlite3-journal
+
+# secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# OS
+.DS_Store
+._*
+
+# agent worktrees / state
+.worktrees/
+.agent-state/
