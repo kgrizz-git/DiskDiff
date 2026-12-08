@@ -20,6 +20,7 @@ A trustworthy, minimal repo: correct license, honest README, working hooks + CI 
    - `policies/security-baseline.md` — one-page security floor table.
    - `.github/dependabot.yml` — automated dep-update PRs.
    - `policies/changelog-conventions.md` — start `CHANGELOG.md` at Step 0, not at release.
+   - PR template (`.github/pull_request_template.md`, per template `pull_request_template`) — required from the first non-seed PR; branch protection means every change arrives as a PR, so the template must exist before Step 0 exits.
    Record the adopted list + reasons in the exit note; anything not listed above stays out until a phase plan asks for it.
 3. **README.** Expand the seed into: what/why (2 lines), status + screenshots-later note, dev prerequisites (Xcode, Rust toolchain; note SwiftLint/SwiftFormat are NOT on this machine — add an install decision), how to run tests (once they exist). Keep the not-for-public-use disclaimer until step 5.
 4. **AGENTS.md.** Grow the seed with: build commands, test commands, plan lifecycle (`plans/` → `plans/archive/`), changelog habit, a 3-line doc-freshness/ownership policy, and a concurrent-agents rule (one owner per path; no cross-agent edits; branch per agent; never merge without explicit instruction). Point, don't paste, where the template already says it well.
