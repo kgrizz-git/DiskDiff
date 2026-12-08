@@ -1,0 +1,31 @@
+# Step 2 — Phase-1A Scan Foundation (no baselines UI)
+
+**Status:** not started — blocked on P0 GO + user go
+**Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-036 (static), FR-040, FR-041–FR-045 as tagged; Q11 cold start.
+**Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
+
+## Goal
+
+Scan honestly and explore current state — no baseline acknowledgement UI, no history, no growth. The app answers "what is big" and "what's new" from a single complete scan. Persistence exists only as stored snapshots the UI does not yet compare.
+
+## Scope
+
+- Container selection (FR-052 TM exclusion arrives in 1B; 1A scans internal + user-picked attached volumes, TM destinations out of scope until 1B).
+- Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007).
+- Two-size list, created/modified/kind/depth/junk filters, bundle/noise rules (FR-008–FR-012, FR-025–FR-027, FR-029–FR-031).
+- Current-user permissions with per-directory remediation (FR-013); incomplete-scan banners, never silent omissions.
+- Cold-start "what's new" as the launch experience (FR-014).
+- Explain/provenance on every number (FR-036 static portion).
+- Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
+- SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer).
+- Test tooling wired from the first commit (cargo-llvm-cov or tarpaulin — decide + record; xccov for Swift); clippy `-D warnings`, `cargo fmt --check`, SwiftLint; coverage floors enforced on new code.
+
+## Notes for the implementer
+
+- Layout decision lives here: Rust engine crate + C ABI + CLI head from day one (spec §5.1, NFR-006); SwiftUI app contains presentation only. Decide crate/app names in this phase.
+- No treemap, no watcher, no auto-delete (deferred per Q5/Q6/Q19). No growth UI of any kind (Q11) — not even disabled columns.
+- Only complete scans back anything; partial/approximate results are labeled and cannot be sealed (FR-023 scan half).
+
+## Exit
+
+All 1A-scope FR obligations pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
