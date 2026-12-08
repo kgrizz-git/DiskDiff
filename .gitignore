@@ -16,11 +16,14 @@ target/
 
 # swift / xcode
 build/
+.build/
 DerivedData/
 *.xcuserdata/
 *.xcuserstate
+*.xcresult
 
 # local databases / test fixtures output
+*.sqlite3
 *.sqlite3-journal
 
 # secrets
@@ -38,3 +41,4 @@ credentials.json
 # agent worktrees / state
 .worktrees/
 .agent-state/
+.kilo/
