@@ -1,4 +1,4 @@
-# Step 4 — Phase-3 Speed & Reach (optional)
+# Step 5 — Phase-3 Speed & Reach (optional)
 
 **Status:** not started — blocked on P2 release + user go
 **Spec refs:** §7 Phase 3; FR-035, FR-050; decisions Q6, Q13(c), Q21.

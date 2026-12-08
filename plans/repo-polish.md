@@ -1,4 +1,4 @@
-# Step 5 — Repo Polish (after something real works)
+# Step 6 — Repo Polish (after something real works)
 
 **Status:** not started — blocked on working app + user go
 **Rule:** no badges, release docs, or marketing copy until the app does something (master plan rule 5).

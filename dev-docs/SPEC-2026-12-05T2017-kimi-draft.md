@@ -54,7 +54,7 @@ The working competitor survey from the brainstorms is directional, not a fresh m
 
 - **FR-001 (P1; Q1; V5, V18):** The volume picker and database must identify one disk by APFS container/physical-store UUID, with child volumes, and fall back to volume UUID on non-APFS. Mount paths are labels, never identity. A topology fixture with multiple APFS volumes must produce one selectable container.
 - **FR-002 (P1; Q1, Q10; V5, V6, V19):** APFS scanning must present one logical tree, fold Data/system roles into the container, follow firmlinks only as that logical tree, and never separately count `/` and `/System/Volumes/Data` or the sealed root snapshot. Tests must show no double counting.
-- **FR-003 (P1; Q2, Q10; V3, V4, V16, V23):** APFS and exFAT attached drives are release scope, HFS+ is provisional pending P0.5 fixtures (birthtime + topology; if unproven, HFS+ is excluded from v1 by recorded decision, never silently), and NTFS is best-effort only if free. SMB/NAS must not be offered as a supported scan target. exFAT support remains conditional on the Phase-0 GO gate.
+- **FR-003 (P1; Q2, Q10; V3, V4, V16, V23):** APFS and exFAT attached drives are release scope, HFS+ is provisional pending P0.4 fixtures (birthtime + topology; if unproven, HFS+ is excluded from v1 by recorded decision, never silently), and NTFS is best-effort only if free. SMB/NAS must not be offered as a supported scan target. exFAT support remains conditional on the Phase-0 GO gate.
 - **FR-004 (P1; Q2, Q17; V14–V16, V25):** Traversal must use bounded parallel directory work and bulk metadata (`getattrlistbulk` where supported) rather than a GUI walk or unconditional `readdir`+`stat` per entry. A slow directory must not block unrelated workers; fast passes omit xattrs/ACLs/FinderInfo until needed.
 - **FR-005 (P1; Q17; V15, V23):** Scans must show entries/bytes scanned, current subtree, unreadable/slow counts, and indeterminate progress when totals are unknown. Cancel must leave labeled partial results; persisted checkpoints must allow resume without presenting resumed/partial data as complete.
 - **FR-006 (P1; Q17; V16, V23):** On a scale cliff, DiskDiff must start an isolated background sub-scan with visible entry/throughput status, Continue and Skip controls, and already-collected partial results. It must never silently cap, sample as if complete, or hide a skipped subtree; Skip must be reflected in totals/provenance.
@@ -190,7 +190,7 @@ create table entries(
   name text, dev integer, ino integer, kind text,
   size_logical integer, size_ondisk integer,
   birth integer, mtime integer, ctime integer, birth_approx integer,
-  is_bundle_root integer, apple_double integer, sparse integer,
+  is_bundle_root integer, apple_double integer, sparse integer, dataless integer,
   nlink integer, mime_bucket text, cause text, cause_pack_version integer,
   alias_of_path text,
   primary key(snapshot_id, path)
@@ -205,7 +205,14 @@ create table moves(
   baseline_snapshot_id integer, current_snapshot_id integer,
   from_path text, to_path text, dev integer, ino integer,
   size_ondisk integer, mtime integer, confidence real,
+  engine_version text, schema_version text,
   primary key(baseline_snapshot_id, current_snapshot_id, from_path)
+);
+create table rollup_cache(
+  baseline_snapshot_id integer, current_snapshot_id integer,
+  engine_version text, schema_version text, excludes_json text,
+  computed_at integer, payload_json text,
+  primary key(baseline_snapshot_id, current_snapshot_id, engine_version, schema_version, excludes_json)
 );
 create table scan_issues(
   run_id integer, path text, kind text, detail text, skipped integer
@@ -256,8 +263,8 @@ No phase authorizes building now. Each begins only in this repo (`~/MyCode/DiskD
 - **P0.1 exFAT deep-directory GO/NO-GO (Q2; V16/V23):** reproduce a synthetic ~250k-entry exFAT directory; compare bulk metadata with `scandir`+`stat`; record duration, throughput, memory, cancel/resume behavior, and UI isolation. **GO requires** a complete-scan strategy without hours-long unbounded application behavior, bounded memory, unrelated subtrees completing independently, and honest background/Skip/partial semantics. Otherwise record NO-GO and return scope to the user before writing the production scan engine. Explicit NO-GO criterion: if bulk metadata is unavailable or ineffective on the reference fskit exFAT mount, that is NO-GO for claiming complete exFAT support — Skip controls do not rescue Q2's day-one-externals promise.
 - **P0.2 Rust scan/C ABI:** measure the real ~1.5–2 TB reference volumes, prove streaming callbacks and CLI parity, demonstrate Swift↔Rust C-ABI linkage from a test harness (headers alone do not prove it), and demonstrate a credible path to the two Phase-1 Q20 timing gates.
 - **P0.3 SQLite at 1M/5M rows:** measure insert, filter, top-40 folder delta, cache load, file/index sizes, and second-launch growth-card path. Exit with published results against <10 s and NFR-003 — including per-snapshot bytes/row and index sizes, so the FR-016 retention cadence can be fitted inside the ceiling — or a schema/budget decision before Phase 1. A per-container total alone does not exit this spike.
-- **P0.4 Topology/identity:** prove container-UUID discovery via IOKit / Device-Arbitration (parsing `diskutil` output is banned), firmlink dedup, hardlink accounting, APFS clone detection/dedup via clone-ID APIs (V5/V6/V12/V21), and exFAT inode remount-stability (record whether `st_ino` survives remount; on failure or doubt that filesystem is matching-disabled per FR-021).
-- **P0.5 TCC/distribution:** verify per-directory FDA behavior, bulk metadata on APFS/exFAT, and the intended signed/notarized entitlement profile. Produce a signed, notarized test build proving the entitlement profile end-to-end; the bundle ID freezes here (not in Step 5), since TCC identity and entitlements depend on it.
+- **P0.4 Topology/identity:** prove container-UUID discovery via IOKit / Device-Arbitration (parsing `diskutil` output is banned), firmlink dedup, hardlink accounting, APFS clone detection/dedup via clone-ID APIs (V5/V6/V12/V21), and exFAT inode remount-stability (record whether `st_ino` survives remount; on failure or doubt that filesystem is matching-disabled per FR-021). Add HFS+ birthtime/topology fixtures (source or synthesize a test medium; none exists in scope today).
+- **P0.5 TCC/distribution:** verify per-directory FDA behavior, bulk metadata on APFS/exFAT, NTFS read-only driver behavior (scan/Trash truthfulness; only-if-free), and the intended signed/notarized entitlement profile. Produce a signed, notarized test build proving the entitlement profile end-to-end; the bundle ID freezes here (not in Step 5), since TCC identity and entitlements depend on it.
 
 **Phase 0 exit:** all five reports exist; exFAT has an explicit GO; schema and size-floor implications are reviewed; the Q4 floor decision (OI-01/OI-02: provisional ~1 MiB vs floor+recent-N, informed by P0 measurements) is recorded here, not deferred to Phase 2; the per-snapshot storage budget is published; no unresolved correctness assumption is hidden behind “best effort.”
 
@@ -289,7 +296,7 @@ Add opt-in FSEvents launch-time/watcher hints, CSV/JSON report exports, saved vi
 | TCC/FDA or entitlements block complete scans (V7) | High | P0 distribution spike; per-path remediation; incomplete banner; no silent omissions or escalation. |
 | Inode reuse/move error creates ±18 GB artefacts | High | Q12 unique identity+size+mtime±2 s; ambiguity degrades to new+deleted; folder roll-up hard gate. |
 | Wrong suggestion deletes VM/media/in-flight work | High | Q19 suggestion+confirm every time; VM/media never suggestible; transient files protected; Trash-only and denylist. |
-| Sub-1 MiB floor loses new-file and move/gross fidelity | High | Provisional Q4 rollups labeled aggregate; exact total tests; spec-freeze Q4/recent-N review before growth claims. |
+| Sub-1 MiB floor loses new-file and move/gross fidelity | High | Provisional Q4 rollups labeled aggregate; exact total tests; P0-exit Q4 decision (OI-01/OI-02). |
 | DB loss/corruption destroys history | Medium | Cold-start birthtime recovery, transactional immutable snapshots, explicit export/import, no silent overwrite. |
 | SQLite history exceeds memory/disk/query budget | Medium | 1M/5M spike, floor, partial indexes, on-demand pair rollups, retention warnings, 2 GiB provisional ceiling. |
 | Rust/Swift C ABI complexity slows delivery | Medium | Narrow ABI, streaming protocol, CLI parity and P0 proof; keep platform adapters isolated. |
@@ -298,6 +305,9 @@ Add opt-in FSEvents launch-time/watcher hints, CSV/JSON report exports, saved vi
 | Snapshot/sealed volume duplication | Medium | Scan logical Data tree only; test sealed root; conditionally test local TM snapshots (V20 unobserved). |
 | Scope becomes a CleanMyMac clone | Medium | Advisor positioning; no auto-clean, accounts, resident v1 process, or space-only launch UX. |
 | `stat` shell-format confusion (`%B` vs `%b`, V1) | Low | Authoritative metadata comes from Rust/POSIX APIs, never parsed shell format strings. |
+| Removable-media ejection/remount mid-scan | Medium | Runs bind to container UUID plus mount identity; eject/remount invalidates the run (marked incomplete, resume re-validates) — never silently continue a scan across a remount (phantom deltas). |
+| Case-insensitive APFS collisions | Medium | Case-only renames in the same directory (`Foo`→`foo`) must match by identity, not path string; fixtures cover create-then-rename and rename-swap. |
+| Single-machine evidence | Low | All V-numbers come from one reference Mac; portable claims (exFAT cluster sizes, `getattrlistbulk` on fskit, TM attributes) must be re-verified on a second machine before release. |
 
 ## 9. Acceptance criteria
 
@@ -325,8 +335,8 @@ These are validation/follow-up items, not reopened Q1–Q21 decisions unless exp
 - **OI-08 — P0 exFAT gate:** record actual 250k-entry results and an explicit GO/NO-GO. `getattrlistbulk` availability was known (V25) but not exercised on the reference fskit exFAT mount. Explicit NO-GO criterion: bulk metadata unavailable or ineffective on fskit = NO-GO for complete exFAT support (P0.1).
 - **OI-09 — APFS clones:** V12 confirmed independent sparse files, not clone behavior. P0.4 must establish clone identification/accounting via clone-ID APIs (clone-ID is not the inode) before claiming exact totals on clone-heavy volumes.
 - **OI-10 — DB budget/retention:** validate or revise the provisional 2 GiB/container ceiling using real 1M/5M-row measurements; define decimation cadence fitted to the per-snapshot budget from P0.3, plus user warning/export flow, without silent pruning.
-- **OI-11 — NTFS/HFS+ coverage:** NTFS remains only-if-free; test whether read-only driver behavior is truthful for scanning/Trash. HFS+ needs birthtime/topology fixtures rather than assuming APFS behavior; filesystems P0.5 cannot cover truthfully are excluded from v1 by recorded decision (FR-003).
-- **OI-12 — Permission/distribution:** P0 must choose the least-privilege entitlement/notarization profile and verify external-volume bulk calls under it.
+- **OI-11 — NTFS/HFS+ coverage:** NTFS remains only-if-free; test whether read-only driver behavior is truthful for scanning/Trash. HFS+ needs birthtime/topology fixtures rather than assuming APFS behavior (P0.4 owns these, incl. sourcing a test medium — none exists in scope today); NTFS read-only behavior stays in P0.5; filesystems P0 cannot cover truthfully are excluded from v1 by recorded decision (FR-003).
+- **OI-12 — Permission/distribution:** P0 must choose the least-privilege entitlement/notarization profile and verify external-volume bulk calls under it. Developer ID already exists (verified 2026-12-08) — the notarization precondition is de-risked; remaining work is the entitlement profile plus hardened-runtime exceptions.
 - **OI-13 — Documentation follow-up:** the orchestrator owns the repo-guide summary update; this one-file drafting task intentionally touches no existing file.
 - **OI-14 — RESOLVED (user decision 2026-12-05):** Time Machine destination volumes are **excluded from the supported-target list by default** (FR-052), surfaced in an “excluded” picker section with the hardlink-semantics explanation and a per-volume opt-in override. Original concern: per-backup folders are hardlink farms and FR-009’s per-scan `(dev,ino)` dedupe assigns bytes only to the first-seen link, so one backup can look huge and later backups nearly empty despite technically correct whole-volume accounting.
 

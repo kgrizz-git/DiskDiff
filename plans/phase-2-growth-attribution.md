@@ -1,4 +1,4 @@
-# Step 3 — Phase-2 Growth Release + Attribution
+# Step 4 — Phase-2 Growth Release + Attribution
 
 **Status:** not started — blocked on 1B exit + user go
 **Spec refs:** §7 Phase 2; FR-016–FR-022, FR-028, FR-032–FR-034, FR-037–FR-040 (+ P2 portions of FR-051); decisions Q7, Q9, Q12, Q19.
@@ -11,7 +11,7 @@ The differentiator ships: second baseline + comparison selector, move detection,
 
 - **Move detection is load-bearing.** FR-021 (unique `(dev,ino)` + equal size + mtime ±2 s; inode-alone banned). Folder roll-ups (FR-020) ship only after move tests pass — per-item-only is an acceptable fallback, artefact-producing roll-ups are not.
 - **Attribution safety is release-blocking:** no VM/media suggestions ever (FR-039), in-flight files protected from Trash (FR-040), suggestion + explicit confirm every time (Q19/FR-044).
-- **Q4 floor reckoning (OI-01/OI-02).** Before freezing: re-examine ~1 MiB aggregation vs floor+recent-N carve-out using P0 measurements; sub-floor rows stay aggregate-labeled and can't back exact per-file move/gross claims.
+- **Q4 floor outcome (OI-01/OI-02, decided at P0 exit).** Implement the recorded decision (provisional ~1 MiB floor or floor+recent-N); sub-floor rows stay aggregate-labeled and can't back exact per-file move/gross claims.
 - Treemap (Q5) must have full accessible list parity (FR-034/NFR-004).
 
 ## Exit (spec §7, abbreviated)

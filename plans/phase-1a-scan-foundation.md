@@ -10,7 +10,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Scope
 
-- Container selection (FR-052 TM exclusion arrives in 1B; 1A scans internal + user-picked attached volumes, TM destinations out of scope until 1B).
+- Container selection: TM destination volumes are hard-excluded from the picker in 1A (no override UI yet — a P1 safety requirement must not wait for 1B); 1B adds the explained per-volume opt-in (FR-052). 1A otherwise scans internal + user-picked attached volumes.
 - Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007).
 - Two-size list, created/modified/kind/depth/junk filters, bundle/noise rules (FR-008–FR-012, FR-025–FR-027, FR-029–FR-031).
 - Current-user permissions with per-directory remediation (FR-013); incomplete-scan banners, never silent omissions.
