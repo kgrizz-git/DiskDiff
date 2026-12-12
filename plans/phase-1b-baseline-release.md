@@ -22,4 +22,4 @@ Turn honest scanning into a trustworthy instrument: explicit baselines, recovery
 
 ## Exit
 
-All P1-tagged obligations in 1B scope, applicable NFRs, and safety tests pass; cold-start/full-scan/`du`+`df` gates still pass with baselines present; coverage floors met repo-wide (1A thresholds). Growth-card gate remains N/A until Phase 2. This exit unblocks Phase 2.
+All P1-tagged obligations in 1B scope, applicable NFRs, and safety tests pass; cold-start/full-scan/`du`+`df` gates still pass with baselines present; coverage floors met repo-wide (1A thresholds); the pre-exit D1 review covers the new baseline/trust surfaces (no growth surfaces ship). Growth-card gate remains N/A until Phase 2. This exit unblocks Phase 2.
