@@ -1,4 +1,4 @@
-# Step 6 — Repo Polish (after something real works)
+# Step 6 — Repo Polish (after the v1 release)
 
 **Status:** not started — blocked on the v1 release (Phase-2 exit) + user go
 **Rule:** no badges, release docs, or marketing copy until the app does something (master plan rule 5).

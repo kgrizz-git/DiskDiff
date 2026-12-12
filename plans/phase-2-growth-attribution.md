@@ -9,7 +9,7 @@ The differentiator ships: second baseline + comparison selector, move detection,
 
 ## Notes for the implementer
 
-- **Move detection is load-bearing.** FR-021 (unique `(dev,ino)` + equal size + mtime ±2 s; inode-alone banned) — and only on filesystems the P0.4 capability-grade matrix rated full-confidence; restricted or matching-disabled filesystems fall back to new+deleted accounting. Folder roll-ups (FR-020) ship only after move tests pass — per-item-only is an acceptable fallback, artefact-producing roll-ups are not.
+- **Move detection is load-bearing.** FR-021 (unique `(dev,ino)` + equal size + mtime ±2 s; inode-alone banned) — and only on filesystems the P0.4 capability-grade matrix rated full-confidence; restricted or matching-disabled (the default per FR-021) filesystems fall back to new+deleted accounting. Folder roll-ups (FR-020) ship only after move tests pass — per-item-only is an acceptable fallback, artefact-producing roll-ups are not.
 - **Delta-header Explain/provenance (FR-036 delta portion):** owned here, not in 1B — every growth number carries its baseline, size basis, completeness, and exclusions.
 - **Attribution safety is release-blocking:** no VM/media suggestions ever (FR-039), in-flight files protected from Trash (FR-040), suggestion + explicit confirm every time (Q19/FR-044).
 - **Q4 floor outcome (OI-01/OI-02, decided at P0 exit).** Implement the recorded decision (provisional ~1 MiB floor or floor+recent-N); sub-floor rows stay aggregate-labeled and can't back exact per-file move/gross claims.

@@ -1,7 +1,7 @@
 # Step 3 — Phase-1B Baselines + Trust Extras (releasable MVP)
 
 **Status:** not started — blocked on 1A exit + user go
-**Spec refs:** §7 Phase 1 (1B slice); FR-015, FR-023 (seal half), FR-024, FR-036 (remainder — non-delta portions only; delta-header Explain is Phase 2), FR-045 (audit log + Restore), FR-046–FR-052 as tagged.
+**Spec refs:** §7 Phase 1 (1B slice); FR-015, FR-023 (seal half), FR-024, FR-045 (audit log + Restore), FR-046–FR-052 as tagged. (FR-036 has no 1B remainder — static portion is 1A, delta-header Explain is Phase 2.)
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split).
 
 ## Goal

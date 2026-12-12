@@ -43,4 +43,4 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 6. PR template owned by Step 0 only — **landed**: `plans/repo-setup.md` owns it; polish refines only (`plans/repo-polish.md` task 5).
 7. README-disclaimer timing unified to "first real release" — **landed**: `plans/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
 8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
-9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status.
+9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status/title. Note: the dated DECISIONS.md 2026-12-08 entry (g) "Bundle ID freezes at P0.5 (was Step 5)" refers to repo polish under pre-split numbering — left as the historical record; repo polish is now Step 6.
