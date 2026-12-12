@@ -8,7 +8,7 @@
 
 - `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` — design spec (draft, under review)
 - `dev-docs/DECISIONS.md` — the 21 decided product questions + later adjudications
-- `dev-docs/brainstorms/` — the two brainstorm documents behind the spec
+- `dev-docs/brainstorms/` — the two brainstorm documents behind the spec, plus the visual design directions (Graphite Instrument selected, `dev-docs/DECISIONS.md` D1)
 - `plans/MASTER_PLAN.md` — the build plan; start there
 
 ## Working in this repo

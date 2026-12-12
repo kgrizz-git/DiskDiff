@@ -1,7 +1,7 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
 **Status:** not started — blocked on P0 GO + user go
-**Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-036 (static), FR-040, FR-041–FR-045 as tagged; Q11 cold start.
+**Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
 ## Goal
@@ -18,14 +18,16 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Explain/provenance on every number (FR-036 static portion).
 - Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
 - SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer).
-- Test tooling wired from the first commit (cargo-llvm-cov or tarpaulin — decide + record; xccov for Swift); clippy `-D warnings`, `cargo fmt --check`, SwiftLint; coverage floors enforced on new code.
+- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage: cargo-llvm-cov `--fail-under-lines` (or tarpaulin — decide + record why) for Rust, xccov report threshold for Swift; **numeric floors defined and recorded in this plan before the first feature lands, ratcheting only upward afterward**; floors enforced on new code and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
 
 ## Notes for the implementer
 
 - Layout decision lives here: Rust engine crate + C ABI + CLI head from day one (spec §5.1, NFR-006); SwiftUI app contains presentation only. Decide crate/app names in this phase.
 - No treemap, no watcher, no auto-delete (deferred per Q5/Q6/Q19). No growth UI of any kind (Q11) — not even disabled columns.
 - Only complete scans back anything; partial/approximate results are labeled and cannot be sealed (FR-023 scan half).
+- **Visual design (D1):** implement per `BRAINSTORM-2026-12-12T1330-design-options-kimi.md` — Graphite Instrument. The shared product contract and the three "regardless of direction" decisions (provenance with every number, list row perfected first, ≥90% neutral surfaces) are normative for the presentation layer. **1A renders only the scan-state surfaces:** the 112 pt mono size column (fixed-width, right-aligned), the created-window pill (`Created · Last 7 days ▾`), `What's new` cold-start copy, the provenance line above the list (scan dates, size basis, completeness, exclusions, Explain — created-window provenance only; no baseline concepts), honest top-N status (`Top 500 of 1,024,441 matching entries`), `On disk` default with logical inspectable (FR-011), Hide-junk always visible with per-view default (FR-031), ≥4.5:1 contrast (targets ≥15:1 primary text), Reduce Transparency/Motion and Increase Contrast respected, 120–180 ms crossfade-only motion. **Deferred to Phase 2 — not 1B, which is still growth-free:** the 120 pt Δ / 108 pt rate / 88 pt responsibility columns, the historical `Since 5 Dec 2026 ▾` pill mode and its never-moving behavior (FR-032), the glyph+sign+text treatment for every delta, and the `What changed` card/copy — all owned by `plans/phase-2-growth-attribution.md`. Deviation needs a new dated DECISIONS.md entry. Copy style: plain language (`Created approximately`, never `snapshot differential`), per Graphite Option 1 §2.
+- **Design review checkpoint:** before 1A exit, the UI is re-reviewed against the design doc (tokens, type scale, density 30pt rows/52pt toolbar/34pt pill/220pt sidebar, motion 120–180ms crossfades, no count-ups) — the first of the per-phase D1 conformance reviews required by master plan rule 7. This is in addition to the spec gates, not a replacement for them.
 
 ## Exit
 
-All 1A-scope FR obligations pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
+All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI; the pre-exit D1 design conformance review (rule 7) is done. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.

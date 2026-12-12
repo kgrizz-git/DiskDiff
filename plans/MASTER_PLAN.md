@@ -17,7 +17,7 @@ Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done 
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
 | 4 | Phase-2 growth release + attribution | `plans/phase-2-growth-attribution.md` | 1B exit + user go |
 | 5 | Phase-3 speed & reach (optional) | `plans/phase-3-speed-reach.md` | P2 release + user go |
-| 6 | Repo polish: badges, docs, release hygiene | `plans/repo-polish.md` | Something real works + user go |
+| 6 | Repo polish: badges, docs, release hygiene | `plans/repo-polish.md` | v1 release shipped (Phase-2 exit) + user go |
 
 Steps 1–5 track spec §7; each detail plan quotes its exit criteria from the spec rather than restating them. (Phase 1 is split into independently-exitable 1A/1B per DeepSeek review 2026-12-08.)
 
@@ -29,3 +29,18 @@ Steps 1–5 track spec §7; each detail plan quotes its exit criteria from the s
 4. **Safety posture from day one of code:** local-only, Trash-only deletion, no auto-delete, current-user scope (spec §4/§6). No network code, no telemetry, no accounts — ever.
 5. **Repo polish comes last.** No badges, no release docs, no marketing copy until the app does something (step 6). The README disclaimer stays until the first real release.
 6. **Public repo, private development pace.** The GitHub repo is public from the start (user choice), but that changes nothing about review discipline: PRs, passing CI, and the `du`-agreement gate before merge.
+7. **Design direction (D1) is binding.** DiskDiff's visual system is **Graphite Instrument** per `dev-docs/brainstorms/BRAINSTORM-2026-12-12T1330-design-options-kimi.md` and DECISIONS.md D1. The brainstorm's shared product contract and its three "regardless of direction" decisions (provenance with every number; list row perfected first; ≥90% neutral surfaces) are normative for the SwiftUI presentation layer. **Every phase that ships UI gets a pre-exit D1 conformance review against the design doc** (1A: scan-state surfaces; 1B: baseline/trust surfaces; Phase 2: the historical pill, delta columns, "what changed" card, and treemap/list parity). Deviation requires a new dated decision entry, never a silent edit.
+
+## Plan repairs (Kimi plans review, 2026-12-12) — APPLIED
+
+All nine items from the review landed in the follow-up commit; kept here as the audit trail with where each now lives:
+
+1. FR-021 per-filesystem capability-grade matrix — **landed** as a P0.4 deliverable in `plans/phase-0-spikes.md` (full/restricted/matching-disabled; only full-confidence gets the move-match rule, now stated in `plans/phase-2-growth-attribution.md`).
+2. Name clearance before bundle-ID freeze — **landed**: P0.5 in `plans/phase-0-spikes.md` runs the OI-06 final checks before freezing; repo polish reduces to distribution-asset verification (`plans/repo-polish.md` task 6).
+3. Unowned obligations assigned — **landed**: FR-033 P1 portion + NFR-004 in `plans/phase-1a-scan-foundation.md`; FR-036 delta Explain in `plans/phase-2-growth-attribution.md`; FR-045 Restore in `plans/phase-1b-baseline-release.md`.
+4. Pre-split quality gates restored — **landed**: numeric coverage floors + ratchet + SwiftFormat + Xcode warnings-as-errors as inherited gates in both Phase-1 plans.
+5. Phase-1 exits reworded to spec §7 ("all P1-tagged obligations, applicable NFRs, and safety tests") — **landed** in both exits.
+6. PR template owned by Step 0 only — **landed**: `plans/repo-setup.md` owns it; polish refines only (`plans/repo-polish.md` task 5).
+7. README-disclaimer timing unified to "first real release" — **landed**: `plans/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
+8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
+9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status/title. Note: the dated DECISIONS.md 2026-12-08 entry (g) "Bundle ID freezes at P0.5 (was Step 5)" refers to repo polish under pre-split numbering — left as the historical record; repo polish is now Step 6.
