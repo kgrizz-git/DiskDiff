@@ -25,10 +25,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # required since the action's breaking update
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - name: Install gitleaks (pinned to the pre-commit hook rev)
+        run: |
+          VER=v8.21.2
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/${VER}/gitleaks_${VER#v}_linux_x64.tar.gz" | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/
+      # CLI scan of the checked-out tree: deterministic, no GitHub API
+      # dependency. Full git-history scanning is TruffleHog's job below.
+      - name: Scan working tree
+        run: gitleaks dir --no-banner --redact --exit-code 1
 
   trufflehog:
     name: Secret history scan — TruffleHog
