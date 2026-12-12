@@ -24,7 +24,7 @@ jobs:
     name: Secrets — gitleaks (working tree)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install gitleaks (pinned to the pre-commit hook rev)
         run: |
           VER=v8.21.2
@@ -39,7 +39,7 @@ jobs:
     name: Secret history scan — TruffleHog
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - uses: trufflesecurity/trufflehog@main
@@ -54,7 +54,7 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
           semgrep --config=p/owasp-top-ten \
                   --config=p/security-audit \
@@ -62,7 +62,7 @@ jobs:
                   --error \
                   .
         continue-on-error: true   # remove to gate on findings
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
         if: always()
         with:
           sarif_file: semgrep.sarif
@@ -71,7 +71,7 @@ jobs:
     name: Dependency audit — osv-scanner
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Pinned install so the audit never silently no-ops on a runner that
       # lacks the binary: an install failure fails the step, only actual
       # scan findings stay advisory.

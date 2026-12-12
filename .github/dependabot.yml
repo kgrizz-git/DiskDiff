@@ -7,3 +7,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7   # wait a week before opening update PRs (supply-chain prudence)
