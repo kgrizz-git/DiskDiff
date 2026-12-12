@@ -1,6 +1,6 @@
-# Step 6 — Repo Polish (after something real works)
+# Step 6 — Repo Polish (after the v1 release)
 
-**Status:** not started — blocked on working app + user go
+**Status:** not started — blocked on the v1 release (Phase-2 exit) + user go
 **Rule:** no badges, release docs, or marketing copy until the app does something (master plan rule 5).
 
 ## Goal
@@ -13,8 +13,8 @@ Make the public repo presentable without overstating maturity.
 2. **README for strangers:** screenshots/GIF of the "what changed" card, install options, 30-second tour, link to spec summary, honest limitations (exFAT caveats, TM opt-in, no Windows/NAS).
 3. **Docs pass:** `dev-docs/` stays as history; add short `docs/` (usage, FAQ, troubleshooting TCC/FDA, uninstall). Archive completed `plans/*` → `plans/archive/`.
 4. **Release hygiene:** versioning scheme, `CHANGELOG.md`, signed/notarized distribution story (spec NFR-008), GitHub release checklist.
-5. **Issue/PR templates**, contribution note (drive-by PRs welcome / not yet — decide here).
-6. **Final name check:** OI-06 follow-through — App Store Connect availability + USPTO TESS search before freezing bundle ID and distribution assets.
+5. **Issue templates**, contribution note (drive-by PRs welcome / not yet — decide here). The PR template was established in Step 0 (branch protection makes every change a PR) and is only refined here — not created.
+6. **Name follow-through:** OI-06 final checks (App Store Connect + USPTO TESS) already ran in P0.5 before the bundle-ID freeze — this step only verifies distribution assets use the frozen identity.
 
 ## Exit
 
