@@ -72,7 +72,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Scan lockfiles (advisory until Cargo.lock exists)
+      # Pinned install so the audit never silently no-ops on a runner that
+      # lacks the binary: an install failure fails the step, only actual
+      # scan findings stay advisory.
+      - name: Install osv-scanner (pinned v2.7.1)
+        run: |
+          VER=v2.7.1
+          curl -sSL "https://github.com/google/osv-scanner/releases/download/${VER}/osv-scanner_linux_amd64" -o osv-scanner
+          chmod +x osv-scanner
+          sudo mv osv-scanner /usr/local/bin/
+          osv-scanner --version
+      - name: Scan lockfiles (findings advisory until promoted per security baseline)
         run: |
           if ls Cargo.lock Package.resolved 2>/dev/null; then
             osv-scanner scan --recursive . || echo "::warning ::osv-scanner findings — advisory (promote to gate per security baseline)"

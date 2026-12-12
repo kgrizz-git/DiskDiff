@@ -9,11 +9,13 @@ Usage (pre-commit wires this automatically):
   python hooks/scripts/check_doc_freshness.py [file ...]
 
 Exit codes: 0 = pass, 1 = hard violation (missing marker in required path,
-or doc is hard-stale). Soft warnings are printed but do not block.
+or doc is hard-stale), or any soft warning when POLICY_WARN_AS_ERROR=1 (CI).
+Soft warnings otherwise print without blocking.
 
 Environment variables:
   POLICY_FRESHNESS_WARN_DAYS   days before soft warning (default 180)
   POLICY_FRESHNESS_HARD_DAYS   days before hard block  (default 365)
+  POLICY_WARN_AS_ERROR         set to 1 to treat soft warnings as errors (CI parity)
 """
 
 from __future__ import annotations
@@ -138,7 +140,10 @@ def main() -> int:
     for e in all_errors:
         print(f"[doc-freshness] ERROR {e}", file=sys.stderr)
 
-    return 1 if all_errors else 0
+    # POLICY_WARN_AS_ERROR mirrors the other policy scripts: soft staleness
+    # warnings block in CI, where the hooks run strict.
+    warn_as_error = os.getenv("POLICY_WARN_AS_ERROR", "0") == "1"
+    return 1 if all_errors or (warn_as_error and all_warnings) else 0
 
 
 if __name__ == "__main__":
