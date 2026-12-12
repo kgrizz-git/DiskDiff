@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: trufflesecurity/trufflehog@main
+      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           path: ./
           base: ${{ github.event.repository.default_branch }}
@@ -84,8 +84,20 @@ jobs:
           osv-scanner --version
       - name: Scan lockfiles (findings advisory until promoted per security baseline)
         run: |
-          if ls Cargo.lock Package.resolved 2>/dev/null; then
-            osv-scanner scan --recursive . || echo "::warning ::osv-scanner findings — advisory (promote to gate per security baseline)"
-          else
+          # Package.resolved lives inside the .xcodeproj bundle, so search,
+          # don't ls the root. Exit codes: 0 clean, 1 findings (advisory here),
+          # anything else is a tool failure and must fail the job.
+          LOCK=$(find . -maxdepth 4 \( -name Cargo.lock -o -name Package.resolved \) -print -quit)
+          if [ -z "$LOCK" ]; then
             echo "::notice ::No dependency lockfiles yet — osv-scanner activates in Phase 1."
+            exit 0
+          fi
+          set +e
+          osv-scanner scan --recursive --file "$LOCK"
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "::warning ::osv-scanner findings — advisory (promote to gate per security baseline)"
+          else
+            exit "$code"
           fi

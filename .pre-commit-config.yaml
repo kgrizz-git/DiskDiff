@@ -24,7 +24,7 @@ repos:
         language: python
         types: [file]
         pass_filenames: true
-        description: "Enforces file-size caps (soft 600 / hard 1000 lines, 5 MB binary)."
+        description: "Enforces file-size caps (soft 600 / hard 1000 lines; docs 1000/2000; 5 MB binary)."
 
       - id: check-doc-freshness
         name: "policy: doc freshness"

@@ -1,6 +1,6 @@
 # .github/dependabot.yml — adopted from template (repo-setup task 2).
-# GitHub Actions ecosystem now; cargo/ package-ecosystem entries activate
-# when Cargo.toml / Package.swift land in Phase 1.
+# GitHub Actions ecosystem only for now; cargo and SwiftPM entries are added
+# in Phase 1 when those manifests exist (adding empty entries now is dead config).
 version: 2
 updates:
   - package-ecosystem: github-actions

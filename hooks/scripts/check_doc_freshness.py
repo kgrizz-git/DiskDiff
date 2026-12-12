@@ -95,7 +95,7 @@ def check(filepath: str) -> tuple[list[str], list[str]]:
         if is_required(path):
             errors.append(
                 f"{filepath}: missing 'Last reviewed: YYYY-MM-DD' marker. "
-                "Required in policies/, templates/, inventory/, and root agent docs."
+                "Required in dev-docs/, plans/, and root agent docs for this repo (template defaults: policies/, templates/, inventory/)."
             )
         return errors, warnings
 
@@ -107,7 +107,11 @@ def check(filepath: str) -> tuple[list[str], list[str]]:
 
     age = (TODAY - reviewed).days
 
-    if age > HARD_DAYS:
+    if age < 0:
+        warnings.append(
+            f"{filepath}: Last reviewed {reviewed} is in the future; check the marker."
+        )
+    elif age > HARD_DAYS:
         errors.append(
             f"{filepath}: Last reviewed {reviewed} ({age} days ago) "
             f"exceeds hard limit of {HARD_DAYS} days. "

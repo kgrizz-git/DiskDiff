@@ -25,7 +25,7 @@ Related to #issue_number
 - [ ] CI green (fast + slow lanes)
 
 ## Policy Compliance
-- [ ] File size limits respected (soft 600 / hard 1000 lines)
+- [ ] File size limits respected (source soft 600 / hard 1000 lines; docs 1000/2000)
 - [ ] No hardcoded secrets
 - [ ] Plan/decision records updated where required (plans/, DECISIONS.md)
 - [ ] Changelog updated (harness/internal work goes under Internal)

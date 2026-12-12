@@ -31,8 +31,8 @@ Arrive with Phase-1 code — the Rust crate and Xcode app names are decided in `
 ```bash
 pre-commit run --all-files                                  # all policy + secret hooks
 pre-commit run gitleaks --all-files                         # secret scan only
-python hooks/scripts/check_file_size.py <files>             # caps (soft-gated locally)
-POLICY_WARN_AS_ERROR=1 python hooks/scripts/check_file_size.py <files>   # caps as CI runs them
+python3 hooks/scripts/check_file_size.py <files>             # caps (soft-gated locally)
+POLICY_WARN_AS_ERROR=1 python3 hooks/scripts/check_file_size.py <files>   # caps as CI runs them
 ```
 
 ## Adopted tooling (template survey, `plans/repo-setup.md` task 2)
@@ -50,4 +50,4 @@ Single files adopted from `~/MyCode/project-seed-template`, each with its reason
 | `.github/pull_request_template.md` | Required from the first non-seed PR (branch protection makes every change a PR) |
 | changelog convention (public + `### Internal` split) | Started at Step 0 so harness work is recorded from the first commit |
 
-Not adopted, deliberately: medical/PHI strict gate family, structural sensitive-data gates (no config exists — inert), ruff (no Python app code), shellcheck (no shell yet), yamlfmt, Semgrep-as-hook (it lives in the security lane instead).
+Not adopted, deliberately: medical/PHI strict gate family, structural sensitive-data gates (no config exists — inert), ruff (no Python app code), shellcheck (no shell yet), yamlfmt, Semgrep-as-hook (it lives in the security lane instead). The template's `policies/*.md` prose companions (file-size/counts, plans-and-todos, doc-freshness, security-baseline, changelog) are not copied either — their numeric rules live in the hook scripts and AGENTS.md rule 6, and duplicating prose would create two sources of truth.
