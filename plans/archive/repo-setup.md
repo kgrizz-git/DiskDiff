@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-12
 
-**Status:** not started (skeleton README/AGENTS/.gitignore exist; this plan finishes the job)
+**Status:** complete — exit verified on PR #2 (2026-12-12); archived to `plans/archive/`
 **Spec refs:** Q14 (open-source v1), Q18, Q21; spec NFR-001, NFR-008, §6.
 **Review input:** Step 5 + Kilo hygiene reviews, 2026-12-08 (both: security lane, macOS CI, coverage, caps, harness gaps).
 

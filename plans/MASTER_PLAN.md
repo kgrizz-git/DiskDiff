@@ -13,7 +13,7 @@ Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done 
 
 | # | Step | Detail plan | Gate to proceed |
 |---|---|---|---|
-| 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/repo-setup.md` | User go |
+| 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/archive/repo-setup.md` (complete) | Done 2026-12-12 (PR #2) |
 | 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Spec sign-off + user go |
 | 2 | Phase-1A scan foundation (no baselines UI; independently exitable) | `plans/phase-1a-scan-foundation.md` | P0 GO + user go |
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
