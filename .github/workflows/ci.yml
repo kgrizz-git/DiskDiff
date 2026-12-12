@@ -43,7 +43,7 @@ jobs:
 
   slow:
     name: Slow lane — build/test/lint/coverage (Phase-1-activating)
-    runs-on: macos-14   # xcodebuild test requires a macOS runner
+    runs-on: macos-latest   # xcodebuild test requires a macOS runner
     steps:
       - uses: actions/checkout@v4
       - name: Activate when Rust engine exists

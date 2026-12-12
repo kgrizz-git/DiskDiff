@@ -1,4 +1,4 @@
-<!-- markdownlint-disable-file MD041 -->
+<!-- markdownlint-disable-file MD041 MD022 MD032 -->
 ## Description
 Brief description of changes made in this PR.
 
