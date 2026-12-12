@@ -1,0 +1,75 @@
+# .github/workflows/security.yml — DiskDiff security slow lane
+#
+# Adopted from ~/MyCode/project-seed-template/ci/examples/security.yml per
+# plans/repo-setup.md task 2. Runs on PRs to main AND weekly. Does not block
+# the fast lane; findings are advisory (SARIF upload) until the team promotes
+# them to gates per the security-baseline policy. Rust dependency audit uses
+# osv-scanner (cargo-audit alternative); both are in the plan.
+
+name: Security
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 1"   # Mondays at 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write   # for SARIF upload
+
+jobs:
+  gitleaks:
+    name: Secrets — gitleaks (working tree)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  trufflehog:
+    name: Secret history scan — TruffleHog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          extra_args: --only-verified
+
+  semgrep:
+    name: SAST — Semgrep (OWASP Top 10)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          semgrep --config=p/owasp-top-ten \
+                  --config=p/security-audit \
+                  --sarif --output=semgrep.sarif \
+                  --error \
+                  .
+        continue-on-error: true   # remove to gate on findings
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
+
+  osv-scanner:
+    name: Dependency audit — osv-scanner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan lockfiles (advisory until Cargo.lock exists)
+        run: |
+          if ls Cargo.lock Package.resolved 2>/dev/null; then
+            osv-scanner scan --recursive . || echo "::warning ::osv-scanner findings — advisory (promote to gate per security baseline)"
+          else
+            echo "::notice ::No dependency lockfiles yet — osv-scanner activates in Phase 1."
+          fi

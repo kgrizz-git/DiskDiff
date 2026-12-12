@@ -1,0 +1,81 @@
+# .github/workflows/ci.yml — DiskDiff CI (fast lane + Phase-1-activating slow lane)
+#
+# Adopted from the template ci/README.md lane model (see plans/repo-setup.md
+# task 5). Two lanes:
+#   Fast lane (<5 min, ubuntu): the same policy hooks as pre-commit, run with
+#     POLICY_WARN_AS_ERROR=1 so soft gates block in CI the way they block locally.
+#   Slow lane (macOS runner — xcodebuild requires it): cargo test, xcodebuild
+#     test, clippy -D warnings, SwiftLint, coverage gates. These jobs are
+#     PATH-GUARDED: they skip (green) until Phase-1 code exists and activate
+#     automatically when Cargo.toml / the Xcode project land. Explicitly
+#     Phase-1-activating per repo-setup task 5 — no dead config.
+# The security slow lane (TruffleHog history / Semgrep / osv-scanner) lives in
+# security.yml per the repo-setup adoption list.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: Fast lane — policy hooks (mirrors pre-commit, strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pre-commit
+        run: pip install pre-commit
+      - name: Run all hooks with soft-gates-as-errors
+        # POLICY_WARN_AS_ERROR=1 promotes file-size/doc-freshness/TODO soft
+        # warnings to blocking failures in CI (hooks stay soft locally).
+        env:
+          POLICY_WARN_AS_ERROR: "1"
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  slow:
+    name: Slow lane — build/test/lint/coverage (Phase-1-activating)
+    runs-on: macos-14   # xcodebuild test requires a macOS runner
+    steps:
+      - uses: actions/checkout@v4
+      - name: Activate when Rust engine exists
+        id: rust
+        run: |
+          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::notice ::No Cargo.toml yet — cargo/clippy/coverage jobs activate in Phase 1 (repo-setup task 5)."; fi
+      - name: cargo test
+        if: steps.rust.outputs.present == 'true'
+        run: cargo test --workspace
+      - name: clippy -D warnings
+        if: steps.rust.outputs.present == 'true'
+        run: cargo clippy --workspace -- -D warnings
+      - name: cargo fmt --check
+        if: steps.rust.outputs.present == 'true'
+        run: cargo fmt --all --check
+      - name: coverage (cargo-llvm-cov, fail-under per Phase-1 plan)
+        if: steps.rust.outputs.present == 'true'
+        run: |
+          cargo install cargo-llvm-cov --locked || true
+          cargo llvm-cov --workspace --fail-under-lines 0
+      - name: Activate when Xcode project exists
+        id: xcode
+        run: |
+          if ls *.xcodeproj >/dev/null 2>&1 || ls *.xcworkspace >/dev/null 2>&1; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::notice ::No Xcode project yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (repo-setup task 5)."; fi
+      - name: xcodebuild test
+        if: steps.xcode.outputs.present == 'true'
+        run: |
+          SCHEME=$(xcodebuild -list -json | python3 -c "import json,sys; print(json.load(sys.stdin)['project']['schemes'][0])")
+          xcodebuild test -scheme "$SCHEME" -destination 'platform=macOS'
+      - name: SwiftLint
+        if: steps.xcode.outputs.present == 'true'
+        run: swiftlint lint --strict
+      - name: SwiftFormat check
+        if: steps.xcode.outputs.present == 'true'
+        run: swiftformat --lint .

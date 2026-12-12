@@ -1,5 +1,7 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
+Last reviewed: 2026-12-12
+
 **Status:** not started — blocked on P0 GO + user go
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).

@@ -1,5 +1,7 @@
 # DiskDiff — Master Plan
 
+Last reviewed: 2026-12-12
+
 **Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 under user review; no code yet)
 **Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, awaiting user sign-off) → `dev-docs/brainstorms/`.
 

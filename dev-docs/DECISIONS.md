@@ -1,5 +1,7 @@
 # Decision Log — Large File Finder
 
+Last reviewed: 2026-12-12
+
 **Date:** 2026-12-05
 **Source:** user answers to §9 ("Open questions for the user") of `BRAINSTORM-2026-12-05T1400-step5.md` (batch 1: Q1–Q7, batch 2: Q8–Q21, both 2026-12-05). Recommendations are Step 5's unless noted.
 **Status:** Q1–Q21 all decided 2026-12-05 — open-question phase complete. Next: design/spec (on the user's go).
@@ -29,6 +31,7 @@
 | Q21 Baseline sync | **Decided — per recommendation, simplified** | (a) Never sync; per-machine baselines ("for now") | Multi-machine case already covered by Q13(b) export/import; cloud sync stays a non-goal |
 
 **Carry-forward flags for the spec:**
+
 - Q4: re-examine the size floor vs Step 5's option (c) (floor + recent-N carve-out) at the P0 exit decision — the "what's new among small files" feature depends on it.
 - Q7: the move/rename confidence bar (Q12) is now a **prerequisite** for shipping the folder roll-up view, not just a nice-to-have.
 - Q8: the mtime fallback only fires on rare missing-birthtime cases (e.g. network mounts); the spec should mark those rows as "approximate" rather than presenting mtime as birthtime.
@@ -44,3 +47,4 @@
 | 2026-12-05 | OI-06 — DiskDiff name collision | **Provisional clear — name stays DiskDiff** | No macOS disk-usage competitor found (App Store/GitHub/web). Prior art is unrelated: Apache AppleCommander internal Java class, generic code identifiers, dormant Windows sync tool. Final App Store Connect + USPTO TESS checks still required before freeze |
 | 2026-12-08 | DeepSeek whole-repo review fold-in (spec rev) | **Spec draft revised; no Q-decisions changed** | (a) AC4 rewritten: exclusion-aware `du` procedure + `df` cross-check; exFAT empty-dir exclusion by rule. (b) Q4 floor decision moved to P0 exit (was spec-freeze). (c) NFR-003/FR-016 reconciled via P0.3 per-snapshot budget; cadence narrows by decision if it cannot fit. (d) FR-021 filesystem capability grading (full/restricted/disabled); P0.4 adds remount-stability test + IOKit container-UUID proof (diskutil parsing banned). (e) FR-052 dual TM detector (`tmutil` insufficient alone). (f) HFS+ provisional pending P0.4 fixtures or excluded by decision. (g) Bundle ID freezes at P0.5 (was Step 5). (h) Schema: `alias_of_path`, `cause_pack_version`, `(snapshot,birth)` index, versioned attribution packs, WAL single-writer. (i) P0.1 explicit fskit NO-GO criterion; P0.2 C-ABI linkage proof; P0.5 signed notarized test build. Coherence note: alleged FR-016/017 Phase-1 range does not exist in current text (exit already reads "all P1-tagged obligations"). Phase-plan mirroring done in 131baeb (P0 proofs, Q4 timing, 1A/1B split); residual cleanup (stale copies, step titles, schema columns, TM hard-exclusion in 1A) in the follow-up commit. |
 | 2026-12-12 | D1 — Visual design direction | **Graphite Instrument** (of three options in `BRAINSTORM-2026-12-12T1330-design-options-kimi.md`) | Kimi K3.1 Pro brainstorm, 2026-12-12. Scored on the doc's 8-criterion rubric (friendly, modern, sleek, clean, not busy, dark, readable, trust/precision): Graphite 39/40, Midnight Briefing 36/40, Vector Console 34/40. The shared product contract and the three "regardless of direction" decisions are normative for the SwiftUI presentation layer. Plain-language copy reinforced (already specified in Graphite Option 1 §2); light theme deferred (dark-only v1). Deviation requires a new dated entry here. |
+| 2026-12-12 | D2 — License (Q14 follow-through) | **MIT License** (`LICENSE` added at repo setup) | Q14 decided open-source v1 without naming a license. MIT chosen per the repo-setup criteria: App Store compatible, maximally auditable with least friction; patent grant unnecessary for a local-only utility (Apache-2.0's extra grant rejected as premature), GPLv3 conflicts with App Store distribution norms. Deviation requires a new dated entry here. |

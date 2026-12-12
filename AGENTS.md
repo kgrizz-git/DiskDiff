@@ -1,13 +1,17 @@
 # AGENTS.md — DiskDiff
 
+Last reviewed: 2026-12-12
+
 ## Purpose
 
 DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whose differentiator is trustworthy growth/delta tracking with attribution. This repo is days old: spec draft under review, no source code yet.
 
 ## Layout
 
-- `dev-docs/` — spec, decision log, brainstorms (copied from the research repo; see `dev-docs/README.md`). Read-only reference; update only deliberately.
-- `plans/` — `MASTER_PLAN.md` plus one detailed plan per phase. Plans move to `plans/archive/` when complete.
+- `dev-docs/` — spec, decision log, brainstorms (see `dev-docs/README.md`). Reference material; update only deliberately.
+- `plans/` — `MASTER_PLAN.md` plus one detailed plan per phase (0, 1A, 1B, 2, 3, and repo-setup/polish). Completed plans move to `plans/archive/`; a plan's `Status:` header carries its lifecycle state (not started → in progress → complete/abandoned).
+- `hooks/scripts/` — policy check scripts wired by `.pre-commit-config.yaml` (adopted from the template seed).
+- `CHANGELOG.md` — public entries; harness/internal work under `### Internal` (see the changelog convention).
 - `tmp/` — scratch work (gitignored).
 
 ## Working rules
@@ -17,3 +21,33 @@ DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whos
 3. **Spec changes need a decision record.** If implementation forces a spec deviation, record it in `dev-docs/DECISIONS.md` (new dated entry) and flag it — never silently diverge.
 4. **Verify, don't guess.** Empirical checks on this Mac beat assumptions (the spec's V-table exists because of this).
 5. **Keep it small.** Prefer minimal diffs; no bulk scaffolding. The template seed repo (`~/MyCode/project-seed-template`, private) is a menu, not a mandate — adopt single files with a reason, never copy whole directories.
+6. **Doc freshness and ownership.** Durable docs (`README.md`, `AGENTS.md`, everything in `dev-docs/` except date-prefixed SPEC drafts and `brainstorms/`, and every `plans/*.md`) carry a `Last reviewed: YYYY-MM-DD` marker near the top; the marker asserts re-read accuracy as of that date (180-day soft / 365-day hard staleness gates, enforced by `hooks/scripts/check_doc_freshness.py`). Re-read before bumping — bumping without reading defeats the policy.
+7. **Concurrent agents: one owner per path.** Multiple agents never edit the same file in one working tree — branch per agent, keep file ownership disjoint, and never merge anything without an explicit user instruction (reviews are read-only and run against a committed tree).
+
+## Build and test commands
+
+Arrive with Phase-1 code — the Rust crate and Xcode app names are decided in `plans/phase-1a-scan-foundation.md`, and the real commands (`cargo test`, `xcodebuild test -scheme …`) will be recorded here then. Until code exists, the harness commands are:
+
+```bash
+pre-commit run --all-files                                  # all policy + secret hooks
+pre-commit run gitleaks --all-files                         # secret scan only
+python hooks/scripts/check_file_size.py <files>             # caps (soft-gated locally)
+POLICY_WARN_AS_ERROR=1 python hooks/scripts/check_file_size.py <files>   # caps as CI runs them
+```
+
+## Adopted tooling (template survey, `plans/repo-setup.md` task 2)
+
+Single files adopted from `~/MyCode/project-seed-template`, each with its reason:
+
+| File | Why |
+|---|---|
+| `.pre-commit-config.yaml` | The local gate the plan promised; enumerated hook ids, soft-gates locally, strict in CI |
+| `hooks/scripts/check_file_size.py` | Numeric line/byte caps enforced in hooks AND CI, never prose-only |
+| `hooks/scripts/check_doc_freshness.py` | Staleness gates for the doc tree (paths extended to `dev-docs/` + `plans/` for this repo; SPEC drafts/brainstorms exempt — they carry their own dating) |
+| `hooks/scripts/check_todo_limits.py` | Caps living backlog files before they become zombie checklists |
+| `.github/workflows/ci.yml` + `.github/workflows/security.yml` | Two-lane CI per the template lane table + the security slow lane (TruffleHog history, Semgrep, osv-scanner) |
+| `.github/dependabot.yml` | Automated Actions updates |
+| `.github/pull_request_template.md` | Required from the first non-seed PR (branch protection makes every change a PR) |
+| changelog convention (public + `### Internal` split) | Started at Step 0 so harness work is recorded from the first commit |
+
+Not adopted, deliberately: medical/PHI strict gate family, structural sensitive-data gates (no config exists — inert), ruff (no Python app code), shellcheck (no shell yet), yamlfmt, Semgrep-as-hook (it lives in the security lane instead).

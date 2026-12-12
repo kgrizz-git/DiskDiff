@@ -1,0 +1,35 @@
+<!-- markdownlint-disable-file MD041 -->
+## Description
+Brief description of changes made in this PR.
+
+## Type of Change
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Breaking change
+- [ ] Documentation update
+- [ ] Plan/decision update
+- [ ] Harness/CI change
+
+## Related Issues
+Fixes #issue_number
+Related to #issue_number
+
+## Changes Made
+- Bullet point describing major changes
+- Include file names and sections modified
+
+## Testing / Verification
+- [ ] Tests added/updated (Phase 1+)
+- [ ] Manual verification performed (state what you ran)
+- [ ] pre-commit run --all-files green
+- [ ] CI green (fast + slow lanes)
+
+## Policy Compliance
+- [ ] File size limits respected (soft 600 / hard 1000 lines)
+- [ ] No hardcoded secrets
+- [ ] Plan/decision records updated where required (plans/, DECISIONS.md)
+- [ ] Changelog updated (harness/internal work goes under Internal)
+- [ ] Design direction D1 respected for any UI surface
+
+## Reviewer Focus Areas
+Specific areas where reviewers should focus (spec/decision coherence, safety posture, harness impact).

@@ -1,5 +1,7 @@
 # Step 4 — Phase-2 Growth Release + Attribution
 
+Last reviewed: 2026-12-12
+
 **Status:** not started — blocked on 1B exit + user go
 **Spec refs:** §7 Phase 2; FR-016–FR-022, FR-028, FR-032–FR-034, FR-036 (delta Explain/provenance portion), FR-037–FR-040 (+ P2 portions of FR-051); decisions Q7, Q9, Q12, Q19.
 

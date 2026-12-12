@@ -1,5 +1,7 @@
 # Step 1 — Phase-0 Spikes (throwaway)
 
+Last reviewed: 2026-12-12
+
 **Status:** not started — blocked on spec sign-off + user go
 **Spec refs:** §7 Phase 0 (P0.1–P0.5), §5.2, NFR-003; decisions Q2, Q3, Q4 (decided here, not Phase 2).
 **Review input:** DeepSeek review 2026-12-08 (P0 proof gaps, Q4 timing).

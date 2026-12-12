@@ -1,0 +1,9 @@
+# .github/dependabot.yml — adopted from template (repo-setup task 2).
+# GitHub Actions ecosystem now; cargo/ package-ecosystem entries activate
+# when Cargo.toml / Package.swift land in Phase 1.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
