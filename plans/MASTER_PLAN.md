@@ -17,7 +17,7 @@ Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done 
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
 | 4 | Phase-2 growth release + attribution | `plans/phase-2-growth-attribution.md` | 1B exit + user go |
 | 5 | Phase-3 speed & reach (optional) | `plans/phase-3-speed-reach.md` | P2 release + user go |
-| 6 | Repo polish: badges, docs, release hygiene | `plans/repo-polish.md` | Something real works + user go |
+| 6 | Repo polish: badges, docs, release hygiene | `plans/repo-polish.md` | v1 release shipped (Phase-2 exit) + user go |
 
 Steps 1–5 track spec §7; each detail plan quotes its exit criteria from the spec rather than restating them. (Phase 1 is split into independently-exitable 1A/1B per DeepSeek review 2026-12-08.)
 
@@ -31,18 +31,16 @@ Steps 1–5 track spec §7; each detail plan quotes its exit criteria from the s
 6. **Public repo, private development pace.** The GitHub repo is public from the start (user choice), but that changes nothing about review discipline: PRs, passing CI, and the `du`-agreement gate before merge.
 7. **Design direction (D1) is binding.** DiskDiff's visual system is **Graphite Instrument** per `dev-docs/brainstorms/BRAINSTORM-2026-12-12T1330-design-options-kimi.md` and DECISIONS.md D1. The brainstorm's shared product contract and its three "regardless of direction" decisions (provenance with every number; list row perfected first; ≥90% neutral surfaces) are normative for the SwiftUI presentation layer. Deviation requires a new dated decision entry, never a silent edit.
 
-## Open plan repairs (Kimi plans review, 2026-12-12 — recorded, not yet applied)
+## Plan repairs (Kimi plans review, 2026-12-12) — APPLIED
 
-Recorded here per the deferred-items rule; each needs its own edit when the user goes:
+All nine items from the review landed in the follow-up commit; kept here as the audit trail with where each now lives:
 
-1. P0.4 gains an explicit per-filesystem capability-grading-matrix output (FR-021; spec:80) — owner: `plans/phase-0-spikes.md`.
-2. Name clearance (App Store Connect + USPTO TESS, OI-06) moves **into P0.5, before the bundle-ID freeze**; removed from repo polish — owners: `plans/phase-0-spikes.md`, `plans/repo-polish.md`.
-3. Unowned obligations get explicit owners: FR-033 P1 list, FR-036 delta Explain (Phase 2), FR-045 Restore, NFR-004 ≥10k-row virtualization/VoiceOver/keyboard — owners: 1A / 1B / phase-2 plans.
-4. Restore the pre-split quality gates as inherited commitments in 1A and 1B: numeric coverage floors + ratchet rule, SwiftFormat, Xcode warnings-as-errors (lost in the 1A/1B split) — owners: `plans/phase-1a-scan-foundation.md`, `plans/phase-1b-baseline-release.md`.
-5. Phase-1 exits reworded to spec §7 wording ("all P1-tagged obligations, applicable NFRs, and safety tests") — owners: both Phase-1 plans.
-6. PR template owned by Step 0 only; polish keeps issue templates/refinement — owners: `plans/repo-setup.md`, `plans/repo-polish.md`.
-7. README-disclaimer timing unified to "until the first real release" (currently disagrees three ways) — owners: `plans/repo-setup.md` (task 3), `plans/MASTER_PLAN.md` (rule 5 — both a disagreeing statement and the canonical target), `plans/repo-polish.md` (exit); `README.md` carries the disclaimer text but no timing statement.
-8. OI-13 zombie resolves or is deleted from the spec OI list — owner: `dev-docs/SPEC-*.md`.
-9. Step 6 gate strengthened to "actual v1 release exists" (currently "something real works") — owner: `plans/repo-polish.md`.
-
-(Landed in this commit: dev-docs/README provenance refresh — DeepSeek 2026-12-08 revision + design doc noted.)
+1. FR-021 per-filesystem capability-grade matrix — **landed** as a P0.4 deliverable in `plans/phase-0-spikes.md` (full/restricted/matching-disabled; only full-confidence gets the move-match rule, now stated in `plans/phase-2-growth-attribution.md`).
+2. Name clearance before bundle-ID freeze — **landed**: P0.5 in `plans/phase-0-spikes.md` runs the OI-06 final checks before freezing; repo polish reduces to distribution-asset verification (`plans/repo-polish.md` task 6).
+3. Unowned obligations assigned — **landed**: FR-033 P1 portion + NFR-004 in `plans/phase-1a-scan-foundation.md`; FR-036 delta Explain in `plans/phase-2-growth-attribution.md`; FR-045 Restore in `plans/phase-1b-baseline-release.md`.
+4. Pre-split quality gates restored — **landed**: numeric coverage floors + ratchet + SwiftFormat + Xcode warnings-as-errors as inherited gates in both Phase-1 plans.
+5. Phase-1 exits reworded to spec §7 ("all P1-tagged obligations, applicable NFRs, and safety tests") — **landed** in both exits.
+6. PR template owned by Step 0 only — **landed**: `plans/repo-setup.md` owns it; polish refines only (`plans/repo-polish.md` task 5).
+7. README-disclaimer timing unified to "first real release" — **landed**: `plans/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
+8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
+9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status.

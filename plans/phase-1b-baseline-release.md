@@ -1,7 +1,7 @@
 # Step 3 — Phase-1B Baselines + Trust Extras (releasable MVP)
 
 **Status:** not started — blocked on 1A exit + user go
-**Spec refs:** §7 Phase 1 (1B slice); FR-015, FR-023 (seal half), FR-024, FR-036 (remainder), FR-046–FR-052 as tagged.
+**Spec refs:** §7 Phase 1 (1B slice); FR-015, FR-023 (seal half), FR-024, FR-036 (remainder — non-delta portions only; delta-header Explain is Phase 2), FR-045 (audit log + Restore), FR-046–FR-052 as tagged.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split).
 
 ## Goal
@@ -17,9 +17,9 @@ Turn honest scanning into a trustworthy instrument: explicit baselines, recovery
 - Size-floor rollups implemented per the P0-exit Q4 decision (FR-049).
 - Online-only P1 portion: detect + label dataless items, truthful on-disk totals (FR-051).
 - TM destination exclusion with explained per-volume opt-in (FR-052).
-- Audit-log surfacing for the Trash actions 1A started recording.
-- Coverage floors met repo-wide and gated in slow-lane CI (defined in 1A).
+- Trash audit log surfaced for the actions 1A started recording, with best-effort Restore and disclosed restore failures (FR-045).
+- Quality gates inherited unchanged from 1A and enforced in slow-lane CI: repo-wide coverage floors under the 1A numeric thresholds and ratchet rule, clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint.
 
 ## Exit
 
-All 1B-scope FR obligations pass; cold-start/full-scan/`du`+`df` gates still pass with baselines present; coverage floors met repo-wide. Growth-card gate remains N/A until Phase 2. This exit unblocks Phase 2.
+All P1-tagged obligations in 1B scope, applicable NFRs, and safety tests pass; cold-start/full-scan/`du`+`df` gates still pass with baselines present; coverage floors met repo-wide (1A thresholds). Growth-card gate remains N/A until Phase 2. This exit unblocks Phase 2.

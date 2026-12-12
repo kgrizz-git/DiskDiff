@@ -1,7 +1,7 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
 **Status:** not started — blocked on P0 GO + user go
-**Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-036 (static), FR-040, FR-041–FR-045 as tagged; Q11 cold start.
+**Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
 ## Goal
@@ -18,7 +18,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Explain/provenance on every number (FR-036 static portion).
 - Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
 - SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer).
-- Test tooling wired from the first commit (cargo-llvm-cov or tarpaulin — decide + record; xccov for Swift); clippy `-D warnings`, `cargo fmt --check`, SwiftLint; coverage floors enforced on new code.
+- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage: cargo-llvm-cov `--fail-under-lines` (or tarpaulin — decide + record why) for Rust, xccov report threshold for Swift; **numeric floors defined and recorded in this plan before the first feature lands, ratcheting only upward afterward**; floors enforced on new code and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
 
 ## Notes for the implementer
 
@@ -30,4 +30,4 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Exit
 
-All 1A-scope FR obligations pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
+All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
