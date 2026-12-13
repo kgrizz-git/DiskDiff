@@ -6,6 +6,12 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+      day: 19            # one predictable PR wave mid-month
     cooldown:
-      default-days: 7   # wait a week before opening update PRs (supply-chain prudence)
+      default-days: 7    # let newly published versions settle first
+    groups:
+      # Minor + patch in one PR; majors stay individual (they can break CI).
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

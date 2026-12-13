@@ -46,3 +46,7 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 7. README-disclaimer timing unified to "first real release" — **landed**: `plans/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
 8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
 9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status/title. Note: the dated DECISIONS.md 2026-12-08 entry (g) "Bundle ID freezes at P0.5 (was Step 5)" refers to repo polish under pre-split numbering — left as the historical record; repo polish is now Step 6.
+
+## Deferred tooling decisions (recorded per the deferred-items rule)
+
+- **CodeQL (deep SAST):** not adopted at Step 0 — there is no code to analyze yet, and the repo-setup adoption list carried the security lane (gitleaks + TruffleHog + Semgrep + osv-scanner) without it. Decide at **Phase-1 start**: enable for the languages that exist then (Swift is supported; verify Rust support at that time), following the template's `ci/examples/codeql.yml` pattern (PR + weekly schedule, SARIF upload, advisory until promoted). Recorded here 2026-12-12 so it cannot be silently forgotten.
