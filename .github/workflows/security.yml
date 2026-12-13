@@ -99,8 +99,14 @@ jobs:
       # AND the Xcode-embedded Package.resolved inside *.xcodeproj /
       # *.xcworkspace shared-data dirs (path depth varies by layout, so
       # discovery beats explicit paths). --allow-no-lockfiles keeps a
-      # pre-Phase-1 tree green with a notice. Exit codes: 0 clean,
-      # 1 findings (advisory here), anything else is a tool failure and fails.
+      # pre-Phase-1 tree green with a notice. Exit codes verified against
+      # osv-scanner (mixed findings+extraction-error case tested):
+      #   0   clean / no lockfiles
+      #   1   findings only        -> advisory warning below
+      #   127 extraction failure   -> fails the job (incomplete scan)
+      #   else tool failure        -> fails the job
+      # Extraction errors never share exit 1, so the advisory path can
+      # never mask an incomplete scan.
       - name: Scan dependency lockfiles (findings advisory until promoted)
         run: |
           set +e

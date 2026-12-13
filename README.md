@@ -28,7 +28,7 @@ pre-commit install          # one-time
 pre-commit run --all-files  # run every hook against the tree
 ```
 
-Build and test commands arrive with Phase-1 code — the crate/app names are decided in `plans/phase-1a-scan-foundation.md`, and AGENTS.md records them there. The CI slow lane activates automatically **for the layout Phase-1A defines**: a root-level `Cargo.toml` turns on the Rust jobs, and an `.xcodeproj`/`.xcworkspace` within three directory levels turns on the Xcode jobs — if that phase chooses a different layout, it updates the guards there. No placeholder commands here.
+Build and test commands arrive with Phase-1 code — the crate/app names are decided in `plans/phase-1a-scan-foundation.md`, and AGENTS.md records them there. The CI slow lane activates automatically **for the layout Phase-1A defines**: a **root-level `Cargo.toml`** turns on the Rust jobs, and an **`.xcodeproj`/`.xcworkspace` bundle sitting at most three directory levels below the repo root** (i.e. `App.xcodeproj`, `macos/App.xcodeproj`, or `macos/ui/App.xcodeproj`) turns on the Xcode jobs — if that phase chooses a layout outside those bounds, it updates the guards there. No placeholder commands here.
 
 ## Working in this repo
 

@@ -8,9 +8,9 @@
 #   Slow lane (macOS runner — xcodebuild requires it): cargo test, xcodebuild
 #     test, clippy -D warnings, SwiftLint, coverage gates. These jobs are
 #     PATH-GUARDED: Rust activates on a root-level Cargo.toml; Xcode activates
-#     on a project/workspace within three directory levels (see the Phase-1A
-#     plan, which owns the on-disk layout — update these guards there if the
-#     chosen layout differs). Explicitly Phase-1-activating — no dead config.
+#     on a project/workspace BUNDLE at most three directory levels below the
+#     repo root (see the Phase-1A plan, which owns the on-disk layout — update
+#     these guards there if the chosen layout differs). Phase-1-activating.
 # The security slow lane (TruffleHog history / Semgrep / osv-scanner) lives in
 # security.yml per the repo-setup adoption list.
 
@@ -90,7 +90,7 @@ jobs:
             echo "path=$(dirname "$(find . -maxdepth 3 \( -name '*.xcodeproj' -o -name '*.xcworkspace' \) -print -quit)")" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice ::No Xcode project within three directory levels yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (archived repo-setup task 5)."
+            echo "::notice ::No Xcode project/workspace bundle within three directory levels yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (archived repo-setup task 5)."
           fi
       - name: xcodebuild test
         if: steps.xcode.outputs.present == 'true'
