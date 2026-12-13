@@ -7,7 +7,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
-      day: 19            # one predictable PR wave mid-month
+      # NOTE: Dependabot's schema has no day-of-month for monthly — `day`
+      # accepts weekdays only (weekly intervals). Monthly runs on the 1st;
+      # a specific calendar day (e.g. the 19th) is not expressible.
     cooldown:
       default-days: 7    # let newly published versions settle first
     groups:
