@@ -1,6 +1,6 @@
 # AGENTS.md — DiskDiff
 
-Last reviewed: 2026-12-12
+Last reviewed: 2026-12-13
 
 ## Purpose
 
@@ -30,12 +30,12 @@ Arrive with Phase-1 code — the Rust crate and Xcode app names are decided in `
 
 ```bash
 pre-commit run --all-files                                  # all policy + secret hooks
-pre-commit run gitleaks --all-files                         # secret scan only
+pre-commit run gitleaks-tree --all-files                    # working-tree secret scan
 python3 hooks/scripts/check_file_size.py <files>             # caps (soft-gated locally)
 POLICY_WARN_AS_ERROR=1 python3 hooks/scripts/check_file_size.py <files>   # caps as CI runs them
 ```
 
-## Adopted tooling (template survey, `plans/repo-setup.md` task 2)
+## Adopted tooling (template survey, `plans/archive/repo-setup.md` task 2)
 
 Single files adopted from `~/MyCode/project-seed-template`, each with its reason:
 

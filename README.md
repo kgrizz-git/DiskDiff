@@ -1,6 +1,6 @@
 # DiskDiff
 
-Last reviewed: 2026-12-12
+Last reviewed: 2026-12-13
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
@@ -21,13 +21,14 @@ Prerequisites (macOS):
 - **Xcode** (latest stable) and the Rust toolchain (`rustup`, cargo, rustfmt — verified on the maintainer's machine).
 - **SwiftLint and SwiftFormat are NOT installed by default** — the install mechanism and version pinning are decided at repo setup / Phase 1 (tracked in `plans/phase-1a-scan-foundation.md`); CI enforces them from the slow lane once macOS source lands.
 - **pre-commit** (`pip install pre-commit`) — the hooks are the local gate; CI mirrors them.
+- **gitleaks** (`brew install gitleaks`) — the secret-scan hook runs it directly; CI installs a pinned copy on the fast lane.
 
 ```bash
 pre-commit install          # one-time
 pre-commit run --all-files  # run every hook against the tree
 ```
 
-Build and test commands arrive with Phase-1 code — the crate/app names are decided in `plans/phase-1a-scan-foundation.md`, and AGENTS.md records them there. Until then the CI slow lane (macOS runner) activates automatically when the code lands; no placeholder commands here.
+Build and test commands arrive with Phase-1 code — the crate/app names are decided in `plans/phase-1a-scan-foundation.md`, and AGENTS.md records them there. The CI slow lane activates automatically **for the layout Phase-1A defines**: a root-level `Cargo.toml` turns on the Rust jobs, and an `.xcodeproj`/`.xcworkspace` within three directory levels turns on the Xcode jobs — if that phase chooses a different layout, it updates the guards there. No placeholder commands here.
 
 ## Working in this repo
 

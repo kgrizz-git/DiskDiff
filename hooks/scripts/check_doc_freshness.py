@@ -37,8 +37,9 @@ REQUIRED_DIRS: set[str] = {"policies", "templates", "inventory", "dev-docs", "pl
 ROOT_REQUIRED: set[str] = {"README.md", "AGENTS.md"}
 
 # ── Exempt path fragments ─────────────────────────────────────────────────────
-# DiskDiff adaptation: date-prefixed SPEC drafts (awaiting sign-off) and
-# brainstorms/ (dated historical records) carry their own dating instead.
+# DiskDiff adaptation: brainstorms/ (dated historical records) carry their own
+# dating; SPEC drafts are exempt only under dev-docs/ (checked by path prefix
+# in is_exempt so e.g. plans/SPEC-review.md stays subject to the policy).
 EXEMPT_FRAGMENTS = [
     ".context/",
     "notes_and_ideas/",
@@ -47,7 +48,6 @@ EXEMPT_FRAGMENTS = [
     "vendor/",
     "dist/",
     "build/",
-    "SPEC-",
     "brainstorms/",
 ]
 
@@ -57,7 +57,11 @@ TODAY = date.today()
 
 def is_exempt(filepath: str) -> bool:
     norm = filepath.replace(os.sep, "/")
-    return any(frag in norm for frag in EXEMPT_FRAGMENTS)
+    if any(frag in norm for frag in EXEMPT_FRAGMENTS):
+        return True
+    # SPEC drafts are exempt only under dev-docs/ (awaiting sign-off);
+    # a SPEC-named file elsewhere stays subject to the policy.
+    return norm.startswith("dev-docs/SPEC-")
 
 
 def is_required(path: Path) -> bool:

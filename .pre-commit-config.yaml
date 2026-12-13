@@ -1,7 +1,7 @@
 # .pre-commit-config.yaml — DiskDiff
 #
 # Adopted from ~/MyCode/project-seed-template/hooks/.pre-commit-config.yaml
-# per plans/repo-setup.md task 2 (single-file adoption, reason recorded in
+# per plans/archive/repo-setup.md task 2 (single-file adoption, reason recorded in
 # AGENTS.md "Adopted tooling"). Enforcement tiers: template hard/soft gates.
 #
 #   pre-commit install          # wire into git
@@ -9,10 +9,10 @@
 #
 # CI mirrors these checks with POLICY_WARN_AS_ERROR=1 (see .github/workflows/ci.yml).
 # Hook ids are the enumerated set from the repo-setup plan: gitleaks (working
-# tree), check-added-large-files (5 MB), check_file_size.py caps, TODO-limit
-# hook, doc-freshness hook, rustfmt, markdownlint. The rustfmt hook is inert
-# until Rust source lands (file filter matches nothing today) and activates
-# automatically in Phase 1.
+# tree, via the local tree-scan hook below), check-added-large-files (5 MB),
+# check_file_size.py caps, TODO-limit hook, doc-freshness hook, rustfmt,
+# markdownlint. The rustfmt hook is inert until Rust source lands (file filter
+# matches nothing today) and activates automatically in Phase 1.
 
 repos:
   # ── Harness policy checks (enforced in hooks AND CI) ───────────────────────
@@ -43,11 +43,19 @@ repos:
         description: "Caps living backlog files (soft 150 / hard 300 lines)."
 
   # ── Secret scanning (always on) ────────────────────────────────────────────
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.21.2
+  # Tree scan, not the repo hook's staged-diff default: `pre-commit run
+  # --all-files` and the CI fast lane must inspect the whole working tree,
+  # and on a clean CI checkout nothing is staged (a staged-only hook would
+  # silently scan nothing there). Requires gitleaks on PATH (brew locally;
+  # installed pinned in the fast lane).
+  - repo: local
     hooks:
-      - id: gitleaks
-        name: "secrets: gitleaks scan"
+      - id: gitleaks-tree
+        name: "secrets: gitleaks scan (working tree)"
+        entry: gitleaks dir --no-banner --redact --exit-code 1
+        language: system
+        pass_filenames: false
+        always_run: true
 
   # ── General file hygiene ───────────────────────────────────────────────────
   - repo: https://github.com/pre-commit/pre-commit-hooks

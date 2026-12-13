@@ -1,14 +1,16 @@
 # .github/workflows/ci.yml — DiskDiff CI (fast lane + Phase-1-activating slow lane)
 #
-# Adopted from the template ci/README.md lane model (see plans/repo-setup.md
+# Adopted from the template ci/README.md lane model (see plans/archive/repo-setup.md
 # task 5). Two lanes:
 #   Fast lane (<5 min, ubuntu): the same policy hooks as pre-commit, run with
-#     POLICY_WARN_AS_ERROR=1 so soft gates block in CI the way they block locally.
+#     POLICY_WARN_AS_ERROR=1 so the soft gates (file size, doc freshness, TODO
+#     limits) that only warn locally also block here.
 #   Slow lane (macOS runner — xcodebuild requires it): cargo test, xcodebuild
 #     test, clippy -D warnings, SwiftLint, coverage gates. These jobs are
-#     PATH-GUARDED: they skip (green) until Phase-1 code exists and activate
-#     automatically when Cargo.toml / the Xcode project land. Explicitly
-#     Phase-1-activating per repo-setup task 5 — no dead config.
+#     PATH-GUARDED: Rust activates on a root-level Cargo.toml; Xcode activates
+#     on a project/workspace within three directory levels (see the Phase-1A
+#     plan, which owns the on-disk layout — update these guards there if the
+#     chosen layout differs). Explicitly Phase-1-activating — no dead config.
 # The security slow lane (TruffleHog history / Semgrep / osv-scanner) lives in
 # security.yml per the repo-setup adoption list.
 
@@ -29,11 +31,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # no later step needs Git auth
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install pre-commit (pinned)
         run: pip install pre-commit==4.6.0
+      # The gitleaks-tree hook (language: system) needs the binary on PATH —
+      # pinned to the same version the local hook uses.
+      - name: Install gitleaks (pinned)
+        run: |
+          VER=v8.21.2
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/${VER}/gitleaks_${VER#v}_linux_x64.tar.gz" | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/
       - name: Run all hooks with soft-gates-as-errors
         # POLICY_WARN_AS_ERROR=1 promotes the soft gates (file size, doc
         # freshness, TODO limits) that only warn locally into blocking failures.
@@ -46,10 +57,12 @@ jobs:
     runs-on: macos-latest   # xcodebuild test requires a macOS runner
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Activate when Rust engine exists
         id: rust
         run: |
-          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::notice ::No Cargo.toml yet — cargo/clippy/coverage jobs activate in Phase 1 (repo-setup task 5)."; fi
+          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::notice ::No root Cargo.toml yet — cargo/clippy/coverage jobs activate in Phase 1 (archived repo-setup task 5)."; fi
       - name: cargo test
         if: steps.rust.outputs.present == 'true'
         run: cargo test --workspace
@@ -77,7 +90,7 @@ jobs:
             echo "path=$(dirname "$(find . -maxdepth 3 \( -name '*.xcodeproj' -o -name '*.xcworkspace' \) -print -quit)")" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice ::No Xcode project yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (repo-setup task 5)."
+            echo "::notice ::No Xcode project within three directory levels yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (archived repo-setup task 5)."
           fi
       - name: xcodebuild test
         if: steps.xcode.outputs.present == 'true'
