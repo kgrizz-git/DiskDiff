@@ -73,7 +73,7 @@ jobs:
                   --error \
                   .
         continue-on-error: true   # remove to gate on findings
-      - uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always()
         with:
           sarif_file: semgrep.sarif
