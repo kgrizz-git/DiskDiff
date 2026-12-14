@@ -1,0 +1,104 @@
+# .pre-commit-config.yaml — DiskDiff
+#
+# Adopted from ~/MyCode/project-seed-template/hooks/.pre-commit-config.yaml
+# per plans/archive/repo-setup.md task 2 (single-file adoption, reason recorded in
+# AGENTS.md "Adopted tooling"). Enforcement tiers: template hard/soft gates.
+#
+#   pre-commit install          # wire into git
+#   pre-commit run --all-files  # run against the whole tree
+#
+# CI mirrors these checks with POLICY_WARN_AS_ERROR=1 (see .github/workflows/ci.yml).
+# Hook ids are the enumerated set from the repo-setup plan: gitleaks (working
+# tree, via the local tree-scan hook below), check-added-large-files (5 MB),
+# check_file_size.py caps, TODO-limit hook, doc-freshness hook, rustfmt,
+# markdownlint. The rustfmt hook is inert until Rust source lands (file filter
+# matches nothing today) and activates automatically in Phase 1.
+
+repos:
+  # ── Harness policy checks (enforced in hooks AND CI) ───────────────────────
+  - repo: local
+    hooks:
+      - id: check-file-size
+        name: "policy: file size & counts"
+        entry: python hooks/scripts/check_file_size.py
+        language: python
+        types: [file]
+        pass_filenames: true
+        description: "Enforces file-size caps (soft 600 / hard 1000 lines; docs 1000/2000; 5 MB binary)."
+
+      - id: check-doc-freshness
+        name: "policy: doc freshness"
+        entry: python hooks/scripts/check_doc_freshness.py
+        language: python
+        types: [markdown]
+        pass_filenames: true
+        description: "Enforces Last reviewed markers in README/AGENTS/dev-docs/plans."
+
+      - id: check-todo-limits
+        name: "policy: TODO / to_do size"
+        entry: python hooks/scripts/check_todo_limits.py
+        language: python
+        files: '(^|/)(to_do|TODO|todo|TO_DO|backlog)\.md$'
+        pass_filenames: true
+        description: "Caps living backlog files (soft 150 / hard 300 lines)."
+
+  # ── Secret scanning (always on) ────────────────────────────────────────────
+  # Tree scan, not the repo hook's staged-diff default: `pre-commit run
+  # --all-files` and the CI fast lane must inspect the whole working tree,
+  # and on a clean CI checkout nothing is staged (a staged-only hook would
+  # silently scan nothing there). Requires gitleaks on PATH (brew locally;
+  # installed pinned in the fast lane).
+  - repo: local
+    hooks:
+      - id: gitleaks-tree
+        name: "secrets: gitleaks scan (working tree)"
+        entry: gitleaks dir --no-banner --redact --exit-code 1
+        language: system
+        pass_filenames: false
+        always_run: true
+
+  # ── General file hygiene ───────────────────────────────────────────────────
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=5120]          # 5 MB hard gate; mirrors policy
+        name: "size: large file gate"
+      - id: detect-private-key
+        name: "secrets: private key detect"
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--unsafe]
+      - id: check-toml
+      - id: check-json
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  # ── Rust (inert until Phase 1 Cargo.toml lands; auto-activates) ────────────
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: "rust: rustfmt --check"
+        entry: rustfmt --edition 2021 --check
+        language: system
+        files: \.rs$
+
+  # ── Markdown ───────────────────────────────────────────────────────────────
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.23.0
+    hooks:
+      - id: markdownlint-cli2
+        name: "docs: markdownlint"
+        # Rule config: .markdownlint.json (line length off — dense prose
+        # style; MD024/MD060 off — repeated option section headings, table
+        # pipe style). Scope: .markdownlint-cli2.jsonc ignores
+        # dev-docs/brainstorms/** (dated research records — same exemption
+        # the doc-freshness policy gives them).
+
+# Not adopted (recorded per repo-setup task 2 exit note): ruff (no Python app
+# code — hooks/scripts are linted by review), shellcheck (no shell in repo
+# yet), the medical/PHI strict gate family, structural sensitive-data gates
+# (no .forbidden-paths/.gitignore-protected config exists — inert by design).

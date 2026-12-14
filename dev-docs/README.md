@@ -1,5 +1,7 @@
 # dev-docs — provenance
 
+Last reviewed: 2026-12-12
+
 Reference material copied 2026-12-07 from the research repo
 `~/MyCode/empty-landing-dir/large-file-finder/` (originals stay there).
 

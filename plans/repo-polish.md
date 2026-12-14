@@ -1,5 +1,7 @@
 # Step 6 — Repo Polish (after the v1 release)
 
+Last reviewed: 2026-12-12
+
 **Status:** not started — blocked on the v1 release (Phase-2 exit) + user go
 **Rule:** no badges, release docs, or marketing copy until the app does something (master plan rule 5).
 

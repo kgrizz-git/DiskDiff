@@ -1,0 +1,19 @@
+# .github/dependabot.yml — adopted from template (repo-setup task 2).
+# GitHub Actions ecosystem only for now; cargo and SwiftPM entries are added
+# in Phase 1 when those manifests exist (adding empty entries now is dead config).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      # NOTE: Dependabot's schema has no day-of-month for monthly — `day`
+      # accepts weekdays only (weekly intervals). Monthly runs on the 1st;
+      # a specific calendar day (e.g. the 19th) is not expressible.
+    cooldown:
+      default-days: 7    # let newly published versions settle first
+    groups:
+      # Minor + patch in one PR; majors stay individual (they can break CI).
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

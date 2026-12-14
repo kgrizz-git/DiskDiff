@@ -1,5 +1,7 @@
 # DiskDiff — Master Plan
 
+Last reviewed: 2026-12-13
+
 **Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 under user review; no code yet)
 **Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, awaiting user sign-off) → `dev-docs/brainstorms/`.
 
@@ -11,7 +13,7 @@ Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done 
 
 | # | Step | Detail plan | Gate to proceed |
 |---|---|---|---|
-| 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/repo-setup.md` | User go |
+| 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/archive/repo-setup.md` (complete) | Done 2026-12-12 (PR #2) |
 | 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Spec sign-off + user go |
 | 2 | Phase-1A scan foundation (no baselines UI; independently exitable) | `plans/phase-1a-scan-foundation.md` | P0 GO + user go |
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
@@ -40,7 +42,11 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 3. Unowned obligations assigned — **landed**: FR-033 P1 portion + NFR-004 in `plans/phase-1a-scan-foundation.md`; FR-036 delta Explain in `plans/phase-2-growth-attribution.md`; FR-045 Restore in `plans/phase-1b-baseline-release.md`.
 4. Pre-split quality gates restored — **landed**: numeric coverage floors + ratchet + SwiftFormat + Xcode warnings-as-errors as inherited gates in both Phase-1 plans.
 5. Phase-1 exits reworded to spec §7 ("all P1-tagged obligations, applicable NFRs, and safety tests") — **landed** in both exits.
-6. PR template owned by Step 0 only — **landed**: `plans/repo-setup.md` owns it; polish refines only (`plans/repo-polish.md` task 5).
-7. README-disclaimer timing unified to "first real release" — **landed**: `plans/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
+6. PR template owned by Step 0 only — **landed**: `plans/archive/repo-setup.md` owns it; polish refines only (`plans/repo-polish.md` task 5).
+7. README-disclaimer timing unified to "first real release" — **landed**: `plans/archive/repo-setup.md` task 3 reworded to the canonical rule-5 timing.
 8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
 9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status/title. Note: the dated DECISIONS.md 2026-12-08 entry (g) "Bundle ID freezes at P0.5 (was Step 5)" refers to repo polish under pre-split numbering — left as the historical record; repo polish is now Step 6.
+
+## Deferred tooling decisions (recorded per the deferred-items rule)
+
+- **CodeQL (deep SAST):** not adopted at Step 0 — there is no code to analyze yet, and the repo-setup adoption list carried the security lane (gitleaks + TruffleHog + Semgrep + osv-scanner) without it. Decide at **Phase-1 start**: enable for the languages that exist then (Swift is supported; verify Rust support at that time), following the template's `ci/examples/codeql.yml` pattern (PR + weekly schedule, SARIF upload, advisory until promoted). Recorded here 2026-12-12 so it cannot be silently forgotten.
