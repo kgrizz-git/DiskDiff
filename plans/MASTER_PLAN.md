@@ -7,7 +7,7 @@ Last reviewed: 2026-12-18
 
 ## Where we are
 
-Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done (in `dev-docs/` and the plans). This repo starts empty of code by design. Each step below begins **only on explicit user go-ahead** — finishing a step never auto-starts the next.
+Research, 21 decisions, a signed-off spec (2026-12-18), and two hygiene reviews are done (in `dev-docs/` and the plans). This repo starts empty of code by design. Each step below begins **only on explicit user go-ahead** — finishing a step never auto-starts the next.
 
 ## Steps
 
@@ -47,7 +47,7 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 8. OI-13 — **landed**: marked RESOLVED in the spec OI list.
 9. Step 6 gate strengthened — **landed**: "v1 release shipped (Phase-2 exit) + user go" in the table above and `plans/repo-polish.md` status/title. Note: the dated DECISIONS.md 2026-12-08 entry (g) "Bundle ID freezes at P0.5 (was Step 5)" refers to repo polish under pre-split numbering — left as the historical record; repo polish is now Step 6.
 
-## Deferred tooling decisions (recorded per the deferred-items rule)
+## Deferred decisions (recorded per the deferred-items rule)
 
 - **CodeQL (deep SAST):** not adopted at Step 0 — there is no code to analyze yet, and the repo-setup adoption list carried the security lane (gitleaks + TruffleHog + Semgrep + osv-scanner) without it. Decide at **Phase-1 start**: enable for the languages that exist then (Swift is supported; verify Rust support at that time), following the template's `ci/examples/codeql.yml` pattern (PR + weekly schedule, SARIF upload, advisory until promoted). Recorded here 2026-12-12 so it cannot be silently forgotten.
-- **User-selectable Q4/storage values (follow-up, requested 2026-12-18 at spec sign-off 5/5):** the size floor (~1 MiB), the ≤2 GiB/container history budget, and the retention cadence are fixed constants in v1. Tracked follow-up: let the user select these values (a settings surface over the same validated ranges), with defaults = the approved values and the 80%-warning/no-silent-pruning discipline unchanged. Earliest sensible owner: Phase-3 or a post-v1 settings pass — do not build the picker speculatively before the P0-exit measurements land.
+- **User-selectable Q4/storage values (follow-up, requested 2026-12-18 at spec sign-off 5/5):** the size floor (~1 MiB), the ≤2 GiB/container history budget, and the retention cadence are fixed constants in v1. Tracked follow-up: let the user select these values (a settings surface over the same validated ranges), with defaults = the approved values and the 80%-warning/no-silent-pruning discipline unchanged. Owner: Phase-3 planning (accountable); revisit trigger: when the Phase-3 plan is written, after the P0-exit measurements — do not build the picker speculatively before then. If Phase-3 is descoped, ownership transfers explicitly to a post-v1 settings pass at Phase-2 exit.
