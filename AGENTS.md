@@ -1,6 +1,6 @@
 # AGENTS.md — DiskDiff
 
-Last reviewed: 2026-12-13
+Last reviewed: 2026-12-18
 
 ## Purpose
 
@@ -16,12 +16,12 @@ DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whos
 
 ## Working rules
 
-1. **Source precedence:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-*.md` (draft) → `dev-docs/brainstorms/` (rationale/evidence).
+1. **Source precedence:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-*.md` (signed off 2026-12-18) → `dev-docs/brainstorms/` (rationale/evidence).
 2. **No phase starts without explicit user go-ahead.** The master plan gates every phase; do not start the next one unprompted.
 3. **Spec changes need a decision record.** If implementation forces a spec deviation, record it in `dev-docs/DECISIONS.md` (new dated entry) and flag it — never silently diverge.
 4. **Verify, don't guess.** Empirical checks on this Mac beat assumptions (the spec's V-table exists because of this).
 5. **Keep it small.** Prefer minimal diffs; no bulk scaffolding. The template seed repo (`~/MyCode/project-seed-template`, private) is a menu, not a mandate — adopt single files with a reason, never copy whole directories.
-6. **Doc freshness and ownership.** Durable docs (`README.md`, `AGENTS.md`, everything in `dev-docs/` except date-prefixed SPEC drafts and `brainstorms/`, and every `plans/*.md`) carry a `Last reviewed: YYYY-MM-DD` marker near the top; the marker asserts re-read accuracy as of that date (180-day soft / 365-day hard staleness gates, enforced by `hooks/scripts/check_doc_freshness.py`). Re-read before bumping — bumping without reading defeats the policy.
+6. **Doc freshness and ownership.** Durable docs (`README.md`, `AGENTS.md`, everything in `dev-docs/` except date-prefixed SPEC documents and `brainstorms/`, and every `plans/*.md`) carry a `Last reviewed: YYYY-MM-DD` marker near the top; the marker asserts re-read accuracy as of that date (180-day soft / 365-day hard staleness gates, enforced by `hooks/scripts/check_doc_freshness.py`). Re-read before bumping — bumping without reading defeats the policy.
 7. **Concurrent agents: one owner per path.** Multiple agents never edit the same file in one working tree — branch per agent, keep file ownership disjoint, and never merge anything without an explicit user instruction (reviews are read-only and run against a committed tree).
 
 ## Build and test commands
@@ -43,7 +43,7 @@ Single files adopted from `~/MyCode/project-seed-template`, each with its reason
 |---|---|
 | `.pre-commit-config.yaml` | The local gate the plan promised; enumerated hook ids, soft-gates locally, strict in CI |
 | `hooks/scripts/check_file_size.py` | Numeric line/byte caps enforced in hooks AND CI, never prose-only |
-| `hooks/scripts/check_doc_freshness.py` | Staleness gates for the doc tree (paths extended to `dev-docs/` + `plans/` for this repo; SPEC drafts/brainstorms exempt — they carry their own dating) |
+| `hooks/scripts/check_doc_freshness.py` | Staleness gates for the doc tree (paths extended to `dev-docs/` + `plans/` for this repo; date-prefixed SPEC documents/brainstorms exempt — they carry their own dating/status) |
 | `hooks/scripts/check_todo_limits.py` | Caps living backlog files before they become zombie checklists |
 | `.github/workflows/ci.yml` + `.github/workflows/security.yml` | Two-lane CI per the template lane table + the security slow lane (TruffleHog history, Semgrep, osv-scanner) |
 | `.github/dependabot.yml` | Automated Actions updates |
