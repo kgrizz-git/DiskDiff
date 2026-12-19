@@ -11,6 +11,7 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Internal
 
+- Phase-0 spike reports (2026-12-19) in `dev-docs/spikes/`: P0.1 exFAT deep-directory **GO** (bulk metadata 2.05M entries/s vs 1,261/s for readdir+stat; O(n²) directory mutation confirmed), P0.2 Rust/C ABI + Swift linkage proven (full-volume walk 150k entries/s at 16 threads; <60 s gate not yet met), P0.3 SQLite (~488 B/row; one 5M snapshot ≈ 2.44 GB exceeds NFR-003; growth card 20 s naive vs 24 ms on a true second launch from seal-time rollups), P0.4 identity (APFS container UUID via IOKit; exFAT inodes not remount-stable → matching-disabled; clone-ID ≠ inode), P0.5 TCC/distribution (per-directory FDA confirmed; signing works; notarization blocked on credentials).
 - Pre-commit harness (`.pre-commit-config.yaml`): gitleaks working-tree scan, 5 MB large-file gate, file-size caps, TODO-limit, doc-freshness, rustfmt (inert until Phase 1), markdownlint.
 - CI: fast lane (policy hooks, strict) + Phase-1-activating slow lane on a macOS runner + `security.yml` (gitleaks, TruffleHog history, Semgrep OWASP, osv-scanner) and Dependabot for Actions (monthly, minor+patch grouped).
 - Template survey recorded in AGENTS.md ("Adopted tooling"): `.pre-commit-config.yaml`, file-size/doc-freshness/TODO-limit hook scripts, security workflow, dependabot, PR template, changelog convention — single files with reasons, no bulk copies.
