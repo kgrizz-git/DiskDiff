@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-19
 
-**Status:** in progress (2026-12-19) — five spike reports in `dev-docs/spikes/`; exFAT GO; Q4 floor decision and bundle-ID freeze remain user decisions
+**Status:** in progress (2026-12-19) — five spike reports in `dev-docs/spikes/`; exFAT GO; Q4 decided 2026-12-19 (month rollups); HFS+ inclusion and bundle-ID freeze remain user decisions
 **Spec refs:** §7 Phase 0 (P0.1–P0.5), §5.2, NFR-003; decisions Q2, Q3, Q4 (decided here, not Phase 2).
 **Review input:** DeepSeek review 2026-12-08 (P0 proof gaps, Q4 timing).
 
@@ -27,6 +27,6 @@ All five reports exist; exFAT has an explicit GO; the Q4 floor decision (OI-01/O
 Measured inputs are in `dev-docs/spikes/`; these are user decisions, not made here.
 
 - **exFAT GO** (P0.1): GO measured; the user accepts or returns scope.
-- **Q4 floor / NFR-003** (P0.3): one 5M-entry snapshot is ≈2.44 GB (488 B/row incl. indexes) against a 2 GiB budget; seal-time folder rollups turn the 20 s growth card into 24 ms. Options: keep the ~1 MiB floor, narrow retention, or revisit the budget.
+- **Q4 floor / NFR-003** (P0.3): **DECIDED 2026-12-19** (user): keep the ~1 MiB floor; sub-floor files are stored only as `small_file_rollups` with month `created_bucket`s (464 MB at 5M discovered entries vs 2,441 MB all-individual). See `DECISIONS.md`. Follow-up: user-selectable granularity, tracked in `plans/MASTER_PLAN.md`.
 - **HFS+ v1 inclusion** (P0.4): graded *restricted* (stable inode + birthtime measured; no clone tracking; hardlinks unproven). FR-003 makes it provisional.
 - **Bundle-ID freeze** (P0.5): blocked on OI-06 (App Store Connect availability + USPTO search) and notarization credentials.
