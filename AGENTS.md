@@ -4,7 +4,7 @@ Last reviewed: 2026-12-13
 
 ## Purpose
 
-DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whose differentiator is trustworthy growth/delta tracking with attribution. This repo is days old: spec draft under review, no source code yet.
+DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whose differentiator is trustworthy growth/delta tracking with attribution. This repo is days old: spec signed off 2026-12-18, no source code yet.
 
 ## Layout
 

@@ -1,14 +1,14 @@
 # DiskDiff
 
-Last reviewed: 2026-12-13
+Last reviewed: 2026-12-18
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
-> **Status: very early — not for public use yet.** There is no code, no build, no release, and no binary. The design spec is a draft under review. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
+> **Status: very early — not for public use yet.** There is no code, no build, no release, and no binary. The design spec was signed off on 2026-12-18; no phase has started. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
 
 ## Where things stand
 
-- `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` — design spec (draft, awaiting user sign-off)
+- `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` — design spec (signed off 2026-12-18)
 - `dev-docs/DECISIONS.md` — the 21 decided product questions + later adjudications (incl. D1: Graphite Instrument design direction, D2: MIT license)
 - `dev-docs/brainstorms/` — the research brainstorms + the visual design directions
 - `plans/MASTER_PLAN.md` — the build plan; start there
