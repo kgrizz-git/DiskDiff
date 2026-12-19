@@ -1,6 +1,6 @@
 # DiskDiff — design specification
 
-**Status:** DRAFT — under review; build happens in this repo (`~/MyCode/DiskDiff`) only on explicit user go-ahead per phase (rev. 2026-12-08: DeepSeek review findings folded in; still awaiting user sign-off).
+**Status:** SIGNED OFF 2026-12-18 — user sign-off complete (five points recorded in `DECISIONS.md`, 2026-12-18); build happens in this repo (`~/MyCode/DiskDiff`) only on explicit user go-ahead per phase. (Rev. history: 2026-12-08 DeepSeek review findings folded in.)
 **Date:** 2026-12-05T2017
 **Working name:** DiskDiff (collision check pending)
 **Tagline:** Disk usage, with a history.

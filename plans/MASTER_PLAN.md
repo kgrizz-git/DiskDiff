@@ -1,9 +1,9 @@
 # DiskDiff — Master Plan
 
-Last reviewed: 2026-12-13
+Last reviewed: 2026-12-18
 
-**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 under user review; no code yet)
-**Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, awaiting user sign-off) → `dev-docs/brainstorms/`.
+**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 signed off 2026-12-18; no code yet)
+**Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, signed off 2026-12-18) → `dev-docs/brainstorms/`.
 
 ## Where we are
 
@@ -14,7 +14,7 @@ Research, 21 decisions, a reviewed draft spec, and two hygiene reviews are done 
 | # | Step | Detail plan | Gate to proceed |
 |---|---|---|---|
 | 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/archive/repo-setup.md` (complete) | Done 2026-12-12 (PR #2) |
-| 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Spec sign-off + user go |
+| 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Sign-off done 2026-12-18; user go remains |
 | 2 | Phase-1A scan foundation (no baselines UI; independently exitable) | `plans/phase-1a-scan-foundation.md` | P0 GO + user go |
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
 | 4 | Phase-2 growth release + attribution | `plans/phase-2-growth-attribution.md` | 1B exit + user go |
@@ -50,3 +50,4 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 ## Deferred tooling decisions (recorded per the deferred-items rule)
 
 - **CodeQL (deep SAST):** not adopted at Step 0 — there is no code to analyze yet, and the repo-setup adoption list carried the security lane (gitleaks + TruffleHog + Semgrep + osv-scanner) without it. Decide at **Phase-1 start**: enable for the languages that exist then (Swift is supported; verify Rust support at that time), following the template's `ci/examples/codeql.yml` pattern (PR + weekly schedule, SARIF upload, advisory until promoted). Recorded here 2026-12-12 so it cannot be silently forgotten.
+- **User-selectable Q4/storage values (follow-up, requested 2026-12-18 at spec sign-off 5/5):** the size floor (~1 MiB), the ≤2 GiB/container history budget, and the retention cadence are fixed constants in v1. Tracked follow-up: let the user select these values (a settings surface over the same validated ranges), with defaults = the approved values and the 80%-warning/no-silent-pruning discipline unchanged. Earliest sensible owner: Phase-3 or a post-v1 settings pass — do not build the picker speculatively before the P0-exit measurements land.
