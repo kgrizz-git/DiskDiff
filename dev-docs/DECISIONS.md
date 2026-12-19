@@ -1,6 +1,6 @@
 # Decision Log — Large File Finder
 
-Last reviewed: 2026-12-18
+Last reviewed: 2026-12-19
 
 **Date:** 2026-12-05
 **Source:** user answers to §9 ("Open questions for the user") of `BRAINSTORM-2026-12-05T1400-step5.md` (batch 1: Q1–Q7, batch 2: Q8–Q21, both 2026-12-05). Recommendations are Step 5's unless noted.
@@ -54,3 +54,4 @@ Last reviewed: 2026-12-18
 | 2026-12-18 | Spec sign-off 4/5 — Distribution and identity | **Approved as written** | OI-06 final name checks (App Store Connect + USPTO TESS) run before the bundle ID freezes at P0.5; a signed/notarized test build proves the entitlement profile end-to-end; least-privilege entitlements by default, sandbox-relaxed only if proven necessary and documented with the exact FDA/external-volume reason — never privilege escalation, never silent omissions. |
 | 2026-12-18 | Spec sign-off 5/5 — Q4 floor + storage budget (NFR-003) | **Approved as written; values fine for now** | Provisional ~1 MiB aggregation floor and ≤2 GiB/container budget (at 5M entries, default retention) accepted until the P0-exit Q4 decision, informed by P0.3 measurements; sub-floor rows stay aggregate-labeled; 80% warning, no silent pruning, cadence narrows only by recorded decision. **Follow-up (tracked):** let the user select these values (floor size / budget / retention) instead of fixed constants — recorded in `plans/MASTER_PLAN.md` deferred list. |
 | 2026-12-18 | Spec sign-off — COMPLETE | **All five points approved as written** | Spec status flipped to signed off (SPEC header, MASTER_PLAN, README, AGENTS.md, dev-docs/README, phase-0 plan). Phase-0's sign-off gate is cleared; Phase 0 itself still requires explicit user go and has not started. |
+| 2026-12-19 | Phase-0 spike measurements (P0.1–P0.5) | **Recorded; no Q reopened** | Reports in `dev-docs/spikes/`. Measured facts: exFAT GO (bulk metadata 2.05M entries/s vs 1,261/s stat); exFAT graded **matching-disabled** (inode numbers not remount-stable) per FR-021's default; NTFS untested and unsupported (only-if-free); HFS+ graded restricted from a synthesized fixture. **Pending user decisions:** Q4 floor (P0.3: one 5M snapshot ≈2.44 GB, over NFR-003), HFS+ v1 inclusion, and the bundle-ID freeze (OI-06 App Store Connect + USPTO checks). |
