@@ -20,7 +20,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Cold-start "what's new" as the launch experience (FR-014).
 - Explain/provenance on every number (FR-036 static portion).
 - Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
-- SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer), with the P0-exit Q4 decisions (DECISIONS.md 2026-12-19): ~1 MiB floor with month-bucketed `small_file_rollups`, per-folder totals in `rollup_cache` at seal, retention of the newest 2 full snapshots plus a rollup-only tail capped at 3.
+- SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer), with the P0-exit Q4 decisions (DECISIONS.md 2026-12-19): 10 MiB floor with month-bucketed `small_file_rollups`, per-folder totals in `rollup_cache` at seal, retention of the newest 2 full snapshots plus a rollup-only tail capped at 3.
 - **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage: cargo-llvm-cov `--fail-under-lines` (or tarpaulin — decide + record why) for Rust, xccov report threshold for Swift; **numeric floors defined and recorded in this plan before the first feature lands, ratcheting only upward afterward**; floors enforced on new code and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
 
 ## Notes for the implementer
