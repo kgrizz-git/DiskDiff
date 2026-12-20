@@ -1,0 +1,4 @@
+module DiskScan {
+    header "diskscan.h"
+    export *
+}

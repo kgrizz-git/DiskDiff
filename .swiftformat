@@ -1,0 +1,4 @@
+# SwiftFormat configuration (see plans/phase-1a-scan-foundation.md quality gates)
+--maxwidth 110
+--swiftversion 5
+--exclude tmp, target, macos/DiskDiff.xcodeproj

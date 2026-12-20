@@ -1,0 +1,14 @@
+[package]
+name = "diskscan-engine"
+version = "0.1.0"
+edition = "2021"
+description = "DiskDiff scan engine: filesystem walking, identity, persistence (Rust core behind a C ABI)"
+license = "MIT"
+
+[lib]
+name = "diskscan"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "diskscan-cli"
+path = "src/cli.rs"

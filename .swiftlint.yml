@@ -1,0 +1,9 @@
+disabled_rules:
+  - todo
+opt_in_rules:
+  - force_unwrapping
+  - empty_count
+line_length: 110
+excluded:
+  - macos/DiskDiff.xcodeproj
+  - tmp
