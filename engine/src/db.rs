@@ -31,6 +31,8 @@ pub enum StoreError {
     },
     /// Only complete scans can become baselines (FR-015/FR-023).
     IncompleteSnapshot(i64),
+    /// No snapshot with that id.
+    SnapshotNotFound(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -44,6 +46,7 @@ impl fmt::Display for StoreError {
             StoreError::IncompleteSnapshot(id) => {
                 write!(f, "snapshot {id} is not complete; it cannot become a baseline")
             }
+            StoreError::SnapshotNotFound(id) => write!(f, "snapshot {id} does not exist"),
         }
     }
 }
@@ -121,7 +124,7 @@ impl MimeBucket {
             "app" => MimeBucket::App,
             // VM disk formats plus mountable disk images: same safety class.
             "qcow2" | "qcov2" | "vmdk" | "vdi" | "vhd" | "vhdx" | "ova" | "ovf" | "vbox"
-            | "dmg" | "iso" | "sparseimage" | "sparsebundle" => MimeBucket::Vm,
+            | "dmg" | "iso" | "sparseimage" | "sparsebundle" | "raw" | "img" => MimeBucket::Vm,
             _ => MimeBucket::Other,
         }
     }
@@ -147,12 +150,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Reversible-enough, collision-free TEXT form of a raw path.
-///
-/// Valid UTF-8 is kept as-is. Invalid paths get the lossy display form plus a
-/// zero-width marker and an FNV-1a hash of the raw bytes, so two distinct
-/// paths can never collapse into one row; the raw bytes are also logged in
-/// `scan_issues` (hex) for later Reveal/Copy/Trash.
+/// SQLite TEXT cannot hold arbitrary bytes. Valid UTF-8 is kept as-is; an
+/// invalid path becomes the lossy display form plus a zero-width marker and
+/// an FNV-1a hash of the raw bytes. The hash disambiguates distinct paths
+/// (it is a disambiguator, not a cryptographic guarantee); the raw bytes are
+/// also logged in `scan_issues` (hex) for later Reveal/Copy/Trash.
 fn encode_path(raw: &[u8]) -> (String, bool) {
     match std::str::from_utf8(raw) {
         Ok(s) => (s.to_string(), false),
@@ -165,6 +167,15 @@ fn encode_path(raw: &[u8]) -> (String, bool) {
             }
             (format!("{lossy}\u{200B}[{h:016x}]"), true)
         }
+    }
+}
+
+/// Split raw path bytes into (parent, name) without any lossy conversion.
+fn split_raw(raw: &[u8]) -> (&[u8], &[u8]) {
+    match raw.iter().rposition(|b| *b == b'/') {
+        Some(0) => (&raw[..1], &raw[1..]),
+        Some(i) => (&raw[..i], &raw[i + 1..]),
+        None => (&[], raw),
     }
 }
 
@@ -295,23 +306,26 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Acknowledge a baseline. Only complete snapshots qualify (FR-015/FR-023).
+    /// Acknowledge a baseline. Only complete snapshots qualify
+    /// (FR-015/FR-023); the container comes from the snapshot itself.
     pub fn acknowledge_baseline(
         &mut self,
         snapshot_id: i64,
-        container_id: &str,
         acknowledged_at: i64,
         notes: &str,
     ) -> StoreResult<i64> {
-        let complete: Option<i64> = self
+        let row: Option<(i64, String)> = self
             .conn
             .query_row(
-                "select complete from snapshots where id=?1",
+                "select complete, container_id from snapshots where id=?1",
                 params![snapshot_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if complete != Some(1) {
+        let Some((complete, container_id)) = row else {
+            return Err(StoreError::SnapshotNotFound(snapshot_id));
+        };
+        if complete != 1 {
             return Err(StoreError::IncompleteSnapshot(snapshot_id));
         }
         self.conn.execute(
@@ -349,51 +363,59 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut out = RetentionSummary::default();
         for container in &containers {
-            let ids: Vec<i64> = {
+            let ids: Vec<(i64, i64)> = {
                 let mut stmt = tx.prepare(
-                    "select s.id from snapshots s
+                    "select s.id, s.complete from snapshots s
                      left join baselines b on b.snapshot_id = s.id
                      where b.id is null and s.container_id = ?1
                      order by s.taken_at desc, s.id desc",
                 )?;
-                let rows = stmt.query_map(params![container], |r| r.get(0))?;
-                rows.collect::<Result<Vec<i64>, _>>()?
+                let rows = stmt.query_map(params![container], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<Vec<(i64, i64)>, _>>()?
             };
-            for (i, id) in ids.iter().enumerate() {
-                if i < full_keep {
+            let mut full_slots = 0usize;
+            let mut tail_slots = 0usize;
+            for (id, complete) in &ids {
+                // Only complete snapshots take full-entry slots; anything else
+                // (incomplete scans, older history) lives in the tail.
+                if *complete == 1 && full_slots < full_keep {
+                    full_slots += 1;
                     out.kept_full += 1;
-                } else if i < full_keep + tail_cap {
+                    continue;
+                }
+                if tail_slots < tail_cap {
+                    tail_slots += 1;
                     out.kept_tail += 1;
                     out.entries_deleted +=
                         tx.execute("delete from entries where snapshot_id=?1", params![id])? as u64;
-                } else {
-                    out.removed += 1;
-                    out.entries_deleted +=
-                        tx.execute("delete from entries where snapshot_id=?1", params![id])? as u64;
-                    tx.execute(
-                        "delete from small_file_rollups where snapshot_id=?1",
+                    continue;
+                }
+                out.removed += 1;
+                out.entries_deleted +=
+                    tx.execute("delete from entries where snapshot_id=?1", params![id])? as u64;
+                tx.execute(
+                    "delete from small_file_rollups where snapshot_id=?1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "delete from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "delete from moves where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+                    params![id],
+                )?;
+                let run_id: Option<i64> = tx
+                    .query_row(
+                        "select run_id from snapshots where id=?1",
                         params![id],
-                    )?;
-                    tx.execute(
-                        "delete from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
-                        params![id],
-                    )?;
-                    tx.execute(
-                        "delete from moves where baseline_snapshot_id=?1 or current_snapshot_id=?1",
-                        params![id],
-                    )?;
-                    let run_id: Option<i64> = tx
-                        .query_row(
-                            "select run_id from snapshots where id=?1",
-                            params![id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    tx.execute("delete from snapshots where id=?1", params![id])?;
-                    if let Some(run_id) = run_id {
-                        tx.execute("delete from scan_issues where run_id=?1", params![run_id])?;
-                        tx.execute("delete from scan_runs where id=?1", params![run_id])?;
-                    }
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                tx.execute("delete from snapshots where id=?1", params![id])?;
+                if let Some(run_id) = run_id {
+                    tx.execute("delete from scan_issues where run_id=?1", params![run_id])?;
+                    tx.execute("delete from scan_runs where id=?1", params![run_id])?;
                 }
             }
         }
@@ -442,12 +464,17 @@ impl SnapshotWriter<'_> {
             for e in entries {
                 let is_small_file = e.kind == Kind::File && e.size_logical < self.floor_bytes;
                 let (path, was_invalid) = encode_path(&e.path);
+                // Parent and name come from the raw bytes: an invalid parent
+                // component must stay distinct, and the mime bucket must see
+                // the real file name without the hash marker.
+                let (parent_raw, name_raw) = split_raw(&e.path);
+                let (parent, _) = encode_path(parent_raw);
+                let name = String::from_utf8_lossy(name_raw);
                 if was_invalid {
                     self.non_utf8
                         .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
                 }
-                let (parent, name) = split_path(&path);
-                let mime = MimeBucket::of(name);
+                let mime = MimeBucket::of(&name);
                 let birth_s = (e.birth_ns / 1_000_000_000) as i64;
                 let mtime_s = (e.mtime_ns / 1_000_000_000) as i64;
                 // Q8/FR-012: birthtime, else mtime marked approximate.
@@ -478,7 +505,7 @@ impl SnapshotWriter<'_> {
                         self.container_id,
                         path,
                         parent,
-                        name,
+                        name.as_ref(),
                         e.dev as i64,
                         e.ino as i64,
                         kind_str(e.kind),
@@ -509,12 +536,15 @@ impl SnapshotWriter<'_> {
     /// Write rollups and issues, fill the snapshot totals, and cache
     /// descendant-inclusive per-folder totals in `rollup_cache`.
     pub fn seal(self) -> StoreResult<SealSummary> {
-        let (run_id, taken_at, engine_version, excludes_json): (i64, i64, String, String) =
+        let (run_id, taken_at, engine_version, excludes_json, complete): (i64, i64, String, String, i64) =
             self.conn.query_row(
-                "select run_id, taken_at, engine_version, excludes_json from snapshots where id=?1",
+                "select run_id, taken_at, engine_version, excludes_json, complete from snapshots where id=?1",
                 params![self.snapshot_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
+        if complete != 1 {
+            return Err(StoreError::IncompleteSnapshot(self.snapshot_id));
+        }
         let tx = self.conn.transaction()?;
         let mut rollup_rows = 0i64;
         {
@@ -594,14 +624,14 @@ impl SnapshotWriter<'_> {
         }
         let mut inclusive: HashMap<String, i64> = HashMap::new();
         for (folder, bytes) in &own {
-            let mut cur = folder.as_str();
+            let mut cur: &str = folder;
             loop {
                 *inclusive.entry(cur.to_string()).or_default() += bytes;
+                if cur == "/" || cur.is_empty() {
+                    break;
+                }
                 match cur.rfind('/') {
-                    Some(0) => {
-                        *inclusive.entry("/".to_string()).or_default() += bytes;
-                        break;
-                    }
+                    Some(0) => cur = "/",
                     Some(i) => cur = &cur[..i],
                     None => break,
                 }
@@ -632,18 +662,6 @@ fn kind_str(k: Kind) -> &'static str {
         Kind::Dir => "dir",
         Kind::Symlink => "symlink",
         Kind::Other => "other",
-    }
-}
-
-fn split_path(path: &str) -> (&str, &str) {
-    if path == "/" {
-        return ("", "/");
-    }
-    let trimmed = path.strip_suffix('/').unwrap_or(path);
-    match trimmed.rfind('/') {
-        Some(0) => ("/", &trimmed[1..]),
-        Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
-        None => ("", trimmed),
     }
 }
 
@@ -679,287 +697,5 @@ fn escape_json_into(s: &str, out: &mut String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(path: &str, kind: Kind, size: u64) -> Entry {
-        Entry {
-            path: path.as_bytes().to_vec(),
-            dev: 1,
-            ino: 2,
-            clone_id: 0,
-            kind,
-            nlink: 1,
-            size_logical: size,
-            size_ondisk: size,
-            birth_ns: 1_700_000_000_000_000_000,
-            mtime_ns: 1_700_000_100_000_000_000,
-            ctime_ns: 1_700_000_100_000_000_000,
-        }
-    }
-
-    fn setup(container: &str, taken_at: i64) -> (Store, i64) {
-        let mut store = Store::open_in_memory().unwrap();
-        let run = store
-            .begin_scan_run(container, "diskscan 0.1", "[]", taken_at)
-            .unwrap();
-        let snap = store
-            .insert_snapshot(run, container, taken_at, true, "diskscan 0.1", "[]")
-            .unwrap();
-        (store, snap)
-    }
-
-    #[test]
-    fn month_buckets() {
-        assert_eq!(month_bucket(0), "1970-01");
-        assert_eq!(month_bucket(1_700_000_000), "2023-11");
-        assert_eq!(month_bucket(1_735_689_600), "2025-01");
-    }
-
-    #[test]
-    fn mime_buckets() {
-        assert_eq!(MimeBucket::of("a.png"), MimeBucket::Image);
-        assert_eq!(MimeBucket::of("a.MOV"), MimeBucket::Video);
-        assert_eq!(MimeBucket::of("noext"), MimeBucket::Other);
-        assert_eq!(MimeBucket::of("x.rs"), MimeBucket::Code);
-        assert_eq!(MimeBucket::of("vm.qcow2"), MimeBucket::Vm);
-        assert_eq!(MimeBucket::of("disk.dmg"), MimeBucket::Vm);
-    }
-
-    #[test]
-    fn split_path_edges() {
-        assert_eq!(split_path("/"), ("", "/"));
-        assert_eq!(split_path("/a"), ("/", "a"));
-        assert_eq!(split_path("/a/b"), ("/a", "b"));
-        assert_eq!(split_path("rel"), ("", "rel"));
-        assert_eq!(split_path("/a/"), ("/", "a"));
-    }
-
-    #[test]
-    fn non_utf8_paths_stay_distinct_and_logged() {
-        let (mut store, snap) = setup("c1", 1);
-        let mut a = entry("/x", Kind::File, 20 << 20);
-        a.path = vec![b'/', b'x', 0xff];
-        let mut b = entry("/x", Kind::File, 20 << 20);
-        b.path = vec![b'/', b'x', 0xfe];
-        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-        w.push_batch(&[a, b]).unwrap();
-        let sealed = w.seal().unwrap();
-        assert_eq!(sealed.non_utf8_paths, 2);
-        assert_eq!(sealed.entry_rows, 2); // no lossy collision
-        let issues: i64 = store
-            .conn
-            .query_row(
-                "select count(*) from scan_issues where kind='non_utf8_path'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(issues, 2);
-    }
-
-    #[test]
-    fn floor_splits_entries_and_rollups() {
-        let (mut store, snap) = setup("c1", 100);
-        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-        w.push_batch(&[
-            entry("/a/big.bin", Kind::File, 20 << 20),
-            entry("/a/exact.bin", Kind::File, 10 << 20), // == floor: kept
-            entry("/a/small1.bin", Kind::File, 1 << 20),
-            entry("/a/small2.png", Kind::File, 2 << 20),
-            entry("/a", Kind::Dir, 99 << 20), // dir metadata must not count
-        ])
-        .unwrap();
-        w.push_batch(&[entry("/a/small3.bin", Kind::File, 3 << 20)])
-            .unwrap();
-        let sealed = w.seal().unwrap();
-        assert_eq!(sealed.entry_rows, 3); // big.bin + exact.bin + dir /a
-        assert_eq!(sealed.rollup_rows, 2); // (bin, 2 files), (png, 1 file)
-        assert_eq!(sealed.discovered, 6);
-        assert_eq!(sealed.total_logical, (20 + 10 + 1 + 2 + 3) << 20);
-        let (entry_count, total_ondisk): (i64, i64) = store
-            .conn
-            .query_row(
-                "select entry_count, total_ondisk from snapshots where id=?1",
-                [snap],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(entry_count, 6);
-        assert_eq!(total_ondisk, sealed.total_ondisk);
-        // Rollup row contents.
-        let (bucket, mime, count, newest_birth): (String, String, i64, i64) = store
-            .conn
-            .query_row(
-                "select created_bucket, mime_bucket, file_count, newest_birth from small_file_rollups
-                 where snapshot_id=?1 and parent_path='/a' and mime_bucket='other'",
-                [snap],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(bucket, "2023-11");
-        assert_eq!(mime, "other");
-        assert_eq!(count, 2);
-        assert!(newest_birth > 0);
-        // Sub-floor paths are not stored individually.
-        let small_rows: i64 = store
-            .conn
-            .query_row(
-                "select count(*) from entries where snapshot_id=?1 and path like '%small%'",
-                [snap],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(small_rows, 0);
-    }
-
-    #[test]
-    fn folder_cache_is_descendant_inclusive() {
-        let (mut store, snap) = setup("c1", 100);
-        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-        w.push_batch(&[
-            entry("/a/big.bin", Kind::File, 20 << 20),
-            entry("/a/b/c.bin", Kind::File, 30 << 20),
-        ])
-        .unwrap();
-        w.seal().unwrap();
-        let payload: String = store
-            .conn
-            .query_row(
-                "select payload_json from rollup_cache where baseline_snapshot_id=?1 and current_snapshot_id=?1",
-                [snap],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(payload.contains("[\"/a\",52428800]"), "payload: {payload}");
-        assert!(payload.contains("[\"/\",52428800]"), "payload: {payload}");
-    }
-
-    #[test]
-    fn missing_birthtime_uses_mtime_bucket() {
-        let (mut store, snap) = setup("c1", 100);
-        let mut e = entry("/a/old.bin", Kind::File, 1 << 20);
-        e.birth_ns = 0;
-        e.mtime_ns = 1_735_689_600_000_000_000; // 2025-01
-        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-        w.push_batch(&[e]).unwrap();
-        w.seal().unwrap();
-        let (bucket, newest_birth): (String, i64) = store
-            .conn
-            .query_row(
-                "select created_bucket, newest_birth from small_file_rollups where snapshot_id=?1",
-                [snap],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(bucket, "2025-01");
-        assert_eq!(newest_birth, 0); // approximate: birthtime unknown
-    }
-
-    #[test]
-    fn retention_is_per_container_and_keeps_baselines() {
-        let mut store = Store::open_in_memory().unwrap();
-        let mut snaps = Vec::new();
-        for container in ["c1", "c2"] {
-            for i in 0..6 {
-                let run = store.begin_scan_run(container, "v", "[]", i).unwrap();
-                let snap = store
-                    .insert_snapshot(run, container, i, true, "v", "[]")
-                    .unwrap();
-                let mut w = store.start_snapshot_writer(snap, container, 10 << 20);
-                w.push_batch(&[
-                    entry(&format!("/{container}/f{i}"), Kind::File, 20 << 20),
-                    entry(&format!("/{container}/small{i}"), Kind::File, 1),
-                ])
-                .unwrap();
-                w.seal().unwrap();
-                snaps.push((container, snap));
-            }
-        }
-        // Baseline on the oldest c1 snapshot: it must survive.
-        let oldest_c1 = snaps[0].1;
-        store
-            .acknowledge_baseline(oldest_c1, "c1", 0, "keep")
-            .unwrap();
-        let r = store.apply_retention(2, 3).unwrap();
-        // Per container: 2 full + 3 tail; c1 has 5 non-baseline + 1 baseline.
-        assert_eq!(r.kept_full, 4);
-        assert_eq!(r.kept_tail, 6);
-        assert_eq!(r.removed, 1); // c2: 6 non-baseline snapshots -> 5 kept (2 full + 3 tail), 1 removed; c1 keeps all 5 non-baseline
-        let per_container: Vec<(String, i64)> = store
-            .conn
-            .prepare("select container_id, count(*) from snapshots group by container_id order by container_id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            per_container,
-            vec![("c1".to_string(), 6), ("c2".to_string(), 5)]
-        );
-        let entries: i64 = store
-            .conn
-            .query_row("select count(*) from entries", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(entries, 5); // 2 full per container + the baseline
-        let rollups: i64 = store
-            .conn
-            .query_row("select count(*) from small_file_rollups", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rollups, 11); // everything except the one removed snapshot
-                                 // Tail snapshots kept their rollups and cache, lost their entries.
-        let tail_cache: i64 = store
-            .conn
-            .query_row("select count(*) from rollup_cache", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(tail_cache, 11);
-        let runs: i64 = store
-            .conn
-            .query_row("select count(*) from scan_runs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(runs, 11);
-    }
-
-    #[test]
-    fn incomplete_snapshot_cannot_be_a_baseline() {
-        let mut store = Store::open_in_memory().unwrap();
-        let run = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
-        let snap = store
-            .insert_snapshot(run, "c1", 0, false, "v", "[]")
-            .unwrap();
-        assert!(matches!(
-            store.acknowledge_baseline(snap, "c1", 0, ""),
-            Err(StoreError::IncompleteSnapshot(_))
-        ));
-    }
-
-    #[test]
-    fn future_schema_is_rejected_and_file_store_reopens() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tmp/engine-tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store-reopen.sqlite3");
-        let _ = std::fs::remove_file(&path);
-        {
-            let mut store = Store::open(&path).unwrap();
-            let run = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
-            store
-                .insert_snapshot(run, "c1", 0, true, "v", "[]")
-                .unwrap();
-        }
-        {
-            let store = Store::open(&path).unwrap();
-            let n: i64 = store
-                .conn
-                .query_row("select count(*) from snapshots", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 1);
-            store.conn.pragma_update(None, "user_version", 99).unwrap();
-        }
-        assert!(matches!(
-            Store::open(&path),
-            Err(StoreError::FutureSchema { found: 99, .. })
-        ));
-        let _ = std::fs::remove_file(&path);
-    }
-}
+#[path = "db_tests.rs"]
+mod tests;
