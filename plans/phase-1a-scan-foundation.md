@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-19
 
-**Status:** not started — P0.1 exFAT GO measured 2026-12-19; P0.5 items (bundle-ID freeze, notarization credentials, HFS+ inclusion) still open; blocked on user go.
+**Status:** not started — P0.1 exFAT GO measured 2026-12-19; P0.5 items (bundle-ID freeze, notarization credentials) and the P0.4 HFS+ inclusion decision still open; blocked on user go.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
