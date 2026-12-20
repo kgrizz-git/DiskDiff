@@ -36,7 +36,7 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cd "$SRCROOT/.." && cargo build --release --offline -p diskscan-engine
+          cd "$SRCROOT/.." && cargo build --release -p diskscan-engine
 
   DiskDiffTests:
     type: bundle.unit-test
@@ -59,7 +59,7 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cd "$SRCROOT/.." && cargo build --release --offline -p diskscan-engine
+          cd "$SRCROOT/.." && cargo build --release -p diskscan-engine
 
 schemes:
   DiskDiff:

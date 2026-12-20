@@ -17,7 +17,7 @@ use std::os::unix::fs::MetadataExt;
 pub fn mount_roots() -> HashSet<(u64, u64)> {
     let mut roots = HashSet::new();
     let mut buf: *mut libc::statfs = std::ptr::null_mut();
-    let n = unsafe { libc::getmntinfo(&mut buf, libc::MNT_NOWAIT) };
+    let n = unsafe { libc::getmntinfo(&mut buf, libc::MNT_WAIT) };
     if n <= 0 || buf.is_null() {
         return roots;
     }

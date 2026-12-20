@@ -164,7 +164,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release --offline -p diskscan-engine\n";
+			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release -p diskscan-engine\n";
 		};
 		50AD326F1E170FADCB9D683A /* Build Rust engine */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -183,7 +183,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release --offline -p diskscan-engine\n";
+			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release -p diskscan-engine\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

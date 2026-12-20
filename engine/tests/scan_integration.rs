@@ -113,6 +113,21 @@ fn cancels_from_callback_in_nested_tree() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn panicking_callback_does_not_hang() {
+    let dir = scratch("panic");
+    for i in 0..50 {
+        fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+    }
+    // The panic unwinds through a worker; the scan must still return and
+    // report itself as incomplete.
+    let stats = scan(&opts(&dir, 4), Arc::new(AtomicBool::new(false)), |_e| {
+        panic!("boom")
+    });
+    assert!(!stats.complete);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 struct Ctx {
     batches: u64,
     entries: u64,

@@ -109,6 +109,18 @@ fn finish_dir(shared: &Shared) {
     cvar.notify_all();
 }
 
+/// Decrements the in-flight directory count even if the worker unwinds
+/// (a panicking consumer callback must not hang the joins).
+struct DirGuard<'a> {
+    shared: &'a Shared,
+}
+
+impl Drop for DirGuard<'_> {
+    fn drop(&mut self) {
+        finish_dir(self.shared);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker<F: FnMut(&Entry) + Send>(
     shared: &Shared,
@@ -140,17 +152,16 @@ fn worker<F: FnMut(&Entry) + Send>(
                 g = cvar.wait(g).unwrap_or_else(|p| p.into_inner());
             }
         };
+        let _guard = DirGuard { shared };
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(_) => {
                 counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                finish_dir(shared);
                 continue;
             }
         };
         for dirent in rd {
             if cancel.load(Ordering::Relaxed) {
-                finish_dir(shared);
                 return;
             }
             let child = match dirent {
@@ -209,7 +220,6 @@ fn worker<F: FnMut(&Entry) + Send>(
                 cvar.notify_one();
             }
         }
-        finish_dir(shared);
     }
 }
 

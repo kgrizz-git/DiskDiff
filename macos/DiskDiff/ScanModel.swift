@@ -50,8 +50,8 @@ final class ScanModel: ObservableObject {
             var stats = DiskStats()
             let waitResult = diskscan_scan_wait(scanHandle, &stats)
             DispatchQueue.main.async {
-                // Free on main, after clearing the handle, so a Cancel click
-                // can never touch a freed pointer.
+                // Free on main, before clearing the handle, so a Cancel
+                // click can never touch a freed pointer.
                 diskscan_scan_free(scanHandle)
                 self.handle = nil
                 self.running = false
