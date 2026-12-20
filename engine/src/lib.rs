@@ -611,8 +611,9 @@ pub unsafe extern "C" fn diskscan_log_trash(
     }
 }
 
-/// Acknowledge a complete snapshot as a baseline. Returns 0, -1 bad args,
-/// -3 store error, -4 incomplete snapshot, -5 not found.
+/// Acknowledge a complete snapshot as a baseline. `notes` may be NULL.
+/// Returns 0, -1 bad args, -2 non-UTF-8 notes, -3 store error, -4 incomplete
+/// snapshot, -5 not found.
 ///
 /// # Safety
 /// `handle` must be valid; `notes` may be NULL.
@@ -642,7 +643,8 @@ pub unsafe extern "C" fn diskscan_acknowledge_baseline(
     }
 }
 
-/// Newest snapshot id. Returns 0 on success, -1 bad args, -3 error, -6 none.
+/// Newest complete snapshot id. Returns 0 on success, -1 bad args, -3 error,
+/// -6 none.
 ///
 /// # Safety
 /// `handle` must be valid; `out_id` must be writable.
