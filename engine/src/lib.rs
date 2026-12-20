@@ -4,6 +4,7 @@
 //! Scans run on their own thread behind an opaque handle so the UI can
 //! cancel and wait independently.
 
+pub mod db;
 pub mod entry;
 mod mounts;
 pub mod scan;

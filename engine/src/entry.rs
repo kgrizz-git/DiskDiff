@@ -64,6 +64,7 @@ pub struct Entry {
     pub size_ondisk: u64,
     pub birth_ns: u64,
     pub mtime_ns: u64,
+    pub ctime_ns: u64,
 }
 
 impl Entry {
@@ -79,6 +80,7 @@ impl Entry {
             size_ondisk: md.blocks() * 512,
             birth_ns: system_time_ns(md.created().ok()),
             mtime_ns: system_time_ns(md.modified().ok()),
+            ctime_ns: md.ctime().max(0) as u64 * 1_000_000_000,
         }
     }
 }

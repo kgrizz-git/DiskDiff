@@ -1,0 +1,689 @@
+//! SQLite persistence (SPEC §10 schema).
+//!
+//! One machine-local database holds containers/volumes, scan runs, immutable
+//! snapshots, baselines, entries, sub-floor rollups, moves, the rollup cache,
+//! scan issues and the Trash log. WAL with a single writer.
+//!
+//! Q4 policy at write time: files below the size floor never get individual
+//! `entries` rows; they are aggregated into `small_file_rollups` keyed by
+//! `(parent_path, created month, mime bucket)`.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::entry::{Entry, Kind};
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = r#"
+create table containers(
+  id text primary key, kind text, device text,
+  capacity_bytes integer, fs_uuid text, last_seen_at integer
+);
+create table volumes(
+  id integer primary key, container_id text references containers(id),
+  volume_uuid text, name text, mount_point text, role text, scanned integer
+);
+create table scan_runs(
+  id integer primary key, container_id text, started_at integer,
+  finished_at integer, status text, engine_version text,
+  excludes_json text, unreadable_count integer, slow_dir_count integer,
+  resume_json text
+);
+create table snapshots(
+  id integer primary key, run_id integer unique references scan_runs(id),
+  container_id text, taken_at integer, complete integer,
+  entry_count integer, total_logical integer, total_ondisk integer,
+  engine_version text, excludes_json text
+);
+create table baselines(
+  id integer primary key, snapshot_id integer unique references snapshots(id),
+  container_id text, acknowledged_at integer, notes text
+);
+create table entries(
+  snapshot_id integer, container_id text, path text, parent_path text,
+  name text, dev integer, ino integer, kind text,
+  size_logical integer, size_ondisk integer,
+  birth integer, mtime integer, ctime integer, birth_approx integer,
+  is_bundle_root integer, apple_double integer, sparse integer, dataless integer,
+  nlink integer, mime_bucket text, cause text, cause_pack_version integer,
+  alias_of_path text,
+  primary key(snapshot_id, path)
+);
+create table small_file_rollups(
+  snapshot_id integer, parent_path text, created_bucket text,
+  mime_bucket text, file_count integer, total_logical integer,
+  total_ondisk integer, newest_birth integer, newest_mtime integer,
+  primary key(snapshot_id, parent_path, created_bucket, mime_bucket)
+);
+create table moves(
+  baseline_snapshot_id integer, current_snapshot_id integer,
+  from_path text, to_path text, dev integer, ino integer,
+  size_ondisk integer, mtime integer, confidence real,
+  engine_version text, schema_version text,
+  primary key(baseline_snapshot_id, current_snapshot_id, from_path)
+);
+create table rollup_cache(
+  baseline_snapshot_id integer, current_snapshot_id integer,
+  engine_version text, schema_version text, excludes_json text,
+  computed_at integer, payload_json text,
+  primary key(baseline_snapshot_id, current_snapshot_id, engine_version, schema_version, excludes_json)
+);
+create table scan_issues(
+  run_id integer, path text, kind text, detail text, skipped integer
+);
+create table trash_log(
+  id integer primary key, at integer, path text, trash_path text,
+  bytes integer, rule text, restore_status text
+);
+create table attribution_packs(
+  version integer primary key, rules_json text, installed_at integer
+);
+create index entries_parent on entries(snapshot_id, parent_path);
+create index entries_identity on entries(snapshot_id, container_id, dev, ino);
+create index entries_filter on entries(snapshot_id, mime_bucket, size_ondisk);
+create index entries_birth on entries(snapshot_id, birth);
+"#;
+
+const INSERT_ENTRY: &str = "insert or ignore into entries values(
+  ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)";
+
+const INSERT_ROLLUP: &str = "insert or replace into small_file_rollups
+  values(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MimeBucket {
+    Image,
+    Video,
+    Audio,
+    Archive,
+    Code,
+    Text,
+    Doc,
+    App,
+    Other,
+}
+
+impl MimeBucket {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MimeBucket::Image => "image",
+            MimeBucket::Video => "video",
+            MimeBucket::Audio => "audio",
+            MimeBucket::Archive => "archive",
+            MimeBucket::Code => "code",
+            MimeBucket::Text => "text",
+            MimeBucket::Doc => "doc",
+            MimeBucket::App => "app",
+            MimeBucket::Other => "other",
+        }
+    }
+
+    pub fn of(name: &str) -> MimeBucket {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "heic" | "gif" | "tiff" | "webp" | "bmp" => MimeBucket::Image,
+            "mp4" | "mov" | "mkv" | "avi" | "m4v" => MimeBucket::Video,
+            "mp3" | "m4a" | "wav" | "flac" | "aac" => MimeBucket::Audio,
+            "zip" | "gz" | "tar" | "7z" | "dmg" | "xz" | "bz2" | "pkg" => MimeBucket::Archive,
+            "swift" | "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "go" | "java" | "rb"
+            | "sh" => MimeBucket::Code,
+            "txt" | "md" | "json" | "xml" | "csv" | "log" | "yaml" | "yml" | "toml" => {
+                MimeBucket::Text
+            }
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "key" | "pages" | "ppt" | "pptx" => {
+                MimeBucket::Doc
+            }
+            "app" => MimeBucket::App,
+            _ => MimeBucket::Other,
+        }
+    }
+}
+
+/// `YYYY-MM` (UTC) for a Unix timestamp in seconds.
+pub fn month_bucket(unix_secs: u64) -> String {
+    let (y, m, _) = civil_from_days((unix_secs / 86400) as i64);
+    format!("{y:04}-{m:02}")
+}
+
+/// Howard Hinnant's days-from-civil inverse.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[derive(Default, Clone, Copy)]
+struct RollupAgg {
+    files: i64,
+    logical: i64,
+    ondisk: i64,
+    newest_birth: i64,
+    newest_mtime: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SealSummary {
+    pub entry_rows: i64,
+    pub rollup_rows: i64,
+    pub file_count: i64,
+    pub total_logical: i64,
+    pub total_ondisk: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetentionSummary {
+    pub kept_full: usize,
+    pub kept_tail: usize,
+    pub removed: usize,
+    pub entries_deleted: u64,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Store> {
+        let conn = Connection::open(path)?;
+        Store::init(conn)
+    }
+
+    pub fn open_in_memory() -> rusqlite::Result<Store> {
+        Store::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Store> {
+        conn.pragma_update(None, "journal_mode", "wal")?;
+        conn.pragma_update(None, "synchronous", "normal")?;
+        conn.pragma_update(None, "foreign_keys", "on")?;
+        let store = Store { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&self) -> rusqlite::Result<()> {
+        let v: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if v < SCHEMA_VERSION {
+            self.conn.execute_batch(SCHEMA_V1)?;
+            self.conn
+                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        Ok(())
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Insert a scan run row and return its id.
+    pub fn begin_scan_run(
+        &mut self,
+        container_id: &str,
+        engine_version: &str,
+        excludes_json: &str,
+        started_at: i64,
+    ) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "insert into scan_runs(container_id, started_at, status, engine_version, excludes_json, unreadable_count, slow_dir_count, resume_json)
+             values(?1, ?2, 'running', ?3, ?4, 0, 0, null)",
+            params![container_id, started_at, engine_version, excludes_json],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn finish_scan_run(
+        &mut self,
+        run_id: i64,
+        status: &str,
+        unreadable: i64,
+        finished_at: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "update scan_runs set status=?2, unreadable_count=?3, finished_at=?4 where id=?1",
+            params![run_id, status, unreadable, finished_at],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_snapshot(
+        &mut self,
+        run_id: i64,
+        container_id: &str,
+        taken_at: i64,
+        complete: bool,
+        engine_version: &str,
+        excludes_json: &str,
+    ) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "insert into snapshots(run_id, container_id, taken_at, complete, entry_count, total_logical, total_ondisk, engine_version, excludes_json)
+             values(?1, ?2, ?3, ?4, 0, 0, 0, ?5, ?6)",
+            params![run_id, container_id, taken_at, complete as i64, engine_version, excludes_json],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn acknowledge_baseline(
+        &mut self,
+        snapshot_id: i64,
+        container_id: &str,
+        acknowledged_at: i64,
+        notes: &str,
+    ) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "insert into baselines(snapshot_id, container_id, acknowledged_at, notes) values(?1,?2,?3,?4)",
+            params![snapshot_id, container_id, acknowledged_at, notes],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn snapshot_ids_newest_first(&self) -> rusqlite::Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("select id from snapshots order by taken_at desc, id desc")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// Enforce the retention policy (Q4/NFR-003 decisions 2026-12-19):
+    /// newest `full_keep` snapshots keep their entries; the next `tail_cap`
+    /// keep rollups and the rollup cache only; older ones are removed.
+    /// Acknowledged baselines are exempt.
+    pub fn apply_retention(
+        &mut self,
+        full_keep: usize,
+        tail_cap: usize,
+    ) -> rusqlite::Result<RetentionSummary> {
+        let ids: Vec<i64> = {
+            let mut stmt = self.conn.prepare(
+                "select s.id from snapshots s
+                 left join baselines b on b.snapshot_id = s.id
+                 where b.id is null
+                 order by s.taken_at desc, s.id desc",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut out = RetentionSummary::default();
+        for (i, id) in ids.iter().enumerate() {
+            if i < full_keep {
+                out.kept_full += 1;
+            } else if i < full_keep + tail_cap {
+                out.kept_tail += 1;
+                out.entries_deleted += self
+                    .conn
+                    .execute("delete from entries where snapshot_id=?1", params![id])?
+                    as u64;
+            } else {
+                out.removed += 1;
+                out.entries_deleted += self
+                    .conn
+                    .execute("delete from entries where snapshot_id=?1", params![id])?
+                    as u64;
+                self.conn.execute(
+                    "delete from small_file_rollups where snapshot_id=?1",
+                    params![id],
+                )?;
+                self.conn.execute(
+                    "delete from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+                    params![id],
+                )?;
+                let run_id: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "select run_id from snapshots where id=?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                self.conn
+                    .execute("delete from snapshots where id=?1", params![id])?;
+                if let Some(run_id) = run_id {
+                    self.conn
+                        .execute("delete from scan_runs where id=?1", params![run_id])?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn start_snapshot_writer(
+        &mut self,
+        snapshot_id: i64,
+        container_id: &str,
+        floor_bytes: u64,
+    ) -> SnapshotWriter<'_> {
+        SnapshotWriter {
+            conn: &mut self.conn,
+            snapshot_id,
+            container_id: container_id.to_string(),
+            floor_bytes,
+            rollups: HashMap::new(),
+            written: 0,
+            rolled_up: 0,
+            non_utf8: 0,
+        }
+    }
+}
+
+pub struct SnapshotWriter<'a> {
+    conn: &'a mut Connection,
+    snapshot_id: i64,
+    container_id: String,
+    floor_bytes: u64,
+    rollups: HashMap<(String, String, MimeBucket), RollupAgg>,
+    pub written: u64,
+    pub rolled_up: u64,
+    pub non_utf8: u64,
+}
+
+impl SnapshotWriter<'_> {
+    /// Insert one batch. Sub-floor files are aggregated instead of stored.
+    pub fn push_batch(&mut self, entries: &[Entry]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
+            for e in entries {
+                let is_small_file = e.kind == Kind::File && e.size_logical < self.floor_bytes;
+                let path = match String::from_utf8(e.path.clone()) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        // SQLite TEXT cannot hold arbitrary bytes; keep the
+                        // lossy name but count it so it is never silent.
+                        self.non_utf8 += 1;
+                        String::from_utf8_lossy(&e.path).into_owned()
+                    }
+                };
+                let (parent, name) = split_path(&path);
+                let mime = MimeBucket::of(name);
+                if is_small_file {
+                    let key = (
+                        parent.to_string(),
+                        month_bucket(e.birth_ns / 1_000_000_000),
+                        mime,
+                    );
+                    let agg = self.rollups.entry(key).or_default();
+                    agg.files += 1;
+                    agg.logical += e.size_logical as i64;
+                    agg.ondisk += e.size_ondisk as i64;
+                    agg.newest_birth = agg.newest_birth.max((e.birth_ns / 1_000_000_000) as i64);
+                    agg.newest_mtime = agg.newest_mtime.max((e.mtime_ns / 1_000_000_000) as i64);
+                    self.rolled_up += 1;
+                } else {
+                    stmt.execute(params![
+                        self.snapshot_id,
+                        self.container_id,
+                        path,
+                        parent,
+                        name,
+                        e.dev as i64,
+                        e.ino as i64,
+                        kind_str(e.kind),
+                        e.size_logical as i64,
+                        e.size_ondisk as i64,
+                        (e.birth_ns / 1_000_000_000) as i64,
+                        (e.mtime_ns / 1_000_000_000) as i64,
+                        (e.ctime_ns / 1_000_000_000) as i64,
+                        0i64,
+                        0i64,
+                        0i64,
+                        0i64,
+                        0i64,
+                        e.nlink as i64,
+                        mime.as_str(),
+                        Option::<String>::None,
+                        Option::<i64>::None,
+                        Option::<String>::None,
+                    ])?;
+                    self.written += 1;
+                }
+            }
+        }
+        tx.commit()
+    }
+
+    /// Write rollups, fill the snapshot totals, and cache per-folder totals.
+    pub fn seal(self) -> rusqlite::Result<SealSummary> {
+        let tx = self.conn.transaction()?;
+        let mut rollup_rows = 0i64;
+        {
+            let mut stmt = tx.prepare_cached(INSERT_ROLLUP)?;
+            for ((parent, bucket, mime), agg) in &self.rollups {
+                stmt.execute(params![
+                    self.snapshot_id,
+                    parent,
+                    bucket,
+                    mime.as_str(),
+                    agg.files,
+                    agg.logical,
+                    agg.ondisk,
+                    agg.newest_birth,
+                    agg.newest_mtime,
+                ])?;
+                rollup_rows += 1;
+            }
+        }
+        let (n, lo, on): (i64, i64, i64) = tx.query_row(
+            "select count(*), coalesce(sum(size_logical),0), coalesce(sum(size_ondisk),0) from entries where snapshot_id=?1",
+            params![self.snapshot_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let (rn, rlo, ron): (i64, i64, i64) = tx.query_row(
+            "select coalesce(sum(file_count),0), coalesce(sum(total_logical),0), coalesce(sum(total_ondisk),0) from small_file_rollups where snapshot_id=?1",
+            params![self.snapshot_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let summary = SealSummary {
+            entry_rows: n,
+            rollup_rows,
+            file_count: n + rn,
+            total_logical: lo + rlo,
+            total_ondisk: on + ron,
+        };
+        tx.execute(
+            "update snapshots set entry_count=?2, total_logical=?3, total_ondisk=?4 where id=?1",
+            params![
+                self.snapshot_id,
+                summary.file_count,
+                summary.total_logical,
+                summary.total_ondisk
+            ],
+        )?;
+        // Cache per-folder totals for the tail snapshots that lose entries.
+        let mut folders: Vec<(String, i64)> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "select parent_path, sum(bytes) from (
+                   select parent_path, size_ondisk bytes from entries where snapshot_id=?1
+                   union all
+                   select parent_path, total_ondisk bytes from small_file_rollups where snapshot_id=?1
+                 ) group by parent_path order by parent_path",
+            )?;
+            let rows = stmt.query_map(params![self.snapshot_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                folders.push(row?);
+            }
+        }
+        let payload = folder_totals_json(&folders);
+        tx.execute(
+            "insert or replace into rollup_cache values(?1,?1,'diskscan','1','[]',?2,?3)",
+            params![self.snapshot_id, 0i64, payload],
+        )?;
+        tx.commit()?;
+        Ok(summary)
+    }
+}
+
+fn kind_str(k: Kind) -> &'static str {
+    match k {
+        Kind::File => "file",
+        Kind::Dir => "dir",
+        Kind::Symlink => "symlink",
+        Kind::Other => "other",
+    }
+}
+
+fn split_path(path: &str) -> (&str, &str) {
+    match path.rfind('/') {
+        Some(0) => ("/", &path[1..]),
+        Some(i) => (&path[..i], &path[i + 1..]),
+        None => ("", path),
+    }
+}
+
+fn folder_totals_json(folders: &[(String, i64)]) -> String {
+    let mut out = String::with_capacity(folders.len() * 32 + 32);
+    out.push_str("{\"folders\":[");
+    for (i, (path, bytes)) in folders.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        escape_json_into(path, &mut out);
+        out.push(',');
+        out.push_str(&bytes.to_string());
+        out.push(']');
+    }
+    out.push_str("]}");
+    out
+}
+
+fn escape_json_into(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, kind: Kind, size: u64) -> Entry {
+        Entry {
+            path: path.as_bytes().to_vec(),
+            dev: 1,
+            ino: 2,
+            clone_id: 0,
+            kind,
+            nlink: 1,
+            size_logical: size,
+            size_ondisk: size,
+            birth_ns: 1_700_000_000_000_000_000,
+            mtime_ns: 1_700_000_100_000_000_000,
+            ctime_ns: 1_700_000_100_000_000_000,
+        }
+    }
+
+    #[test]
+    fn month_buckets() {
+        assert_eq!(month_bucket(0), "1970-01");
+        assert_eq!(month_bucket(1_700_000_000), "2023-11");
+        assert_eq!(month_bucket(1_735_689_600), "2025-01");
+    }
+
+    #[test]
+    fn mime_buckets() {
+        assert_eq!(MimeBucket::of("a.png"), MimeBucket::Image);
+        assert_eq!(MimeBucket::of("a.MOV"), MimeBucket::Video);
+        assert_eq!(MimeBucket::of("noext"), MimeBucket::Other);
+        assert_eq!(MimeBucket::of("x.rs"), MimeBucket::Code);
+    }
+
+    #[test]
+    fn floor_splits_entries_and_rollups() {
+        let mut store = Store::open_in_memory().unwrap();
+        let run = store
+            .begin_scan_run("c1", "diskscan 0.1", "[]", 100)
+            .unwrap();
+        let snap = store
+            .insert_snapshot(run, "c1", 101, true, "diskscan 0.1", "[]")
+            .unwrap();
+        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+        w.push_batch(&[
+            entry("/a/big.bin", Kind::File, 20 << 20),
+            entry("/a/small1.bin", Kind::File, 1 << 20),
+            entry("/a/small2.png", Kind::File, 2 << 20),
+            entry("/a", Kind::Dir, 0),
+        ])
+        .unwrap();
+        w.push_batch(&[entry("/a/small3.bin", Kind::File, 3 << 20)])
+            .unwrap();
+        let sealed = w.seal().unwrap();
+        assert_eq!(sealed.entry_rows, 2); // big.bin + dir /a
+        assert_eq!(sealed.rollup_rows, 2); // (bin, 2 files), (png, 1 file)
+        assert_eq!(sealed.file_count, 5);
+        assert_eq!(sealed.total_logical, (20 + 1 + 2 + 3) << 20);
+        let snap_total: i64 = store
+            .conn()
+            .query_row(
+                "select total_ondisk from snapshots where id=?1",
+                [snap],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snap_total, sealed.total_ondisk);
+    }
+
+    #[test]
+    fn retention_keeps_two_full_three_tail() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snaps = Vec::new();
+        for i in 0..7 {
+            let run = store.begin_scan_run("c1", "v", "[]", i).unwrap();
+            let snap = store
+                .insert_snapshot(run, "c1", i, true, "v", "[]")
+                .unwrap();
+            let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+            w.push_batch(&[
+                entry(&format!("/f{i}"), Kind::File, 20 << 20),
+                entry(&format!("/small{i}"), Kind::File, 1),
+            ])
+            .unwrap();
+            w.seal().unwrap();
+            snaps.push(snap);
+        }
+        // Acknowledge the oldest as a baseline: it must be exempt.
+        store
+            .acknowledge_baseline(snaps[0], "c1", 0, "keep me")
+            .unwrap();
+        let r = store.apply_retention(2, 3).unwrap();
+        assert_eq!(r.kept_full, 2);
+        assert_eq!(r.kept_tail, 3);
+        assert_eq!(r.removed, 1);
+        let entries: i64 = store
+            .conn()
+            .query_row("select count(*) from entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(entries, 3); // 2 full + the exempt baseline
+        let rollups: i64 = store
+            .conn()
+            .query_row("select count(*) from small_file_rollups", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rollups, 6); // baseline + 2 full + 3 tail
+    }
+}
