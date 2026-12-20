@@ -32,7 +32,10 @@ final class ScanModel: ObservableObject {
         status = "scanning \(root)"
 
         let user = Unmanaged.passUnretained(self).toOpaque()
-        var opts = DiskOptions(root: nil, threads: 8, prune_mounts: 1)
+        var opts = DiskOptions(
+            root: nil, threads: 8, prune_mounts: 1, db_path: nil,
+            container_id: nil, floor_bytes: 0, full_keep: 0, tail_cap: 0
+        )
         var scanHandle: OpaquePointer?
         let result: Int32 = root.withCString { cstr in
             opts.root = cstr

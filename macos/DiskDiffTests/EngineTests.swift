@@ -46,7 +46,10 @@ final class EngineTests: XCTestCase {
 
         let counter = Counter()
         let user = Unmanaged.passUnretained(counter).toOpaque()
-        var opts = DiskOptions(root: nil, threads: 2, prune_mounts: 1)
+        var opts = DiskOptions(
+            root: nil, threads: 2, prune_mounts: 1, db_path: nil,
+            container_id: nil, floor_bytes: 0, full_keep: 0, tail_cap: 0
+        )
         var handle: OpaquePointer?
         let result: Int32 = dir.path.withCString { cstr in
             opts.root = cstr
@@ -67,7 +70,10 @@ final class EngineTests: XCTestCase {
     }
 
     func testNullCallbackRejected() {
-        var opts = DiskOptions(root: nil, threads: 1, prune_mounts: 1)
+        var opts = DiskOptions(
+            root: nil, threads: 1, prune_mounts: 1, db_path: nil,
+            container_id: nil, floor_bytes: 0, full_keep: 0, tail_cap: 0
+        )
         var handle: OpaquePointer?
         let result: Int32 = "/tmp".withCString { cstr in
             opts.root = cstr

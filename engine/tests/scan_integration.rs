@@ -175,6 +175,7 @@ fn run_abi(dir: &std::path::Path, ctx: &mut Ctx) -> DiskStats {
         root: root.as_ptr(),
         threads: 4,
         prune_mounts: 1,
+        ..DiskOptions::default()
     };
     let mut handle = std::ptr::null_mut();
     let rc = unsafe {
@@ -229,6 +230,7 @@ fn c_abi_rejects_null_callback() {
         root: root.as_ptr(),
         threads: 1,
         prune_mounts: 1,
+        ..DiskOptions::default()
     };
     let mut handle = std::ptr::null_mut();
     let rc = unsafe { diskscan_scan_start(&o, None, std::ptr::null_mut(), &mut handle) };
@@ -263,6 +265,7 @@ fn c_abi_cancel_from_another_thread() {
         root: root.as_ptr(),
         threads: 2,
         prune_mounts: 1,
+        ..DiskOptions::default()
     };
     let gate = Arc::new(GateCtx::default());
     let mut handle = std::ptr::null_mut();
@@ -295,6 +298,76 @@ fn c_abi_cancel_from_another_thread() {
 }
 
 #[test]
+fn c_abi_persists_and_seals_a_snapshot() {
+    let dir = scratch("abi-persist");
+    for i in 0..20 {
+        fs::write(dir.join(format!("small{i}")), vec![0u8; 2048]).unwrap();
+    }
+    fs::write(dir.join("big"), vec![0u8; 20 << 20]).unwrap();
+    let db_dir = scratch("abi-persist-db");
+    let db = db_dir.join("index.sqlite3");
+    let root = CString::new(dir.to_str().unwrap()).unwrap();
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let container = CString::new("container-test").unwrap();
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        threads: 4,
+        prune_mounts: 1,
+        db_path: db_c.as_ptr(),
+        container_id: container.as_ptr(),
+        floor_bytes: 10 << 20,
+        full_keep: 2,
+        tail_cap: 3,
+    };
+    let mut ctx = new_ctx(0);
+    let mut handle = std::ptr::null_mut();
+    let rc = unsafe {
+        diskscan_scan_start(
+            &o,
+            Some(on_batch),
+            &mut ctx as *mut Ctx as *mut c_void,
+            &mut handle,
+        )
+    };
+    assert_eq!(rc, 0);
+    let mut stats = DiskStats::default();
+    assert_eq!(unsafe { diskscan_scan_wait(handle, &mut stats) }, 0);
+    unsafe { diskscan_scan_free(handle) };
+    assert_eq!(stats.persisted, 1);
+    assert!(stats.snapshot_id > 0);
+
+    let con = rusqlite::Connection::open(&db).unwrap();
+    let (complete, entry_count): (i64, i64) = con
+        .query_row(
+            "select complete, entry_count from snapshots where id=?1",
+            [stats.snapshot_id as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(complete, 1);
+    assert_eq!(entry_count, 21); // big + 20 rolled-up small files
+    let entry_rows: i64 = con
+        .query_row(
+            "select count(*) from entries where snapshot_id=?1",
+            [stats.snapshot_id as i64],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(entry_rows, 1);
+    let rollup: (i64, i64) = con
+        .query_row(
+            "select file_count, total_ondisk from small_file_rollups where snapshot_id=?1",
+            [stats.snapshot_id as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rollup.0, 20);
+    assert!(rollup.1 > 0);
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&db_dir).unwrap();
+}
+
+#[test]
 fn c_abi_free_without_wait_joins() {
     let dir = scratch("abi-free");
     fs::write(dir.join("x"), b"hello").unwrap();
@@ -303,6 +376,7 @@ fn c_abi_free_without_wait_joins() {
         root: root.as_ptr(),
         threads: 2,
         prune_mounts: 1,
+        ..DiskOptions::default()
     };
     let mut handle = std::ptr::null_mut();
     let mut ctx = new_ctx(0);

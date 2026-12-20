@@ -150,11 +150,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// SQLite TEXT cannot hold arbitrary bytes. Valid UTF-8 is kept as-is; an
-/// invalid path becomes the lossy display form plus a zero-width marker and
-/// an FNV-1a hash of the raw bytes. The hash disambiguates distinct paths
-/// (it is a disambiguator, not a cryptographic guarantee); the raw bytes are
-/// also logged in `scan_issues` (hex) for later Reveal/Copy/Trash.
 /// SQLite TEXT cannot hold arbitrary bytes. Valid UTF-8 components are kept
 /// as-is; an invalid component becomes the lossy display form plus a
 /// zero-width marker and an FNV-1a hash of that component's raw bytes. The
@@ -454,6 +449,10 @@ impl Store {
             params![snapshot_id],
         )?;
         tx.execute(
+            "delete from moves where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+            params![snapshot_id],
+        )?;
+        tx.execute(
             "delete from small_file_rollups where snapshot_id=?1",
             params![snapshot_id],
         )?;
@@ -584,6 +583,16 @@ impl SnapshotWriter<'_> {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Mark the snapshot complete (called only when the scan finished with
+    /// no unreadable directories) before sealing.
+    pub fn mark_complete(&mut self) -> StoreResult<()> {
+        self.conn.execute(
+            "update snapshots set complete=1 where id=?1",
+            params![self.snapshot_id],
+        )?;
         Ok(())
     }
 

@@ -47,13 +47,20 @@ typedef struct {
     uint64_t duration_ms;
     uint64_t first_batch_ms;
     uint64_t entries_100k_ms;
+    int64_t persisted;   /* 1 sealed, 0 not persisted/discarded, -1 store error */
+    uint64_t snapshot_id;
 } DiskStats;
 
 typedef struct {
     const char *root; /* NUL-terminated UTF-8 path */
     uint32_t threads;
-    int32_t prune_mounts; /* non-zero: do not descend into mount points
-                             (APFS firmlinks are still traversed) */
+    int32_t prune_mounts;  /* non-zero: do not descend into mount points
+                              (APFS firmlinks are still traversed) */
+    const char *db_path;   /* NULL = no persistence */
+    const char *container_id; /* required when db_path is set */
+    uint64_t floor_bytes;  /* sub-floor threshold (0 = 10 MiB) */
+    uint32_t full_keep;     /* full snapshots retained (0 = 2) */
+    uint32_t tail_cap;      /* rollup-only tail retained (0 = 3) */
 } DiskOptions;
 
 /* Streamed batch callback. May be invoked from any scan worker thread
@@ -82,12 +89,14 @@ const char *diskscan_version(void);
 /* Layout parity with the Rust #[repr(C)] structs (64-bit targets). */
 #if defined(__LP64__) || defined(_LP64)
 _Static_assert(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
-_Static_assert(sizeof(DiskStats) == 120, "DiskStats layout drift");
-_Static_assert(sizeof(DiskOptions) == 16, "DiskOptions layout drift");
+_Static_assert(sizeof(DiskStats) == 136, "DiskStats layout drift");
+_Static_assert(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 _Static_assert(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 _Static_assert(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
 _Static_assert(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");
 _Static_assert(offsetof(DiskStats, duration_ms) == 96, "DiskStats.duration offset drift");
+_Static_assert(offsetof(DiskStats, persisted) == 120, "DiskStats.persisted offset drift");
+_Static_assert(offsetof(DiskStats, snapshot_id) == 128, "DiskStats.snapshot offset drift");
 #endif
 
 #ifdef __cplusplus

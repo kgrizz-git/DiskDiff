@@ -364,11 +364,19 @@ fn seal_rejects_incomplete_and_discard_cleans_up() {
         Err(StoreError::IncompleteSnapshot(id)) if id == snap
     ));
     store.discard_snapshot(snap).unwrap();
-    let left: i64 = store
-        .conn
-        .query_row("select count(*) from entries", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 0);
+    for table in [
+        "entries",
+        "small_file_rollups",
+        "rollup_cache",
+        "snapshots",
+        "scan_runs",
+    ] {
+        let left: i64 = store
+            .conn
+            .query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "{table} not cleaned");
+    }
 }
 
 #[test]

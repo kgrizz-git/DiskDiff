@@ -13,8 +13,12 @@ mod schema;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use db::{SealSummary, Store, StoreResult};
 
 pub use entry::{Entry, Kind};
 pub use scan::{ScanOptions, ScanStats};
@@ -54,6 +58,9 @@ pub struct DiskStats {
     pub duration_ms: u64,
     pub first_batch_ms: u64,
     pub entries_100k_ms: u64,
+    /// 1 = snapshot sealed, 0 = not persisted/discarded, -1 = store error.
+    pub persisted: i64,
+    pub snapshot_id: u64,
 }
 
 impl From<ScanStats> for DiskStats {
@@ -75,6 +82,8 @@ impl From<ScanStats> for DiskStats {
             duration_ms: s.duration_ms,
             first_batch_ms: s.first_batch_ms,
             entries_100k_ms: s.entries_100k_ms,
+            persisted: 0,
+            snapshot_id: 0,
         }
     }
 }
@@ -87,14 +96,39 @@ pub struct DiskOptions {
     /// Non-zero: do not descend into mount points (other filesystems).
     /// APFS firmlinks are still traversed.
     pub prune_mounts: c_int,
+    /// Optional SQLite database path (NULL = no persistence).
+    pub db_path: *const c_char,
+    /// Container id for the stored snapshot (required with `db_path`).
+    pub container_id: *const c_char,
+    /// Sub-floor threshold (0 = 10 MiB).
+    pub floor_bytes: u64,
+    /// Full snapshots retained (0 = 2).
+    pub full_keep: c_uint,
+    /// Rollup-only tail snapshots retained (0 = 3).
+    pub tail_cap: c_uint,
+}
+
+impl Default for DiskOptions {
+    fn default() -> Self {
+        DiskOptions {
+            root: std::ptr::null(),
+            threads: 1,
+            prune_mounts: 1,
+            db_path: std::ptr::null(),
+            container_id: std::ptr::null(),
+            floor_bytes: 0,
+            full_keep: 0,
+            tail_cap: 0,
+        }
+    }
 }
 
 // Layout parity with diskscan.h (64-bit targets); the header carries matching
 // _Static_asserts.
 const _: () = {
     assert!(std::mem::size_of::<DiskEntry>() == 80);
-    assert!(std::mem::size_of::<DiskStats>() == 120);
-    assert!(std::mem::size_of::<DiskOptions>() == 16);
+    assert!(std::mem::size_of::<DiskStats>() == 136);
+    assert!(std::mem::size_of::<DiskOptions>() == 48);
 };
 
 /// Streamed batch callback. It may be invoked from any scan worker thread
@@ -111,11 +145,26 @@ struct Cb {
 // caller owns their lifetime until `diskscan_scan_wait` returns.
 unsafe impl Send for Cb {}
 
+enum DbMsg {
+    Batch(Vec<Entry>),
+    Finish { seal: bool },
+}
+
+struct PersistConfig {
+    db_path: PathBuf,
+    container_id: String,
+    floor_bytes: u64,
+    full_keep: usize,
+    tail_cap: usize,
+}
+
 struct Batch {
     cb: Cb,
     cancel: Arc<AtomicBool>,
     paths: Vec<CString>,
     entries: Vec<DiskEntry>,
+    rust_entries: Vec<Entry>,
+    db_tx: Option<SyncSender<DbMsg>>,
 }
 // DiskEntry holds raw path pointers, but they point into `paths` and are only
 // used on the callback thread; the batch itself moves under a mutex.
@@ -141,6 +190,7 @@ impl Batch {
             mtime_unix_ns: e.mtime_ns,
         });
         self.paths.push(path);
+        self.rust_entries.push(e.clone());
         if self.entries.len() >= Self::MAX {
             self.flush();
         }
@@ -153,15 +203,28 @@ impl Batch {
         let r = (self.cb.f)(self.entries.as_ptr(), self.entries.len(), self.cb.user);
         self.entries.clear();
         self.paths.clear();
+        if let Some(tx) = &self.db_tx {
+            // Bounded channel: backpressure here is intended.
+            let _ = tx.send(DbMsg::Batch(std::mem::take(&mut self.rust_entries)));
+        } else {
+            self.rust_entries.clear();
+        }
         if r != 0 {
             self.cancel.store(true, Ordering::Relaxed);
         }
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct PersistOutcome {
+    persisted: i64,
+    snapshot_id: u64,
+}
+
 pub struct ScanHandle {
     cancel: Arc<AtomicBool>,
     join: Mutex<Option<JoinHandle<ScanStats>>>,
+    persist: Arc<Mutex<PersistOutcome>>,
 }
 
 /// Start a scan on its own thread. The callback streams batches until the
@@ -193,12 +256,90 @@ pub unsafe extern "C" fn diskscan_scan_start(
     let Ok(root) = CStr::from_ptr(o.root).to_str() else {
         return -2;
     };
+    let persist = if o.db_path.is_null() {
+        None
+    } else {
+        let Ok(db_path) = CStr::from_ptr(o.db_path).to_str() else {
+            return -2;
+        };
+        if o.container_id.is_null() {
+            return -1;
+        }
+        let Ok(container_id) = CStr::from_ptr(o.container_id).to_str() else {
+            return -2;
+        };
+        Some(PersistConfig {
+            db_path: PathBuf::from(db_path),
+            container_id: container_id.to_string(),
+            floor_bytes: if o.floor_bytes == 0 {
+                10 << 20
+            } else {
+                o.floor_bytes
+            },
+            full_keep: if o.full_keep == 0 {
+                2
+            } else {
+                o.full_keep as usize
+            },
+            tail_cap: if o.tail_cap == 0 {
+                3
+            } else {
+                o.tail_cap as usize
+            },
+        })
+    };
+
+    let (db_tx, db_join) = match persist {
+        Some(cfg) => {
+            let (tx, rx) = sync_channel::<DbMsg>(64);
+            let join = std::thread::spawn(move || -> StoreResult<(Option<SealSummary>, i64)> {
+                let mut store = Store::open(&cfg.db_path)?;
+                let now = unix_now();
+                let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
+                let snap = store.insert_snapshot(
+                    run,
+                    &cfg.container_id,
+                    now,
+                    false,
+                    ENGINE_VERSION,
+                    "[]",
+                )?;
+                let mut w = store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
+                let mut seal = false;
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        DbMsg::Batch(v) => w.push_batch(&v)?,
+                        DbMsg::Finish { seal: s } => {
+                            seal = s;
+                            break;
+                        }
+                    }
+                }
+                if seal {
+                    w.mark_complete()?;
+                    let summary = w.seal()?;
+                    store.apply_retention(cfg.full_keep, cfg.tail_cap)?;
+                    Ok((Some(summary), snap))
+                } else {
+                    drop(w);
+                    store.discard_snapshot(snap)?;
+                    Ok((None, snap))
+                }
+            });
+            (Some(tx), Some(join))
+        }
+        None => (None, None),
+    };
+
     let cancel = Arc::new(AtomicBool::new(false));
+    let persist_out = Arc::new(Mutex::new(PersistOutcome::default()));
     let batch = Arc::new(Mutex::new(Batch {
         cb: Cb { f: cb, user },
         cancel: Arc::clone(&cancel),
         paths: Vec::with_capacity(Batch::MAX),
         entries: Vec::with_capacity(Batch::MAX),
+        rust_entries: Vec::with_capacity(Batch::MAX),
+        db_tx,
     }));
     let scan_opts = ScanOptions {
         root: PathBuf::from(root),
@@ -206,20 +347,48 @@ pub unsafe extern "C" fn diskscan_scan_start(
         prune_mounts: o.prune_mounts != 0,
     };
     let scan_cancel = Arc::clone(&cancel);
+    let persist_out_in = Arc::clone(&persist_out);
     let join = std::thread::spawn(move || {
         let batch_inner = Arc::clone(&batch);
         let stats = scan::scan(&scan_opts, scan_cancel, move |e| {
             batch_inner.lock().unwrap().push(e);
         });
-        batch.lock().unwrap().flush();
+        {
+            let mut b = batch.lock().unwrap();
+            b.flush();
+            if let Some(tx) = b.db_tx.take() {
+                let seal = !stats.cancelled && stats.unreadable == 0;
+                let _ = tx.send(DbMsg::Finish { seal });
+            }
+        }
+        if let Some(j) = db_join {
+            let mut out = persist_out_in.lock().unwrap();
+            match j.join() {
+                Ok(Ok((summary, snap))) => {
+                    out.persisted = if summary.is_some() { 1 } else { 0 };
+                    out.snapshot_id = snap as u64;
+                }
+                _ => out.persisted = -1,
+            }
+        }
         stats
     });
     let handle = Box::new(ScanHandle {
         cancel,
         join: Mutex::new(Some(join)),
+        persist: persist_out,
     });
     *out = Box::into_raw(handle);
     0
+}
+
+const ENGINE_VERSION: &str = "diskscan 0.1.0";
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Request cancellation. Safe to call from another thread while a scan runs.
@@ -255,7 +424,12 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     };
     match join.join() {
         Ok(stats) => {
-            *out_stats = DiskStats::from(stats);
+            let mut ds = DiskStats::from(stats);
+            if let Ok(p) = (*handle).persist.lock() {
+                ds.persisted = p.persisted;
+                ds.snapshot_id = p.snapshot_id;
+            }
+            *out_stats = ds;
             0
         }
         Err(_) => -3,
@@ -320,6 +494,7 @@ mod tests {
             root: std::ptr::null(),
             threads: 1,
             prune_mounts: 1,
+            ..DiskOptions::default()
         };
         assert_eq!(
             unsafe { diskscan_scan_start(&opts, Some(dummy_cb), std::ptr::null_mut(), &mut out) },
@@ -331,6 +506,7 @@ mod tests {
             root: bad.as_ptr(),
             threads: 1,
             prune_mounts: 1,
+            ..DiskOptions::default()
         };
         assert_eq!(
             unsafe { diskscan_scan_start(&opts, Some(dummy_cb), std::ptr::null_mut(), &mut out) },
@@ -347,6 +523,7 @@ mod tests {
             root: root.as_ptr(),
             threads: 1,
             prune_mounts: 1,
+            ..DiskOptions::default()
         };
         let mut handle: *mut ScanHandle = std::ptr::null_mut();
         assert_eq!(

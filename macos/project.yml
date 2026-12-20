@@ -30,7 +30,7 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/../engine/include"
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../target/release"
-        OTHER_LDFLAGS: "-ldiskscan"
+        OTHER_LDFLAGS: "-ldiskscan -lsqlite3"
     preBuildScripts:
       - name: Build Rust engine
         basedOnDependencyAnalysis: false
