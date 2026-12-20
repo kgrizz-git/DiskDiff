@@ -1,8 +1,9 @@
 //! Name and size rules: junk classification, bundle handling, list filters.
 //!
 //! Pure predicates shared by the CLI, the UI and tests. Nothing here touches
-//! the filesystem.
+//! the filesystem. Content kind buckets reuse [`crate::db::MimeBucket`].
 
+use crate::db::MimeBucket;
 use crate::entry::Kind;
 
 /// How an entry is hidden by default (FR-008 / FR-031).
@@ -16,20 +17,23 @@ pub enum JunkClass {
     None,
 }
 
-/// FR-008 metadata junk hidden by default. `Show all` reveals it with
-/// provenance.
+/// FR-008 metadata junk hidden by default (`Show all` reveals it with
+/// provenance). Names are matched case-insensitively.
 pub fn metadata_junk(name: &str) -> bool {
-    name.starts_with("._")
-        || matches!(
-            name,
-            ".DS_Store"
-                | "System Volume Information"
-                | "$RECYCLE.BIN"
-                | ".fseventsd"
-                | ".Spotlight-V100"
-                | ".Trashes"
-                | ".DocumentRevisions-V100"
-        )
+    if name.starts_with("._") {
+        return true;
+    }
+    [
+        ".ds_store",
+        "system volume information",
+        "$recycle.bin",
+        ".fseventsd",
+        ".spotlight-v100",
+        ".trashes",
+        ".documentrevisions-v100",
+    ]
+    .iter()
+    .any(|j| name.eq_ignore_ascii_case(j))
 }
 
 /// FR-031 likely-junk directories hidden by default in aggregate views
@@ -52,15 +56,31 @@ pub fn likely_junk_dir(name: &str) -> bool {
     )
 }
 
-/// Classify one entry. `.git/objects` is junk; `.git` itself is not.
-pub fn junk_class(name: &str, parent_name: &str) -> JunkClass {
-    if metadata_junk(name) {
-        return JunkClass::Metadata;
+/// Classify one entry by its full path. Any junk component marks the whole
+/// subtree (a file inside `node_modules` is junk); a junk *name* only counts
+/// for directories when it is the entry itself.
+pub fn junk_class(path: &str, kind: Kind) -> JunkClass {
+    let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+    let mut prev = "";
+    let mut likely = false;
+    for (i, c) in comps.iter().enumerate() {
+        if metadata_junk(c) {
+            return JunkClass::Metadata;
+        }
+        let is_last = i + 1 == comps.len();
+        if likely_junk_dir(c) && (!is_last || kind == Kind::Dir) {
+            likely = true;
+        }
+        if *c == "objects" && prev == ".git" {
+            likely = true;
+        }
+        prev = c;
     }
-    if likely_junk_dir(name) || (name == "objects" && parent_name == ".git") {
-        return JunkClass::LikelyJunk;
+    if likely {
+        JunkClass::LikelyJunk
+    } else {
+        JunkClass::None
     }
-    JunkClass::None
 }
 
 /// How a bundle-like directory is presented (FR-016).
@@ -88,11 +108,22 @@ pub fn bundle_kind(name: &str) -> Option<BundleKind> {
     }
 }
 
-/// Size filter (FR-025). Presets are decimal MB/GB as users read them.
+/// Which size basis a filter applies to (FR-011 keeps both).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SizeBasis {
+    Logical,
+    #[default]
+    Ondisk,
+}
+
+/// Size filter (FR-025): min/max on either basis; presets are strict ">N".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SizeFilter {
+    pub basis: SizeBasis,
     pub min_bytes: Option<u64>,
     pub max_bytes: Option<u64>,
+    /// Presets are strictly greater; an explicit range is inclusive.
+    pub min_exclusive: bool,
 }
 
 pub const PRESET_100MB: u64 = 100_000_000;
@@ -100,15 +131,33 @@ pub const PRESET_1GB: u64 = 1_000_000_000;
 pub const PRESET_10GB: u64 = 10_000_000_000;
 
 impl SizeFilter {
-    pub fn above(min: u64) -> SizeFilter {
+    pub fn preset(min: u64, basis: SizeBasis) -> SizeFilter {
         SizeFilter {
+            basis,
             min_bytes: Some(min),
             max_bytes: None,
+            min_exclusive: true,
         }
     }
 
-    pub fn matches(&self, ondisk: u64) -> bool {
-        self.min_bytes.is_none_or(|m| ondisk >= m) && self.max_bytes.is_none_or(|m| ondisk <= m)
+    pub fn range(min: u64, max: u64, basis: SizeBasis) -> SizeFilter {
+        SizeFilter {
+            basis,
+            min_bytes: Some(min),
+            max_bytes: Some(max),
+            min_exclusive: false,
+        }
+    }
+
+    pub fn matches(&self, logical: u64, ondisk: u64) -> bool {
+        let v = match self.basis {
+            SizeBasis::Logical => logical,
+            SizeBasis::Ondisk => ondisk,
+        };
+        let lower = self
+            .min_bytes
+            .is_none_or(|m| if self.min_exclusive { v > m } else { v >= m });
+        lower && self.max_bytes.is_none_or(|m| v <= m)
     }
 }
 
@@ -148,7 +197,18 @@ impl TimeFilter {
 /// One row of the list filter state (FR-025–FR-027, FR-029–FR-031).
 #[derive(Clone, Debug, Default)]
 pub struct EntryFilter {
+    /// Scan root: depth is measured below it.
+    pub root: String,
+    /// Filesystem kind (file/dir/symlink/other).
     pub kinds: Option<Vec<Kind>>,
+    /// FR-029 content buckets (video, images, archives, code, VM, logs…).
+    pub content_kinds: Option<Vec<MimeBucket>>,
+    /// Extensions without the dot, case-insensitive.
+    pub extensions: Option<Vec<String>>,
+    /// Case-insensitive substring of the file name.
+    pub name_contains: Option<String>,
+    /// Glob on the full path (`*` and `?`).
+    pub glob: Option<String>,
     pub size: SizeFilter,
     pub time: TimeFilter,
     /// Maximum depth below the scan root (0 = the root itself).
@@ -158,11 +218,12 @@ pub struct EntryFilter {
 }
 
 impl EntryFilter {
+    #[allow(clippy::too_many_arguments)]
     pub fn matches(
         &self,
         path: &str,
-        parent_name: &str,
         kind: Kind,
+        logical: u64,
         ondisk: u64,
         birth_ns: u64,
         mtime_ns: u64,
@@ -172,19 +233,43 @@ impl EntryFilter {
                 return false;
             }
         }
-        if !self.size.matches(ondisk) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if let Some(buckets) = &self.content_kinds {
+            if !buckets.contains(&MimeBucket::of(name)) {
+                return false;
+            }
+        }
+        if let Some(exts) = &self.extensions {
+            let ext = name
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !exts.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+                return false;
+            }
+        }
+        if let Some(needle) = &self.name_contains {
+            if !name.to_lowercase().contains(&needle.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(pattern) = &self.glob {
+            if !glob_match(pattern, path) {
+                return false;
+            }
+        }
+        if !self.size.matches(logical, ondisk) {
             return false;
         }
         if !self.time.matches(birth_ns, mtime_ns) {
             return false;
         }
         if let Some(max) = self.max_depth {
-            if depth(path) > max {
+            if depth_below(&self.root, path) > max {
                 return false;
             }
         }
-        let name = path.rsplit('/').next().unwrap_or(path);
-        match junk_class(name, parent_name) {
+        match junk_class(path, kind) {
             JunkClass::Metadata => self.show_metadata_junk,
             JunkClass::LikelyJunk => self.show_likely_junk,
             JunkClass::None => true,
@@ -192,9 +277,45 @@ impl EntryFilter {
     }
 }
 
-/// Depth below the scan root, counted as path separators.
-pub fn depth(path: &str) -> u32 {
-    path.bytes().filter(|b| *b == b'/').count() as u32
+/// Depth below the scan root: root itself = 0, direct children = 1, …
+pub fn depth_below(root: &str, path: &str) -> u32 {
+    let root = root.trim_end_matches('/');
+    let rest = path.strip_prefix(root).unwrap_or(path);
+    let rest = rest.trim_start_matches('/');
+    if rest.is_empty() {
+        0
+    } else {
+        rest.matches('/').count() as u32 + 1
+    }
+}
+
+/// Minimal `*`/`?` glob matcher (paths use `/` as a literal separator, no
+/// character classes).
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[cfg(test)]
@@ -202,11 +323,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metadata_junk_covers_fr008() {
+    fn metadata_junk_covers_fr008_case_insensitively() {
         for name in [
             "._file",
             ".DS_Store",
+            ".ds_store",
             "System Volume Information",
+            "$Recycle.Bin",
             "$RECYCLE.BIN",
             ".fseventsd",
             ".Spotlight-V100",
@@ -226,10 +349,20 @@ mod tests {
         assert!(likely_junk_dir("Pods"));
         assert!(likely_junk_dir("target"));
         assert!(!likely_junk_dir("Documents"));
-        assert_eq!(junk_class("objects", ".git"), JunkClass::LikelyJunk);
-        assert_eq!(junk_class(".git", "repo"), JunkClass::None);
-        assert_eq!(junk_class("._x", "repo"), JunkClass::Metadata);
-        assert_eq!(junk_class("main.swift", "repo"), JunkClass::None);
+        assert_eq!(
+            junk_class("/repo/.git/objects/pack/p.pack", Kind::File),
+            JunkClass::LikelyJunk
+        );
+        assert_eq!(junk_class("/repo/.git/config", Kind::File), JunkClass::None);
+        assert_eq!(
+            junk_class("/repo/node_modules/x/index.js", Kind::File),
+            JunkClass::LikelyJunk
+        );
+        assert_eq!(junk_class("/repo/._x", Kind::File), JunkClass::Metadata);
+        // A *file* named like a junk dir is not junk.
+        assert_eq!(junk_class("/repo/dist", Kind::File), JunkClass::None);
+        assert_eq!(junk_class("/repo/dist", Kind::Dir), JunkClass::LikelyJunk);
+        assert_eq!(junk_class("/repo/main.swift", Kind::File), JunkClass::None);
     }
 
     #[test]
@@ -251,20 +384,20 @@ mod tests {
     }
 
     #[test]
-    fn size_filter_and_presets() {
-        let f = SizeFilter::above(PRESET_100MB);
-        assert!(!f.matches(PRESET_100MB - 1));
-        assert!(f.matches(PRESET_100MB));
-        assert!(f.matches(PRESET_10GB));
-        assert!(SizeFilter::default().matches(0));
-        let ranged = SizeFilter {
-            min_bytes: Some(10),
-            max_bytes: Some(20),
-        };
-        assert!(!ranged.matches(9));
-        assert!(ranged.matches(10));
-        assert!(ranged.matches(20));
-        assert!(!ranged.matches(21));
+    fn size_filter_basis_and_presets() {
+        let f = SizeFilter::preset(PRESET_100MB, SizeBasis::Ondisk);
+        assert!(!f.matches(PRESET_100MB, PRESET_100MB)); // strict ">"
+        assert!(f.matches(0, PRESET_100MB + 1));
+        assert!(f.matches(0, PRESET_10GB));
+        let logical = SizeFilter::preset(PRESET_100MB, SizeBasis::Logical);
+        assert!(logical.matches(PRESET_100MB + 1, 0));
+        assert!(!logical.matches(PRESET_100MB, PRESET_10GB));
+        assert!(SizeFilter::default().matches(0, 0));
+        let ranged = SizeFilter::range(10, 20, SizeBasis::Ondisk);
+        assert!(!ranged.matches(0, 9));
+        assert!(ranged.matches(0, 10));
+        assert!(ranged.matches(0, 20));
+        assert!(!ranged.matches(0, 21));
     }
 
     #[test]
@@ -288,33 +421,55 @@ mod tests {
     }
 
     #[test]
+    fn glob_and_depth() {
+        assert!(glob_match("*.swift", "main.swift"));
+        assert!(glob_match("/a/*/c", "/a/b/c"));
+        assert!(!glob_match("/a/*/c", "/a/b/d"));
+        assert!(glob_match("*", ""));
+        assert!(glob_match("a?c", "abc"));
+        assert_eq!(depth_below("/Users/me", "/Users/me"), 0);
+        assert_eq!(depth_below("/Users/me", "/Users/me/a"), 1);
+        assert_eq!(depth_below("/Users/me", "/Users/me/a/b"), 2);
+        assert_eq!(depth_below("/Users/me/", "/Users/me/a"), 1);
+    }
+
+    #[test]
     fn entry_filter_composes() {
         let f = EntryFilter {
+            root: "/r".into(),
             kinds: Some(vec![Kind::File]),
-            size: SizeFilter::above(10),
+            size: SizeFilter::range(10, 100, SizeBasis::Ondisk),
             max_depth: Some(2),
-            show_metadata_junk: false,
-            show_likely_junk: false,
             ..Default::default()
         };
-        assert!(f.matches("/a/b.txt", "a", Kind::File, 20, 0, 0));
-        assert!(!f.matches("/a/b.txt", "a", Kind::Dir, 20, 0, 0));
-        assert!(!f.matches("/a/b.txt", "a", Kind::File, 5, 0, 0));
-        assert!(!f.matches("/a/b/c/d.txt", "c", Kind::File, 20, 0, 0));
-        assert!(!f.matches("/a/._b", "a", Kind::File, 20, 0, 0));
-        assert!(!f.matches("/a/node_modules", "a", Kind::Dir, 20, 0, 0));
+        assert!(f.matches("/r/a/b.txt", Kind::File, 20, 20, 0, 0));
+        assert!(!f.matches("/r/a/b.txt", Kind::Dir, 20, 20, 0, 0));
+        assert!(!f.matches("/r/a/b.txt", Kind::File, 5, 5, 0, 0));
+        assert!(!f.matches("/r/a/b/c/d.txt", Kind::File, 20, 20, 0, 0));
+        assert!(!f.matches("/r/a/._b", Kind::File, 20, 20, 0, 0));
+        assert!(!f.matches("/r/a/node_modules", Kind::Dir, 20, 20, 0, 0));
+
         let show = EntryFilter {
             show_metadata_junk: true,
             show_likely_junk: true,
             ..Default::default()
         };
-        assert!(show.matches("/a/._b", "a", Kind::File, 20, 0, 0));
-        assert!(show.matches("/a/node_modules", "a", Kind::Dir, 20, 0, 0));
-    }
+        assert!(show.matches("/r/a/._b", Kind::File, 20, 20, 0, 0));
+        assert!(show.matches("/r/a/node_modules", Kind::Dir, 20, 20, 0, 0));
 
-    #[test]
-    fn depth_counts_separators() {
-        assert_eq!(depth("/a"), 1);
-        assert_eq!(depth("/a/b/c"), 3);
+        let content = EntryFilter {
+            content_kinds: Some(vec![MimeBucket::Video]),
+            ..Default::default()
+        };
+        assert!(content.matches("/r/movie.mov", Kind::File, 0, 0, 0, 0));
+        assert!(!content.matches("/r/photo.png", Kind::File, 0, 0, 0, 0));
+
+        let named = EntryFilter {
+            extensions: Some(vec!["SWIFT".into()]),
+            name_contains: Some("MAIN".into()),
+            glob: Some("/r/*/main.swift".into()),
+            ..Default::default()
+        };
+        assert!(named.matches("/r/src/main.swift", Kind::File, 0, 0, 0, 0));
     }
 }

@@ -387,3 +387,27 @@ fn baseline_on_missing_snapshot_is_not_found() {
         Err(StoreError::SnapshotNotFound(999))
     ));
 }
+
+#[test]
+fn apple_double_is_flagged_and_excluded_from_count() {
+    let (mut store, snap) = setup("c1", 1);
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[
+        entry("/a/real.bin", Kind::File, 20 << 20),
+        entry("/a/._real.bin", Kind::File, 4096),
+    ])
+    .unwrap();
+    let sealed = w.seal().unwrap();
+    assert_eq!(sealed.entry_rows, 2);
+    assert_eq!(sealed.discovered, 1); // AppleDouble excluded from content count
+    let (ad, kind): (i64, String) = store
+        .conn
+        .query_row(
+            "select apple_double, kind from entries where name='._real.bin'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ad, 1);
+    assert_eq!(kind, "file");
+}

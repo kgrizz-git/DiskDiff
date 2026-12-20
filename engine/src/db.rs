@@ -80,6 +80,7 @@ pub enum MimeBucket {
     Archive,
     Code,
     Text,
+    Log,
     Doc,
     App,
     /// VM and disk images: never delete-suggestible (FR-039).
@@ -96,6 +97,7 @@ impl MimeBucket {
             MimeBucket::Archive => "archive",
             MimeBucket::Code => "code",
             MimeBucket::Text => "text",
+            MimeBucket::Log => "log",
             MimeBucket::Doc => "doc",
             MimeBucket::App => "app",
             MimeBucket::Vm => "vm",
@@ -115,9 +117,8 @@ impl MimeBucket {
             "zip" | "gz" | "tar" | "7z" | "xz" | "bz2" | "pkg" => MimeBucket::Archive,
             "swift" | "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "go" | "java" | "rb"
             | "sh" => MimeBucket::Code,
-            "txt" | "md" | "json" | "xml" | "csv" | "log" | "yaml" | "yml" | "toml" => {
-                MimeBucket::Text
-            }
+            "txt" | "md" | "json" | "xml" | "csv" | "yaml" | "yml" | "toml" => MimeBucket::Text,
+            "log" => MimeBucket::Log,
             "pdf" | "doc" | "docx" | "xls" | "xlsx" | "key" | "pages" | "ppt" | "pptx" => {
                 MimeBucket::Doc
             }
@@ -517,7 +518,6 @@ impl SnapshotWriter<'_> {
         {
             let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
             for e in entries {
-                let is_small_file = e.kind == Kind::File && e.size_logical < self.floor_bytes;
                 let path = encode_path(&e.path);
                 // Parent and name come from the raw bytes: an invalid parent
                 // component must stay distinct, and the mime bucket must see
@@ -530,6 +530,13 @@ impl SnapshotWriter<'_> {
                         .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
                 }
                 let mime = MimeBucket::of(&String::from_utf8_lossy(name_raw));
+                let apple_double = i64::from(name_raw.starts_with(b"._"));
+                let bundle_root =
+                    i64::from(e.kind == Kind::Dir && crate::rules::bundle_kind(&name).is_some());
+                // AppleDouble is metadata: stored (flagged) so its bytes stay in
+                // totals, but never rolled up, so content counts can exclude it.
+                let is_small_file =
+                    e.kind == Kind::File && e.size_logical < self.floor_bytes && apple_double == 0;
                 let birth_s = (e.birth_ns / 1_000_000_000) as i64;
                 let mtime_s = (e.mtime_ns / 1_000_000_000) as i64;
                 // Q8/FR-012: birthtime, else mtime marked approximate.
@@ -570,8 +577,8 @@ impl SnapshotWriter<'_> {
                         mtime_s,
                         (e.ctime_ns / 1_000_000_000) as i64,
                         birth_approx,
-                        0i64,
-                        0i64,
+                        bundle_root,
+                        apple_double,
                         0i64,
                         0i64,
                         e.nlink as i64,
@@ -655,10 +662,18 @@ impl SnapshotWriter<'_> {
             params![self.snapshot_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        // AppleDouble companions are metadata, excluded from content counts
+        // (FR-008); their bytes stay in the size totals because they are real
+        // disk usage.
+        let apple_double: i64 = tx.query_row(
+            "select count(*) from entries where snapshot_id=?1 and apple_double=1",
+            params![self.snapshot_id],
+            |r| r.get(0),
+        )?;
         let summary = SealSummary {
             entry_rows: n,
             rollup_rows,
-            discovered: n + rn,
+            discovered: n + rn - apple_double,
             total_logical: lo + rlo,
             total_ondisk: on + ron,
             non_utf8_paths: self.non_utf8.len() as i64,
