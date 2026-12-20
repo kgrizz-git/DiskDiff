@@ -182,7 +182,7 @@ impl TimeFilter {
     pub fn within_days(days: u64, field: TimeField, now_ns: u64) -> TimeFilter {
         TimeFilter {
             field: Some(field),
-            after_ns: Some(now_ns.saturating_sub(days * 86_400 * 1_000_000_000)),
+            after_ns: Some(now_ns.saturating_sub(days.saturating_mul(86_400 * 1_000_000_000))),
             before_ns: None,
         }
     }
@@ -312,6 +312,26 @@ impl EntryFilter {
             JunkClass::None => true,
         }
     }
+}
+
+/// FR-039/FR-040: never delete-suggestible and never trashable (VM and raw
+/// disk images, media libraries).
+pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
+    if MimeBucket::of(name) == MimeBucket::Vm {
+        return true;
+    }
+    if kind == Kind::Dir {
+        let lower = name.to_ascii_lowercase();
+        return [
+            ".photoslibrary",
+            ".photolibrary",
+            ".musiclibrary",
+            ".tvlibrary",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix));
+    }
+    false
 }
 
 /// Extension without the dot; a dotfile with no other dot has none.
@@ -548,5 +568,15 @@ mod tests {
         assert_eq!(extension_of(".bashrc"), None);
         assert_eq!(extension_of("a.tar.gz"), Some("gz"));
         assert_eq!(extension_of("noext"), None);
+    }
+
+    #[test]
+    fn trash_denylist_protects_vm_and_media() {
+        assert!(trash_denylisted("vm.qcow2", Kind::File));
+        assert!(trash_denylisted("disk.dmg", Kind::File));
+        assert!(trash_denylisted("Photos.photoslibrary", Kind::Dir));
+        assert!(trash_denylisted("Music.musiclibrary", Kind::Dir));
+        assert!(!trash_denylisted("notes.txt", Kind::File));
+        assert!(!trash_denylisted("Caches", Kind::Dir));
     }
 }

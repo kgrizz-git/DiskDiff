@@ -87,6 +87,27 @@ void diskscan_scan_free(ScanHandle *handle);
 
 const char *diskscan_version(void);
 
+/* ---- Store handle (app-side actions) ---------------------------------- */
+
+/* Opaque local-database handle. */
+typedef struct StoreHandle StoreHandle;
+
+/* Open (or create) the local database. 0 ok, -1 bad args, -2 non-UTF-8 path,
+ * -3 store error. */
+int diskscan_store_open(const char *db_path, StoreHandle **out_handle);
+/* Release a store handle. */
+void diskscan_store_close(StoreHandle *handle);
+/* Append a Trash action to the audit log. 0 ok, -1 bad args, -3 error. */
+int diskscan_log_trash(StoreHandle *handle, const char *path,
+                       const char *trash_path, uint64_t bytes,
+                       const char *rule, const char *restore_status);
+/* Acknowledge a complete snapshot as a baseline. 0 ok, -1 bad args,
+ * -3 store error, -4 incomplete snapshot, -5 not found. */
+int diskscan_acknowledge_baseline(StoreHandle *handle, int64_t snapshot_id,
+                                  const char *notes);
+/* Newest snapshot id. 0 ok, -1 bad args, -3 error, -6 no snapshots. */
+int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
+
 /* Layout parity with the Rust #[repr(C)] structs (64-bit targets). */
 #if defined(__LP64__) || defined(_LP64)
 _Static_assert(sizeof(DiskEntry) == 80, "DiskEntry layout drift");

@@ -40,6 +40,9 @@ pub struct DiskEntry {
     pub mtime_unix_ns: u64,
 }
 
+/// Aggregate scan statistics. Live counters are raw progress (they include
+/// metadata files such as AppleDouble); a sealed snapshot's `entry_count` is
+/// the content count, which excludes AppleDouble (FR-008).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct DiskStats {
@@ -510,6 +513,153 @@ pub extern "C" fn diskscan_version() -> *const c_char {
     VERSION_C
         .get_or_init(|| CString::new(ENGINE_VERSION).expect("no NUL in version"))
         .as_ptr()
+}
+
+/// Opaque handle to the local store for app-side actions (audit log,
+/// baseline acknowledgement, latest snapshot lookup).
+pub struct StoreHandle {
+    store: Mutex<Store>,
+}
+
+unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        CStr::from_ptr(p).to_str().ok()
+    }
+}
+
+/// Open (or create) the local database. Returns 0, -1 bad args, -2 non-UTF-8
+/// path, -3 store error.
+///
+/// # Safety
+/// `db_path` must be a valid C string; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_store_open(
+    db_path: *const c_char,
+    out: *mut *mut StoreHandle,
+) -> c_int {
+    if db_path.is_null() || out.is_null() {
+        return -1;
+    }
+    let Some(path) = cstr(db_path) else {
+        return -2;
+    };
+    if path.is_empty() {
+        return -1;
+    }
+    match Store::open(std::path::Path::new(path)) {
+        Ok(store) => {
+            *out = Box::into_raw(Box::new(StoreHandle {
+                store: Mutex::new(store),
+            }));
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+/// Release a store handle.
+///
+/// # Safety
+/// `handle` must come from `diskscan_store_open` and be freed once.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_store_close(handle: *mut StoreHandle) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+/// Append a Trash action to the audit log. Returns 0, -1 bad args, -3 error.
+///
+/// # Safety
+/// `handle` must be valid; string pointers must be valid C strings.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_log_trash(
+    handle: *mut StoreHandle,
+    path: *const c_char,
+    trash_path: *const c_char,
+    bytes: u64,
+    rule: *const c_char,
+    restore_status: *const c_char,
+) -> c_int {
+    if handle.is_null() {
+        return -1;
+    }
+    let (Some(path), Some(trash_path), Some(rule), Some(restore_status)) = (
+        cstr(path),
+        cstr(trash_path),
+        cstr(rule),
+        cstr(restore_status),
+    ) else {
+        return -1;
+    };
+    match (*handle)
+        .store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .log_trash(
+            unix_now(),
+            path,
+            trash_path,
+            bytes as i64,
+            rule,
+            restore_status,
+        ) {
+        Ok(_) => 0,
+        Err(_) => -3,
+    }
+}
+
+/// Acknowledge a complete snapshot as a baseline. Returns 0, -1 bad args,
+/// -3 store error, -4 incomplete snapshot, -5 not found.
+///
+/// # Safety
+/// `handle` must be valid; `notes` may be NULL.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_acknowledge_baseline(
+    handle: *mut StoreHandle,
+    snapshot_id: i64,
+    notes: *const c_char,
+) -> c_int {
+    if handle.is_null() {
+        return -1;
+    }
+    let notes = if notes.is_null() {
+        ""
+    } else {
+        cstr(notes).unwrap_or("")
+    };
+    let mut store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
+    match store.acknowledge_baseline(snapshot_id, unix_now(), notes) {
+        Ok(_) => 0,
+        Err(db::StoreError::IncompleteSnapshot(_)) => -4,
+        Err(db::StoreError::SnapshotNotFound(_)) => -5,
+        Err(_) => -3,
+    }
+}
+
+/// Newest snapshot id. Returns 0 on success, -1 bad args, -3 error, -6 none.
+///
+/// # Safety
+/// `handle` must be valid; `out_id` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_latest_snapshot(
+    handle: *mut StoreHandle,
+    out_id: *mut i64,
+) -> c_int {
+    if handle.is_null() || out_id.is_null() {
+        return -1;
+    }
+    let store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
+    match store.latest_snapshot_id() {
+        Ok(Some(id)) => {
+            *out_id = id;
+            0
+        }
+        Ok(None) => -6,
+        Err(_) => -3,
+    }
 }
 
 #[cfg(test)]

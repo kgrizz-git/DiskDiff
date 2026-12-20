@@ -352,6 +352,35 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Append one Trash action to the audit log.
+    #[allow(clippy::too_many_arguments)]
+    pub fn log_trash(
+        &mut self,
+        at: i64,
+        path: &str,
+        trash_path: &str,
+        bytes: i64,
+        rule: &str,
+        restore_status: &str,
+    ) -> StoreResult<i64> {
+        self.conn.execute(
+            "insert into trash_log(at, path, trash_path, bytes, rule, restore_status) values(?1,?2,?3,?4,?5,?6)",
+            params![at, path, trash_path, bytes, rule, restore_status],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn latest_snapshot_id(&self) -> StoreResult<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "select id from snapshots order by taken_at desc, id desc limit 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn snapshot_ids_newest_first(&self) -> StoreResult<Vec<i64>> {
         let mut stmt = self
             .conn

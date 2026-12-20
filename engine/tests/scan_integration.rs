@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use diskscan::scan::{scan, ScanOptions};
 use diskscan::{
-    diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, DiskEntry,
-    DiskOptions, DiskStats,
+    diskscan_acknowledge_baseline, diskscan_latest_snapshot, diskscan_log_trash,
+    diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait,
+    diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions, DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -595,6 +596,62 @@ fn c_abi_applies_retention() {
         })
         .unwrap();
     assert_eq!(snap_entry_snaps, 1); // only the full one keeps entries
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&db_dir).unwrap();
+}
+
+#[test]
+fn store_abi_logs_trash_and_acknowledges() {
+    let dir = scratch("store-abi");
+    fs::write(dir.join("f"), b"hello").unwrap();
+    let db_dir = scratch("store-abi-db");
+    let db = db_dir.join("index.sqlite3");
+    let stats = persisted_scan(&dir, &db, 2, 3);
+    assert_eq!(stats.persisted, 1);
+
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let mut store = std::ptr::null_mut();
+    assert_eq!(unsafe { diskscan_store_open(db_c.as_ptr(), &mut store) }, 0);
+    let mut latest: i64 = 0;
+    assert_eq!(unsafe { diskscan_latest_snapshot(store, &mut latest) }, 0);
+    assert_eq!(latest, stats.snapshot_id as i64);
+
+    let path = CString::new("/x/y.zip").unwrap();
+    let trash_path = CString::new("/Trash/y.zip").unwrap();
+    let rule = CString::new("large-archive").unwrap();
+    let status = CString::new("trashed").unwrap();
+    assert_eq!(
+        unsafe {
+            diskscan_log_trash(
+                store,
+                path.as_ptr(),
+                trash_path.as_ptr(),
+                123,
+                rule.as_ptr(),
+                status.as_ptr(),
+            )
+        },
+        0
+    );
+    let notes = CString::new("baseline").unwrap();
+    assert_eq!(
+        unsafe { diskscan_acknowledge_baseline(store, latest, notes.as_ptr()) },
+        0
+    );
+    unsafe { diskscan_store_close(store) };
+
+    let con = rusqlite::Connection::open(&db).unwrap();
+    let (logged_path, bytes): (String, i64) = con
+        .query_row("select path, bytes from trash_log", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(logged_path, "/x/y.zip");
+    assert_eq!(bytes, 123);
+    let baselines: i64 = con
+        .query_row("select count(*) from baselines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(baselines, 1);
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
 }
