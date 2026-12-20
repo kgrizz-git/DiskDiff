@@ -53,11 +53,13 @@ fn non_utf8_paths_stay_distinct_and_logged() {
     a.path = b"/bad\xff/file.png".to_vec();
     let mut b = entry("/x", Kind::File, 20 << 20);
     b.path = b"/bad\xfe/file.png".to_vec();
+    let mut deep = entry("/x", Kind::File, 20 << 20);
+    deep.path = b"/bad\xff/sub/file.png".to_vec();
     let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-    w.push_batch(&[a, b]).unwrap();
+    w.push_batch(&[a, b, deep]).unwrap();
     let sealed = w.seal().unwrap();
-    assert_eq!(sealed.non_utf8_paths, 2);
-    assert_eq!(sealed.entry_rows, 2); // no lossy collision
+    assert_eq!(sealed.non_utf8_paths, 3);
+    assert_eq!(sealed.entry_rows, 3); // no lossy collision
                                       // Distinct invalid parents must not collapse, and the mime bucket
                                       // comes from the real file name, not from the hash marker.
     let parents: Vec<(String, String)> = store
@@ -68,9 +70,19 @@ fn non_utf8_paths_stay_distinct_and_logged() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(parents.len(), 2);
+    assert_eq!(parents.len(), 3);
     assert_ne!(parents[0].0, parents[1].0);
     assert!(parents.iter().all(|(_, m)| m == "image"), "{parents:?}");
+    // path == parent_path + "/" + name at any depth, so ancestor walks hold.
+    let bad: i64 = store
+        .conn
+        .query_row(
+            "select count(*) from entries where parent_path != '' and path != parent_path || '/' || name",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bad, 0);
     let issues: i64 = store
         .conn
         .query_row(
@@ -79,7 +91,7 @@ fn non_utf8_paths_stay_distinct_and_logged() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(issues, 2);
+    assert_eq!(issues, 3);
 }
 
 #[test]
@@ -148,18 +160,19 @@ fn folder_cache_is_descendant_inclusive() {
     ])
     .unwrap();
     w.seal().unwrap();
-    let (payload, engine_version, excludes, computed_at): (String, String, String, i64) = store
+    let (payload, engine_version, excludes, computed_at, schema_version): (String, String, String, i64, String) = store
         .conn
         .query_row(
-            "select payload_json, engine_version, excludes_json, computed_at from rollup_cache
+            "select payload_json, engine_version, excludes_json, computed_at, schema_version from rollup_cache
                  where baseline_snapshot_id=?1 and current_snapshot_id=?1",
             [snap],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap();
     assert_eq!(engine_version, "diskscan 0.1");
     assert_eq!(excludes, "[]");
     assert_eq!(computed_at, 100);
+    assert_eq!(schema_version, "1");
     // "/a" includes "/a/b"; "/" includes everything exactly once (the root
     // file must not be double counted).
     assert!(payload.contains("[\"/a\",52428800]"), "payload: {payload}");
@@ -335,4 +348,34 @@ fn future_schema_is_rejected_and_file_store_reopens() {
         Err(StoreError::FutureSchema { found: 99, .. })
     ));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn seal_rejects_incomplete_and_discard_cleans_up() {
+    let mut store = Store::open_in_memory().unwrap();
+    let run = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
+    let snap = store
+        .insert_snapshot(run, "c1", 0, false, "v", "[]")
+        .unwrap();
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[entry("/f", Kind::File, 20 << 20)]).unwrap();
+    assert!(matches!(
+        w.seal(),
+        Err(StoreError::IncompleteSnapshot(id)) if id == snap
+    ));
+    store.discard_snapshot(snap).unwrap();
+    let left: i64 = store
+        .conn
+        .query_row("select count(*) from entries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn baseline_on_missing_snapshot_is_not_found() {
+    let mut store = Store::open_in_memory().unwrap();
+    assert!(matches!(
+        store.acknowledge_baseline(999, 0, ""),
+        Err(StoreError::SnapshotNotFound(999))
+    ));
 }

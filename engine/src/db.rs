@@ -155,9 +155,30 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// an FNV-1a hash of the raw bytes. The hash disambiguates distinct paths
 /// (it is a disambiguator, not a cryptographic guarantee); the raw bytes are
 /// also logged in `scan_issues` (hex) for later Reveal/Copy/Trash.
-fn encode_path(raw: &[u8]) -> (String, bool) {
+/// SQLite TEXT cannot hold arbitrary bytes. Valid UTF-8 components are kept
+/// as-is; an invalid component becomes the lossy display form plus a
+/// zero-width marker and an FNV-1a hash of that component's raw bytes. The
+/// hash disambiguates distinct components (it is a disambiguator, not a
+/// cryptographic guarantee); the raw path is also logged in `scan_issues`
+/// (hex) for later Reveal/Copy/Trash.
+///
+/// Encoding is per component and joined with `/`, so
+/// `path == parent_path + "/" + name` always holds and the folder-cache
+/// ancestor walk stays coherent.
+fn encode_path(raw: &[u8]) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (i, part) in raw.split(|b| *b == b'/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        out.push_str(&encode_component(part));
+    }
+    out
+}
+
+fn encode_component(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
-        Ok(s) => (s.to_string(), false),
+        Ok(s) => s.to_string(),
         Err(_) => {
             let lossy = String::from_utf8_lossy(raw);
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -165,7 +186,7 @@ fn encode_path(raw: &[u8]) -> (String, bool) {
                 h ^= *b as u64;
                 h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
-            (format!("{lossy}\u{200B}[{h:016x}]"), true)
+            format!("{lossy}\u{200B}[{h:016x}]")
         }
     }
 }
@@ -423,6 +444,39 @@ impl Store {
         Ok(out)
     }
 
+    /// Drop a snapshot that will never be sealed (for example an incomplete
+    /// scan): entries, rollups, cache, the snapshot row and its run, in one
+    /// transaction.
+    pub fn discard_snapshot(&mut self, snapshot_id: i64) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "delete from entries where snapshot_id=?1",
+            params![snapshot_id],
+        )?;
+        tx.execute(
+            "delete from small_file_rollups where snapshot_id=?1",
+            params![snapshot_id],
+        )?;
+        tx.execute(
+            "delete from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+            params![snapshot_id],
+        )?;
+        let run_id: Option<i64> = tx
+            .query_row(
+                "select run_id from snapshots where id=?1",
+                params![snapshot_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.execute("delete from snapshots where id=?1", params![snapshot_id])?;
+        if let Some(run_id) = run_id {
+            tx.execute("delete from scan_issues where run_id=?1", params![run_id])?;
+            tx.execute("delete from scan_runs where id=?1", params![run_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn start_snapshot_writer(
         &mut self,
         snapshot_id: i64,
@@ -463,18 +517,18 @@ impl SnapshotWriter<'_> {
             let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
             for e in entries {
                 let is_small_file = e.kind == Kind::File && e.size_logical < self.floor_bytes;
-                let (path, was_invalid) = encode_path(&e.path);
+                let path = encode_path(&e.path);
                 // Parent and name come from the raw bytes: an invalid parent
                 // component must stay distinct, and the mime bucket must see
                 // the real file name without the hash marker.
                 let (parent_raw, name_raw) = split_raw(&e.path);
-                let (parent, _) = encode_path(parent_raw);
-                let name = String::from_utf8_lossy(name_raw);
-                if was_invalid {
+                let parent = encode_path(parent_raw);
+                let name = encode_component(name_raw);
+                if std::str::from_utf8(&e.path).is_err() {
                     self.non_utf8
                         .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
                 }
-                let mime = MimeBucket::of(&name);
+                let mime = MimeBucket::of(&String::from_utf8_lossy(name_raw));
                 let birth_s = (e.birth_ns / 1_000_000_000) as i64;
                 let mtime_s = (e.mtime_ns / 1_000_000_000) as i64;
                 // Q8/FR-012: birthtime, else mtime marked approximate.
@@ -505,7 +559,7 @@ impl SnapshotWriter<'_> {
                         self.container_id,
                         path,
                         parent,
-                        name.as_ref(),
+                        name.as_str(),
                         e.dev as i64,
                         e.ino as i64,
                         kind_str(e.kind),
@@ -639,6 +693,10 @@ impl SnapshotWriter<'_> {
         }
         let mut folders: Vec<(&String, &i64)> = inclusive.iter().collect();
         folders.sort();
+        // Per-snapshot folder totals reuse the comparison-cache table with a
+        // self pair (baseline = current = snapshot) and no excludes (the
+        // snapshot already has its own excludes_json). This is a storage
+        // convention for tail snapshots, not a real comparison cache entry.
         let payload = folder_totals_json(&folders);
         tx.execute(
             "insert or replace into rollup_cache values(?1,?1,?2,?3,?4,?5,?6)",
