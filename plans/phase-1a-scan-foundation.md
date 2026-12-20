@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-19
 
-**Status:** not started — P0 GO recorded 2026-12-19 (`dev-docs/spikes/`: exFAT bulk metadata effective); blocked on user go only
+**Status:** not started — P0.1 exFAT GO measured 2026-12-19; P0.5 items (bundle-ID freeze, notarization credentials, HFS+ inclusion) still open; blocked on user go.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
@@ -13,15 +13,15 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 ## Scope
 
 - Container selection: TM destination volumes are hard-excluded from the picker in 1A (no override UI yet — a P1 safety requirement must not wait for 1B); 1B adds the explained per-volume opt-in (FR-052). 1A otherwise scans internal + user-picked attached volumes.
-- Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007). **P0 evidence (2026-12-19):** bulk metadata (`getattrlistbulk`) is the required primitive on APFS and exFAT (2.05M entries/s on fskit exFAT vs 1,261/s for per-entry `readdir`+`stat`); the walk must stop at `st_dev` mount boundaries (an unbounded walk crossed `/System/Volumes/Data/Volumes` into external drives); per-entry `stat` measured 87 s at 16 threads on the 13M-entry internal volume, so the <60 s gate depends on bulk metadata.
-- Identity-based accounting before display totals: hardlinks dedupe by `(dev, ino)`, APFS clones by clone-ID (`ATTR_CMNEXT_CLONEID`/`CLONE_REFCNT`, requested in `forkattr` with `FSOPT_ATTR_CMN_EXTENDED`), and firmlink paths are one identity (P0.4: 3.13M entries with `nlink > 1` on the internal volume; `du` double-counts a 100 MB clone as 200 MB). exFAT `st_blocks` is unreliable, so on-disk size there comes from bulk `ATTR_FILE_DATAALLOCSIZE` (P0.1).
+- Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007). **P0 evidence (2026-12-19):** bulk metadata (`getattrlistbulk`) is the required primitive on APFS and exFAT (2.05M entries/s on fskit exFAT vs 1,261/s for per-entry `readdir`+`stat`); the walk must stop at `st_dev` mount boundaries (an unbounded walk crossed `/System/Volumes/Data/Volumes` into external drives); per-entry `symlink_metadata` measured 87 s at 16 threads on the 13M-entry internal volume, so the credible path to the <60 s gate is bulk metadata (projected — a full-volume APFS bulk run was not measured).
+- Identity-based accounting before display totals: hardlinks dedupe by `(dev, ino)`, APFS clones by clone-ID (`ATTR_CMNEXT_CLONEID`/`CLONE_REFCNT`, requested in `forkattr` with `FSOPT_ATTR_CMN_EXTENDED`), and firmlink paths are one identity (P0.2: 3.13M entries with `nlink > 1` on the internal volume; P0.4: `du` double-counts a 100 MB clone as 200 MB). exFAT `st_blocks` is unreliable, so on-disk size there comes from bulk `ATTR_FILE_DATAALLOCSIZE` (P0.1).
 - Two-size list, created/modified/kind/depth/junk filters, bundle/noise rules (FR-008–FR-012, FR-025–FR-027, FR-029–FR-031).
 - Current-user permissions with per-directory remediation (FR-013); incomplete-scan banners, never silent omissions.
 - Cold-start "what's new" as the launch experience (FR-014).
 - Explain/provenance on every number (FR-036 static portion).
 - Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
 - SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer), with the P0-exit Q4 decisions (DECISIONS.md 2026-12-19): 10 MiB floor with month-bucketed `small_file_rollups`, per-folder totals in `rollup_cache` at seal, retention of the newest 2 full snapshots plus a rollup-only tail capped at 3.
-- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage floors (decided 2026-12-19): **Rust ≥85% lines** via `cargo-llvm-cov --fail-under-lines 85`, **Swift ≥75%** via the xccov report threshold; ratchet only upward afterward; floors enforced on new code and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
+- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage floors (decided 2026-12-19): **Rust ≥85% lines** via `cargo-llvm-cov --fail-under-lines 85`, **Swift ≥75% line coverage** via the xccov report threshold; ratchet only upward afterward; floors enforced **repo-wide** and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
 
 ## Notes for the implementer
 
@@ -35,4 +35,4 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Exit
 
-All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass (P0 evidence: cold-start is credible at 3–5 ms to first batch; the full-scan gate needs bulk metadata, see Scope); coverage floors met for new code and gated in CI; the pre-exit D1 design conformance review (rule 7) is done. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
+All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass (P0 evidence: cold-start is credible at 2–5 ms to first batch; bulk metadata is the credible path to the full-scan gate, see Scope); repo-wide coverage floors met and gated in CI; the pre-exit D1 design conformance review (rule 7) is done. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
