@@ -11,7 +11,19 @@
 		0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */; };
 		3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EA6DF86442749E605C2F0F3 /* ScanModel.swift */; };
 		50AB8BF226FCD486B10AE55A /* DiskDiffApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */; };
+		731234588EF0332D63D86FAC /* ScanModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB4DC888087D9E0AF906777F /* ScanModelTests.swift */; };
+		9051CD4B66C10BB610FEC3FC /* ByteFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7A5BE6B6F8768E56C0AC1CB /* ByteFormat.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5325651727F789808366FE9C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 40A0CA5BDDDF6CD60138B03C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0F5A9328AF25D3EE8DEA96C;
+			remoteInfo = DiskDiff;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		0DAC794732C7AD2DA475F587 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -19,7 +31,9 @@
 		397450B4AAC5D57E40AFDF67 /* DiskDiffTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DiskDiffTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskDiffApp.swift; sourceTree = "<group>"; };
 		978B23BE311C739B9B785B8A /* DiskDiff.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DiskDiff.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CB4DC888087D9E0AF906777F /* ScanModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanModelTests.swift; sourceTree = "<group>"; };
 		D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineTests.swift; sourceTree = "<group>"; };
+		F7A5BE6B6F8768E56C0AC1CB /* ByteFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ByteFormat.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -35,6 +49,7 @@
 		3970F1EF9019B4ED6F50A698 /* DiskDiff */ = {
 			isa = PBXGroup;
 			children = (
+				F7A5BE6B6F8768E56C0AC1CB /* ByteFormat.swift */,
 				0DAC794732C7AD2DA475F587 /* ContentView.swift */,
 				8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */,
 				1EA6DF86442749E605C2F0F3 /* ScanModel.swift */,
@@ -55,6 +70,7 @@
 			isa = PBXGroup;
 			children = (
 				D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */,
+				CB4DC888087D9E0AF906777F /* ScanModelTests.swift */,
 			);
 			path = DiskDiffTests;
 			sourceTree = "<group>";
@@ -66,11 +82,13 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = FC4C66C7922D20CDB9F94D08 /* Build configuration list for PBXNativeTarget "DiskDiffTests" */;
 			buildPhases = (
+				50AD326F1E170FADCB9D683A /* Build Rust engine */,
 				DF5A99963E40657DB409857B /* Sources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				4932FDBF7D6E149BDCA33B0B /* PBXTargetDependency */,
 			);
 			name = DiskDiffTests;
 			packageProductDependencies = (
@@ -148,6 +166,25 @@
 			shellPath = /bin/sh;
 			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release --offline -p diskscan-engine\n";
 		};
+		50AD326F1E170FADCB9D683A /* Build Rust engine */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust engine";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:$PATH\"\ncd \"$SRCROOT/..\" && cargo build --release --offline -p diskscan-engine\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -155,6 +192,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9051CD4B66C10BB610FEC3FC /* ByteFormat.swift in Sources */,
 				0F6E0546AF2D7F37AFD80860 /* ContentView.swift in Sources */,
 				50AB8BF226FCD486B10AE55A /* DiskDiffApp.swift in Sources */,
 				3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */,
@@ -166,10 +204,19 @@
 			buildActionMask = 2147483647;
 			files = (
 				0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */,
+				731234588EF0332D63D86FAC /* ScanModelTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4932FDBF7D6E149BDCA33B0B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0F5A9328AF25D3EE8DEA96C /* DiskDiff */;
+			targetProxy = 5325651727F789808366FE9C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		0F137D2BBAA785D38ABA8671 /* Release */ = {
@@ -208,11 +255,10 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/../Frameworks",
 				);
-				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/release";
-				OTHER_LDFLAGS = "-ldiskscan";
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.kgrizz-git.DiskDiff.Tests";
 				SDKROOT = macosx;
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../engine/include";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DiskDiff.app/Contents/MacOS/DiskDiff";
 			};
 			name = Release;
 		};
@@ -262,6 +308,7 @@
 					"$(inherited)",
 					"DEBUG=1",
 				);
+				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
 				GCC_WARN_UNDECLARED_SELECTOR = YES;
@@ -276,6 +323,7 @@
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -320,6 +368,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
 				GCC_WARN_UNDECLARED_SELECTOR = YES;
@@ -333,6 +382,7 @@
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -350,11 +400,10 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/../Frameworks",
 				);
-				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/release";
-				OTHER_LDFLAGS = "-ldiskscan";
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.kgrizz-git.DiskDiff.Tests";
 				SDKROOT = macosx;
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../engine/include";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DiskDiff.app/Contents/MacOS/DiskDiff";
 			};
 			name = Debug;
 		};

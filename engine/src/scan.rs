@@ -1,26 +1,28 @@
 //! Parallel filesystem walker.
 //!
 //! Bounded parallel directory work: workers pull directories from a shared
-//! queue, stream entries through one serialized emitter, and stop at mount
-//! points when `stay_on_device` is set (a container scan must not wander into
-//! other filesystems). Hardlinked inodes are deduplicated for the physical
-//! total; clone-ID dedup joins in the identity pass.
+//! queue, stream entries through one serialized emitter, and (optionally)
+//! stop at real mount points. APFS firmlinks are not mount points and are
+//! traversed. Hardlinked inodes are deduplicated for the physical total;
+//! clone-ID dedup joins in the identity pass.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
+use crate::mounts;
 
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
     pub root: PathBuf,
     pub threads: usize,
-    /// Do not cross mount points (`st_dev` changes).
-    pub stay_on_device: bool,
+    /// Do not descend into mount points (other filesystems). Firmlinks are
+    /// still traversed.
+    pub prune_mounts: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -72,34 +74,39 @@ struct Seen {
 
 struct Emitter<F: FnMut(&Entry)> {
     cb: F,
-    first_batch_ms: u64,
+    first_batch_ms: Option<u64>,
     streamed: u64,
-    t100k_ms: u64,
+    t100k_ms: Option<u64>,
     t0: Instant,
 }
 
 impl<F: FnMut(&Entry)> Emitter<F> {
     fn emit(&mut self, e: &Entry) {
-        if self.first_batch_ms == 0 {
-            self.first_batch_ms = self.t0.elapsed().as_millis() as u64;
+        if self.first_batch_ms.is_none() {
+            self.first_batch_ms = Some(self.t0.elapsed().as_millis() as u64);
         }
         (self.cb)(e);
         self.streamed += 1;
-        if self.t100k_ms == 0 && self.streamed >= 100_000 {
-            self.t100k_ms = self.t0.elapsed().as_millis() as u64;
+        if self.t100k_ms.is_none() && self.streamed >= 100_000 {
+            self.t100k_ms = Some(self.t0.elapsed().as_millis() as u64);
         }
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panicked worker must not poison the rest of the scan.
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
 
 fn finish_dir(shared: &Shared) {
     let (lock, cvar) = &**shared;
-    let mut g = lock.lock().unwrap();
+    let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
     g.pending -= 1;
-    if g.pending == 0 && g.paths.is_empty() {
-        cvar.notify_all();
-    }
+    // Always wake waiters: on cancellation the queue may be non-empty and the
+    // old "only when fully done" condition would lose the wakeup forever.
+    cvar.notify_all();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,8 +116,8 @@ fn worker<F: FnMut(&Entry) + Send>(
     emitter: &Arc<Mutex<Emitter<F>>>,
     seen: &Arc<Mutex<Seen>>,
     cancel: &Arc<AtomicBool>,
-    root_dev: u64,
-    stay_on_device: bool,
+    mounts: &Arc<HashSet<(u64, u64)>>,
+    prune_mounts: bool,
 ) {
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -118,7 +125,7 @@ fn worker<F: FnMut(&Entry) + Send>(
         }
         let dir = {
             let (lock, cvar) = &**shared;
-            let mut g = lock.lock().unwrap();
+            let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     return;
@@ -130,7 +137,7 @@ fn worker<F: FnMut(&Entry) + Send>(
                     cvar.notify_all();
                     return;
                 }
-                g = cvar.wait(g).unwrap();
+                g = cvar.wait(g).unwrap_or_else(|p| p.into_inner());
             }
         };
         let rd = match fs::read_dir(&dir) {
@@ -175,7 +182,7 @@ fn worker<F: FnMut(&Entry) + Send>(
             };
             let mut count_physically = true;
             if e.kind == Kind::File && e.nlink > 1 {
-                let mut s = seen.lock().unwrap();
+                let mut s = lock(seen);
                 if !s.hardlinks.insert((e.dev, e.ino)) {
                     count_physically = false;
                     counters.hardlinks_deduped.fetch_add(1, Ordering::Relaxed);
@@ -187,16 +194,16 @@ fn worker<F: FnMut(&Entry) + Send>(
                     .fetch_add(e.size_ondisk, Ordering::Relaxed);
             }
             {
-                let mut em = emitter.lock().unwrap();
+                let mut em = lock(emitter);
                 em.emit(&e);
             }
             if e.kind == Kind::Dir {
-                if stay_on_device && e.dev != root_dev {
+                if prune_mounts && mounts.contains(&(e.dev, e.ino)) {
                     counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
                 let (lock, cvar) = &**shared;
-                let mut g = lock.lock().unwrap();
+                let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
                 g.paths.push_back(child);
                 g.pending += 1;
                 cvar.notify_one();
@@ -214,13 +221,14 @@ where
     F: FnMut(&Entry) + Send + 'static,
 {
     let t0 = Instant::now();
-    let root = opts.root.clone();
-    let root_dev = fs::symlink_metadata(&root)
-        .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
-        .unwrap_or(0);
+    let mounts = Arc::new(if opts.prune_mounts {
+        mounts::mount_roots()
+    } else {
+        HashSet::new()
+    });
     let shared: Shared = Arc::new((
         Mutex::new(Queue {
-            paths: VecDeque::from([root]),
+            paths: VecDeque::from([opts.root.clone()]),
             pending: 1,
         }),
         Condvar::new(),
@@ -229,9 +237,9 @@ where
     let seen = Arc::new(Mutex::new(Seen::default()));
     let emitter = Arc::new(Mutex::new(Emitter {
         cb: emit,
-        first_batch_ms: 0,
+        first_batch_ms: None,
         streamed: 0,
-        t100k_ms: 0,
+        t100k_ms: None,
         t0,
     }));
     let nthreads = opts.threads.clamp(1, 64);
@@ -242,15 +250,19 @@ where
         let emitter = Arc::clone(&emitter);
         let seen = Arc::clone(&seen);
         let cancel = Arc::clone(&cancel);
-        let stay = opts.stay_on_device;
+        let mounts = Arc::clone(&mounts);
+        let prune = opts.prune_mounts;
         handles.push(std::thread::spawn(move || {
-            worker(&shared, &counters, &emitter, &seen, &cancel, root_dev, stay)
+            worker(&shared, &counters, &emitter, &seen, &cancel, &mounts, prune)
         }));
     }
+    let mut panicked = false;
     for h in handles {
-        let _ = h.join();
+        if h.join().is_err() {
+            panicked = true;
+        }
     }
-    let em = emitter.lock().unwrap();
+    let em = lock(&emitter);
     let cancelled = cancel.load(Ordering::Relaxed);
     let unreadable = counters.unreadable.load(Ordering::Relaxed);
     ScanStats {
@@ -266,9 +278,9 @@ where
         unreadable,
         mount_boundaries: counters.mount_boundaries.load(Ordering::Relaxed),
         cancelled,
-        complete: !cancelled && unreadable == 0,
+        complete: !cancelled && unreadable == 0 && !panicked,
         duration_ms: t0.elapsed().as_millis() as u64,
-        first_batch_ms: em.first_batch_ms,
-        entries_100k_ms: em.t100k_ms,
+        first_batch_ms: em.first_batch_ms.unwrap_or(0),
+        entries_100k_ms: em.t100k_ms.unwrap_or(0),
     }
 }

@@ -68,19 +68,17 @@ jobs:
         run: cargo test --workspace
       - name: clippy -D warnings
         if: steps.rust.outputs.present == 'true'
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo fmt --check
         if: steps.rust.outputs.present == 'true'
         run: cargo fmt --all --check
-      - name: coverage (cargo-llvm-cov; floor set by the Phase-1 plan)
+      - name: coverage (cargo-llvm-cov; floor decided in the Phase-1 plan)
         if: steps.rust.outputs.present == 'true'
         run: |
-          # The numeric floor is defined and recorded in
-          # plans/phase-1a-scan-foundation.md before the first feature lands;
-          # --fail-under-lines 0 keeps this step honest until then (it gates
-          # that coverage is measured, not on an un-chosen floor).
+          # Floor: Rust >=85% lines (plans/phase-1a-scan-foundation.md,
+          # decided 2026-12-19), ratcheting only upward.
           cargo install cargo-llvm-cov --locked
-          cargo llvm-cov --workspace --fail-under-lines 0
+          cargo llvm-cov --workspace --fail-under-lines 85
       - name: Activate when an Xcode project/workspace exists
         id: xcode
         run: |
@@ -104,7 +102,24 @@ jobs:
           print(schemes[0] if schemes else '')
           ")
           if [ -z "$SCHEME" ]; then echo "::error ::No scheme found in Xcode project/workspace"; exit 1; fi
-          xcodebuild test -scheme "$SCHEME" -destination 'platform=macOS'
+          rm -rf "$RUNNER_TEMP/Test.xcresult"
+          xcodebuild test -scheme "$SCHEME" -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/Test.xcresult"
+      - name: Swift coverage floor (75%)
+        if: steps.xcode.outputs.present == 'true'
+        run: |
+          # Floor: Swift >=75% line coverage (plans/phase-1a-scan-foundation.md).
+          xcrun xccov view --report --json "$RUNNER_TEMP/Test.xcresult" > "$RUNNER_TEMP/coverage.json"
+          python3 - "$RUNNER_TEMP/coverage.json" <<'EOF'
+          import json, sys
+          targets = json.load(open(sys.argv[1]))["targets"]
+          named = [t for t in targets if t["name"].startswith("DiskDiff.app")]
+          if not named:
+              sys.exit("no DiskDiff.app target in the coverage report: " + ", ".join(t["name"] for t in targets))
+          pct = named[0]["lineCoverage"] * 100
+          print(f"DiskDiff.app line coverage: {pct:.1f}% (floor 75%)")
+          sys.exit(0 if pct >= 75 else 1)
+          EOF
       - name: SwiftLint
         if: steps.xcode.outputs.present == 'true'
         run: swiftlint lint --strict

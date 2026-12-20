@@ -31,8 +31,8 @@ struct ContentView: View {
                 GridRow { Text("Entries"); Text("\(model.entries)").monospacedDigit() }
                 GridRow { Text("Files"); Text("\(model.files)").monospacedDigit() }
                 GridRow { Text("Folders"); Text("\(model.dirs)").monospacedDigit() }
-                GridRow { Text("Logical"); Text(byteString(model.logical)).monospacedDigit() }
-                GridRow { Text("On disk"); Text(byteString(model.ondisk)).monospacedDigit() }
+                GridRow { Text("Logical"); Text(ByteFormat.string(model.logical)).monospacedDigit() }
+                GridRow { Text("On disk"); Text(ByteFormat.string(model.ondisk)).monospacedDigit() }
                 GridRow { Text("Duration"); Text("\(model.durationMS) ms").monospacedDigit() }
             }
             .font(.system(size: 12, design: .monospaced))
@@ -55,9 +55,5 @@ struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url {
             folder = url.path
         }
-    }
-
-    private func byteString(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }

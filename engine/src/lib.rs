@@ -5,6 +5,7 @@
 //! cancel and wait independently.
 
 pub mod entry;
+mod mounts;
 pub mod scan;
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
@@ -81,10 +82,22 @@ pub struct DiskOptions {
     /// NUL-terminated UTF-8 root path.
     pub root: *const c_char,
     pub threads: c_uint,
-    pub stay_on_device: c_int,
+    /// Non-zero: do not descend into mount points (other filesystems).
+    /// APFS firmlinks are still traversed.
+    pub prune_mounts: c_int,
 }
 
-/// Return 0 to continue, non-zero to cancel the scan.
+// Layout parity with diskscan.h (64-bit targets); the header carries matching
+// _Static_asserts.
+const _: () = {
+    assert!(std::mem::size_of::<DiskEntry>() == 80);
+    assert!(std::mem::size_of::<DiskStats>() == 120);
+    assert!(std::mem::size_of::<DiskOptions>() == 16);
+};
+
+/// Streamed batch callback. It may be invoked from any scan worker thread
+/// (calls are serialized). Return 0 to continue, non-zero to cancel.
+/// Do NOT call `diskscan_scan_wait` or `diskscan_scan_free` from inside it.
 pub type DiskBatchCb =
     extern "C" fn(entries: *const DiskEntry, n: usize, user: *mut c_void) -> c_int;
 
@@ -92,7 +105,7 @@ struct Cb {
     f: DiskBatchCb,
     user: *mut c_void,
 }
-// The callback and its user pointer are only used by the scan thread; the
+// The callback and its user pointer are invoked by scan worker threads; the
 // caller owns their lifetime until `diskscan_scan_wait` returns.
 unsafe impl Send for Cb {}
 
@@ -150,7 +163,10 @@ pub struct ScanHandle {
 }
 
 /// Start a scan on its own thread. The callback streams batches until the
-/// scan ends. Returns 0 on success.
+/// scan ends.
+///
+/// Returns 0 on success, -1 on a null/invalid argument (including a null
+/// callback), -2 if the root is not valid UTF-8.
 ///
 /// # Safety
 /// `opts` must point to a valid `DiskOptions` whose `root` outlives the call;
@@ -158,13 +174,16 @@ pub struct ScanHandle {
 #[no_mangle]
 pub unsafe extern "C" fn diskscan_scan_start(
     opts: *const DiskOptions,
-    cb: DiskBatchCb,
+    cb: Option<DiskBatchCb>,
     user: *mut c_void,
     out: *mut *mut ScanHandle,
 ) -> c_int {
     if opts.is_null() || out.is_null() {
         return -1;
     }
+    let Some(cb) = cb else {
+        return -1;
+    };
     let o = &*opts;
     if o.root.is_null() {
         return -1;
@@ -182,7 +201,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
     let scan_opts = ScanOptions {
         root: PathBuf::from(root),
         threads: o.threads.max(1) as usize,
-        stay_on_device: o.stay_on_device != 0,
+        prune_mounts: o.prune_mounts != 0,
     };
     let scan_cancel = Arc::clone(&cancel);
     let join = std::thread::spawn(move || {
@@ -202,6 +221,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
 }
 
 /// Request cancellation. Safe to call from another thread while a scan runs.
+/// Returns 0, or -1 for a null handle.
 ///
 /// # Safety
 /// `handle` must be a pointer returned by `diskscan_scan_start` and not yet freed.
@@ -215,6 +235,7 @@ pub unsafe extern "C" fn diskscan_scan_cancel(handle: *mut ScanHandle) -> c_int 
 }
 
 /// Block until the scan finishes and copy its statistics to `out_stats`.
+/// Returns 0, -1 for a null handle/double wait, -3 if the scan thread panicked.
 ///
 /// # Safety
 /// `handle` as for `diskscan_scan_cancel`; `out_stats` must be writable.
@@ -271,7 +292,7 @@ mod tests {
             unsafe {
                 diskscan_scan_start(
                     std::ptr::null(),
-                    dummy_cb,
+                    Some(dummy_cb),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                 )
@@ -296,10 +317,10 @@ mod tests {
         let opts = DiskOptions {
             root: std::ptr::null(),
             threads: 1,
-            stay_on_device: 1,
+            prune_mounts: 1,
         };
         assert_eq!(
-            unsafe { diskscan_scan_start(&opts, dummy_cb, std::ptr::null_mut(), &mut out) },
+            unsafe { diskscan_scan_start(&opts, Some(dummy_cb), std::ptr::null_mut(), &mut out) },
             -1
         );
         // Invalid UTF-8 root (0xff is not a NUL, so the C string is valid).
@@ -307,10 +328,10 @@ mod tests {
         let opts = DiskOptions {
             root: bad.as_ptr(),
             threads: 1,
-            stay_on_device: 1,
+            prune_mounts: 1,
         };
         assert_eq!(
-            unsafe { diskscan_scan_start(&opts, dummy_cb, std::ptr::null_mut(), &mut out) },
+            unsafe { diskscan_scan_start(&opts, Some(dummy_cb), std::ptr::null_mut(), &mut out) },
             -2
         );
     }
@@ -323,11 +344,13 @@ mod tests {
         let opts = DiskOptions {
             root: root.as_ptr(),
             threads: 1,
-            stay_on_device: 1,
+            prune_mounts: 1,
         };
         let mut handle: *mut ScanHandle = std::ptr::null_mut();
         assert_eq!(
-            unsafe { diskscan_scan_start(&opts, dummy_cb, std::ptr::null_mut(), &mut handle) },
+            unsafe {
+                diskscan_scan_start(&opts, Some(dummy_cb), std::ptr::null_mut(), &mut handle)
+            },
             0
         );
         let mut stats = DiskStats::default();

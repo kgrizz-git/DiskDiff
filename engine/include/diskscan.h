@@ -52,26 +52,43 @@ typedef struct {
 typedef struct {
     const char *root; /* NUL-terminated UTF-8 path */
     uint32_t threads;
-    int32_t stay_on_device; /* non-zero: stop at mount points */
+    int32_t prune_mounts; /* non-zero: do not descend into mount points
+                             (APFS firmlinks are still traversed) */
 } DiskOptions;
 
-/* Return 0 to continue, non-zero to cancel the scan. */
+/* Streamed batch callback. May be invoked from any scan worker thread
+ * (calls are serialized). Return 0 to continue, non-zero to cancel.
+ * Do NOT call diskscan_scan_wait/free from inside it. Must not be NULL. */
 typedef int (*DiskBatchCb)(const DiskEntry *entries, size_t n, void *user);
 
 /* Opaque scan handle. */
 typedef struct ScanHandle ScanHandle;
 
-/* Returns 0 on success, -1 bad pointer, -2 non-UTF-8 root. */
+/* Returns 0 on success, -1 on a null/invalid argument (incl. NULL cb),
+ * -2 if the root is not valid UTF-8. The callback streams until the scan
+ * ends; the scan runs on its own thread. */
 int diskscan_scan_start(const DiskOptions *opts, DiskBatchCb cb, void *user,
                         ScanHandle **out_handle);
-/* Request cancellation; safe from another thread. */
+/* Request cancellation; safe from another thread. Returns 0, -1 if NULL. */
 int diskscan_scan_cancel(ScanHandle *handle);
-/* Join the scan and copy its statistics. Call once per handle. */
+/* Join the scan and copy its statistics. Returns 0, -1 on NULL/double wait,
+ * -3 if the scan thread panicked. Call once per handle. */
 int diskscan_scan_wait(ScanHandle *handle, DiskStats *out_stats);
 /* Release the handle (joins if wait was not called). */
 void diskscan_scan_free(ScanHandle *handle);
 
 const char *diskscan_version(void);
+
+/* Layout parity with the Rust #[repr(C)] structs (64-bit targets). */
+#if defined(__LP64__) || defined(_LP64)
+_Static_assert(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
+_Static_assert(sizeof(DiskStats) == 120, "DiskStats layout drift");
+_Static_assert(sizeof(DiskOptions) == 16, "DiskOptions layout drift");
+_Static_assert(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
+_Static_assert(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
+_Static_assert(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");
+_Static_assert(offsetof(DiskStats, duration_ms) == 96, "DiskStats.duration offset drift");
+#endif
 
 #ifdef __cplusplus
 }

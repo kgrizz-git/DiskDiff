@@ -12,3 +12,6 @@ crate-type = ["staticlib", "rlib"]
 [[bin]]
 name = "diskscan-cli"
 path = "src/cli.rs"
+
+[dependencies]
+libc = "0.2"

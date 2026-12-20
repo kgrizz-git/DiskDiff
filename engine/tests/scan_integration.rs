@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use diskscan::scan::{scan, ScanOptions};
 use diskscan::{
-    diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, DiskEntry, DiskOptions, DiskStats,
+    diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, DiskEntry,
+    DiskOptions, DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -20,91 +21,152 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn opts(root: &std::path::Path, threads: usize) -> ScanOptions {
+    ScanOptions {
+        root: root.to_path_buf(),
+        threads,
+        prune_mounts: true,
+    }
+}
+
 #[test]
-fn counts_tree_and_dedupes_hardlinks() {
+fn counts_tree_and_dedupes_hardlinks_exactly() {
     let dir = scratch("tree");
-    fs::write(dir.join("a.bin"), vec![0u8; 4096]).unwrap();
+    fs::write(dir.join("a.bin"), vec![0u8; 1 << 20]).unwrap();
     fs::write(dir.join("b.bin"), vec![0u8; 8192]).unwrap();
     fs::create_dir(dir.join("sub")).unwrap();
     fs::write(dir.join("sub/c.bin"), vec![0u8; 1234]).unwrap();
     fs::hard_link(dir.join("a.bin"), dir.join("a-link.bin")).unwrap();
     std::os::unix::fs::symlink(dir.join("a.bin"), dir.join("a-sym")).unwrap();
 
-    let opts = ScanOptions {
-        root: dir.clone(),
-        threads: 4,
-        stay_on_device: true,
-    };
-    let stats = scan(&opts, Arc::new(AtomicBool::new(false)), |_e| {});
+    let stats = scan(&opts(&dir, 4), Arc::new(AtomicBool::new(false)), |_e| {});
     assert_eq!(stats.entries, 6); // a, b, sub, sub/c, a-link, a-sym
     assert_eq!(stats.files, 4);
     assert_eq!(stats.dirs, 1);
     assert_eq!(stats.symlinks, 1);
     assert_eq!(stats.hardlinks_deduped, 1);
-    assert!(stats.ondisk_deduped < stats.ondisk_bytes);
+    // The deduplicated total removes exactly the hardlinked 1 MiB file.
+    assert_eq!(stats.ondisk_bytes - stats.ondisk_deduped, 1 << 20);
     assert!(stats.complete);
     fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn cancels_from_callback() {
-    let dir = scratch("cancel");
-    for i in 0..200 {
-        fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+fn does_not_follow_symlinked_directories() {
+    let dir = scratch("symdir");
+    let target = dir.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("inside"), b"x").unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("link")).unwrap();
+
+    let stats = scan(&opts(&dir, 2), Arc::new(AtomicBool::new(false)), |_e| {});
+    // target + inside + link = 3; following the symlink would double-count.
+    assert_eq!(stats.entries, 3);
+    assert_eq!(stats.symlinks, 1);
+    assert_eq!(stats.dirs, 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unreadable_directory_is_reported_and_incomplete() {
+    let dir = scratch("unreadable");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("hidden"), b"x").unwrap();
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o000);
+    fs::set_permissions(&locked, perms).unwrap();
+
+    let stats = scan(&opts(&dir, 2), Arc::new(AtomicBool::new(false)), |_e| {});
+    assert!(stats.unreadable > 0);
+    assert!(!stats.complete);
+
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&locked, perms).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cancels_from_callback_in_nested_tree() {
+    let dir = scratch("cancel-nested");
+    for d in 0..40 {
+        let sub = dir.join(format!("d{d}"));
+        fs::create_dir(&sub).unwrap();
+        for f in 0..30 {
+            fs::write(sub.join(format!("f{f}")), b"x").unwrap();
+        }
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let c = Arc::clone(&cancel);
     let seen = Arc::new(AtomicU64::new(0));
     let s = Arc::clone(&seen);
-    let opts = ScanOptions {
-        root: dir.clone(),
-        threads: 2,
-        stay_on_device: true,
-    };
-    let stats = scan(&opts, cancel, move |_e| {
-        if s.fetch_add(1, Ordering::Relaxed) + 1 >= 10 {
+    // 4 workers + nested dirs: exercises the condvar path the old code could deadlock on.
+    let stats = scan(&opts(&dir, 4), cancel, move |_e| {
+        if s.fetch_add(1, Ordering::Relaxed) + 1 >= 5 {
             c.store(true, Ordering::Relaxed);
         }
     });
     assert!(stats.cancelled);
     assert!(!stats.complete);
-    assert!(seen.load(Ordering::Relaxed) < 200);
+    assert!(seen.load(Ordering::Relaxed) < 40 * 30);
     fs::remove_dir_all(&dir).unwrap();
 }
 
 struct Ctx {
-    n: u64,
+    batches: u64,
+    entries: u64,
     bytes: u64,
+    cancel_after: u64,
+    paths_valid: bool,
 }
 
 extern "C" fn on_batch(entries: *const DiskEntry, n: usize, user: *mut c_void) -> i32 {
     let ctx = unsafe { &mut *(user as *mut Ctx) };
+    ctx.batches += 1;
     for i in 0..n {
         let e = unsafe { &*entries.add(i) };
-        assert!(!e.path.is_null());
-        ctx.n += 1;
+        if e.path.is_null() {
+            ctx.paths_valid = false;
+            continue;
+        }
+        // path_len must match the NUL-terminated string.
+        let len = unsafe { std::ffi::CStr::from_ptr(e.path) }.to_bytes().len();
+        if len as u32 != e.path_len {
+            ctx.paths_valid = false;
+        }
+        ctx.entries += 1;
         ctx.bytes += e.size_ondisk;
+    }
+    if ctx.cancel_after > 0 && ctx.entries >= ctx.cancel_after {
+        return 1;
     }
     0
 }
 
-#[test]
-fn c_abi_streams_batches() {
-    let dir = scratch("abi");
-    fs::write(dir.join("x"), b"hello").unwrap();
+fn new_ctx(cancel_after: u64) -> Ctx {
+    Ctx {
+        batches: 0,
+        entries: 0,
+        bytes: 0,
+        cancel_after,
+        paths_valid: true,
+    }
+}
+
+fn run_abi(dir: &std::path::Path, ctx: &mut Ctx) -> DiskStats {
     let root = CString::new(dir.to_str().unwrap()).unwrap();
-    let opts = DiskOptions {
+    let o = DiskOptions {
         root: root.as_ptr(),
-        threads: 2,
-        stay_on_device: 1,
+        threads: 4,
+        prune_mounts: 1,
     };
-    let mut ctx = Ctx { n: 0, bytes: 0 };
     let mut handle = std::ptr::null_mut();
     let rc = unsafe {
         diskscan_scan_start(
-            &opts,
-            on_batch,
-            &mut ctx as *mut Ctx as *mut c_void,
+            &o,
+            Some(on_batch),
+            ctx as *mut Ctx as *mut c_void,
             &mut handle,
         )
     };
@@ -112,8 +174,132 @@ fn c_abi_streams_batches() {
     let mut stats = DiskStats::default();
     assert_eq!(unsafe { diskscan_scan_wait(handle, &mut stats) }, 0);
     unsafe { diskscan_scan_free(handle) };
-    assert_eq!(stats.entries, 1);
-    assert_eq!(ctx.n, 1);
+    stats
+}
+
+#[test]
+fn c_abi_streams_multiple_batches_with_valid_paths() {
+    let dir = scratch("abi-multi");
+    for i in 0..1200 {
+        fs::write(dir.join(format!("f{i}")), b"hello").unwrap();
+    }
+    let mut ctx = new_ctx(0);
+    let stats = run_abi(&dir, &mut ctx);
+    assert_eq!(stats.entries, 1200);
+    assert_eq!(ctx.entries, 1200);
+    assert!(ctx.batches >= 3, "expected multiple 512-entry batches");
+    assert!(ctx.paths_valid);
     assert!(ctx.bytes > 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c_abi_callback_can_cancel() {
+    let dir = scratch("abi-cancel");
+    for i in 0..600 {
+        fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+    }
+    let mut ctx = new_ctx(1);
+    let stats = run_abi(&dir, &mut ctx);
+    assert_eq!(stats.cancelled, 1);
+    assert!(ctx.paths_valid);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c_abi_rejects_null_callback() {
+    let dir = scratch("abi-null");
+    let root = CString::new(dir.to_str().unwrap()).unwrap();
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        threads: 1,
+        prune_mounts: 1,
+    };
+    let mut handle = std::ptr::null_mut();
+    let rc = unsafe { diskscan_scan_start(&o, None, std::ptr::null_mut(), &mut handle) };
+    assert_eq!(rc, -1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[derive(Default)]
+struct GateCtx {
+    reached: AtomicBool,
+    cancel_done: AtomicBool,
+}
+
+extern "C" fn gated_batch(_entries: *const DiskEntry, _n: usize, user: *mut c_void) -> i32 {
+    let gate = unsafe { &*(user as *const GateCtx) };
+    gate.reached.store(true, Ordering::SeqCst);
+    while !gate.cancel_done.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    0
+}
+
+#[test]
+fn c_abi_cancel_from_another_thread() {
+    let dir = scratch("abi-cancel-thread");
+    // > one 512-entry batch, so the gated callback runs while the scan is still going.
+    for i in 0..1000 {
+        fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+    }
+    let root = CString::new(dir.to_str().unwrap()).unwrap();
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        threads: 2,
+        prune_mounts: 1,
+    };
+    let gate = Arc::new(GateCtx::default());
+    let mut handle = std::ptr::null_mut();
+    let rc = unsafe {
+        diskscan_scan_start(
+            &o,
+            Some(gated_batch),
+            Arc::as_ptr(&gate) as *mut c_void,
+            &mut handle,
+        )
+    };
+    assert_eq!(rc, 0);
+    // The callback blocks until the cancel has been delivered, so the race is
+    // deterministic: cancel always lands mid-scan.
+    let h = handle as usize;
+    let g = Arc::clone(&gate);
+    let t = std::thread::spawn(move || {
+        while !g.reached.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        unsafe { diskscan_scan_cancel(h as *mut _) };
+        g.cancel_done.store(true, Ordering::SeqCst);
+    });
+    t.join().unwrap();
+    let mut stats = DiskStats::default();
+    assert_eq!(unsafe { diskscan_scan_wait(handle, &mut stats) }, 0);
+    unsafe { diskscan_scan_free(handle) };
+    assert_eq!(stats.cancelled, 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c_abi_free_without_wait_joins() {
+    let dir = scratch("abi-free");
+    fs::write(dir.join("x"), b"hello").unwrap();
+    let root = CString::new(dir.to_str().unwrap()).unwrap();
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        threads: 2,
+        prune_mounts: 1,
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut ctx = new_ctx(0);
+    let rc = unsafe {
+        diskscan_scan_start(
+            &o,
+            Some(on_batch),
+            &mut ctx as *mut Ctx as *mut c_void,
+            &mut handle,
+        )
+    };
+    assert_eq!(rc, 0);
+    unsafe { diskscan_scan_free(handle) }; // must join, not hang
     fs::remove_dir_all(&dir).unwrap();
 }

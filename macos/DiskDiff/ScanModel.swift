@@ -3,8 +3,10 @@ import Foundation
 
 /// Drives one scan through the C ABI and publishes streamed counts.
 ///
-/// The engine runs the scan on its own thread; this class only starts it,
-/// receives batches, and waits for the final statistics off the main thread.
+/// The engine runs the scan on its own thread. This class starts it, receives
+/// batches, and waits for the final statistics off the main thread. The
+/// background work keeps a strong reference to the model, so the `user`
+/// pointer handed to the engine cannot dangle while the scan runs.
 final class ScanModel: ObservableObject {
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
@@ -15,9 +17,10 @@ final class ScanModel: ObservableObject {
     @Published var running = false
     @Published var status = "idle"
 
+    /// Only touched on the main thread (button actions and the completion hop).
     private var handle: OpaquePointer?
 
-    func start(root: String) {
+    func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
         entries = 0
         files = 0
@@ -29,7 +32,7 @@ final class ScanModel: ObservableObject {
         status = "scanning \(root)"
 
         let user = Unmanaged.passUnretained(self).toOpaque()
-        var opts = DiskOptions(root: nil, threads: 8, stay_on_device: 1)
+        var opts = DiskOptions(root: nil, threads: 8, prune_mounts: 1)
         var scanHandle: OpaquePointer?
         let result: Int32 = root.withCString { cstr in
             opts.root = cstr
@@ -38,16 +41,20 @@ final class ScanModel: ObservableObject {
         guard result == 0, let scanHandle else {
             running = false
             status = "start failed rc=\(result)"
+            onFinish?()
             return
         }
         handle = scanHandle
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
             var stats = DiskStats()
             let waitResult = diskscan_scan_wait(scanHandle, &stats)
-            diskscan_scan_free(scanHandle)
             DispatchQueue.main.async {
-                guard let self else { return }
+                // Free on main, after clearing the handle, so a Cancel click
+                // can never touch a freed pointer.
+                diskscan_scan_free(scanHandle)
+                self.handle = nil
+                self.running = false
                 if waitResult == 0 {
                     self.entries = stats.entries
                     self.files = stats.files
@@ -60,19 +67,17 @@ final class ScanModel: ObservableObject {
                 } else {
                     self.status = "wait failed rc=\(waitResult)"
                 }
-                self.handle = nil
-                self.running = false
+                onFinish?()
             }
         }
     }
 
     func cancel() {
-        if let handle {
-            _ = diskscan_scan_cancel(handle)
-        }
+        guard let handle else { return }
+        _ = diskscan_scan_cancel(handle)
     }
 
-    /// Called on the engine's scan thread; hop to main for UI updates.
+    /// Called on an engine worker thread; hop to main for UI updates.
     fileprivate func batch(count: Int) {
         DispatchQueue.main.async { [weak self] in
             self?.entries += UInt64(count)

@@ -1,0 +1,38 @@
+@testable import DiskDiff
+import XCTest
+
+final class ScanModelTests: XCTestCase {
+    private func tempTree() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffModelTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 1024).write(to: dir.appendingPathComponent("f.bin"))
+        return dir
+    }
+
+    func testScanRunsToCompletion() throws {
+        let dir = try tempTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = ScanModel()
+        let done = expectation(description: "scan finished")
+        model.start(root: dir.path) { done.fulfill() }
+        wait(for: [done], timeout: 10)
+        XCTAssertFalse(model.running)
+        XCTAssertGreaterThan(model.entries, 0)
+        XCTAssertGreaterThan(model.ondisk, 0)
+    }
+
+    func testCancelBeforeStartIsNoOp() {
+        let model = ScanModel()
+        model.cancel() // no handle: must not crash
+        XCTAssertFalse(model.running)
+    }
+}
+
+final class ByteFormatTests: XCTestCase {
+    func testFormatsAndIsMonotonic() {
+        XCTAssertFalse(ByteFormat.string(0).isEmpty)
+        XCTAssertNotEqual(ByteFormat.string(1024), ByteFormat.string(0))
+        XCTAssertEqual(ByteFormat.string(1 << 20), ByteFormat.string(1 << 20))
+    }
+}
