@@ -71,7 +71,7 @@ pub fn junk_class(path: &str, kind: Kind) -> JunkClass {
         if likely_junk_dir(c) && (!is_last || kind == Kind::Dir) {
             likely = true;
         }
-        if *c == "objects" && prev == ".git" {
+        if *c == "objects" && prev == ".git" && (!is_last || kind == Kind::Dir) {
             likely = true;
         }
         prev = c;
@@ -83,7 +83,8 @@ pub fn junk_class(path: &str, kind: Kind) -> JunkClass {
     }
 }
 
-/// How a bundle-like directory is presented (FR-016).
+/// How a bundle-like item is presented (FR-010: only top-level user-visible
+/// bundles collapse; the caller applies the depth rule).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BundleKind {
     /// Top-level user-visible bundle: collapsed.
@@ -177,6 +178,35 @@ pub struct TimeFilter {
 }
 
 impl TimeFilter {
+    /// FR-026 presets: last 24 h, 7 d, 30 d, 90 d.
+    pub fn within_days(days: u64, field: TimeField, now_ns: u64) -> TimeFilter {
+        TimeFilter {
+            field: Some(field),
+            after_ns: Some(now_ns.saturating_sub(days * 86_400 * 1_000_000_000)),
+            before_ns: None,
+        }
+    }
+
+    /// Sort key for created-/modified-descending views (FR-027).
+    pub fn sort_key(&self, birth_ns: u64, mtime_ns: u64) -> u64 {
+        match self.field {
+            Some(TimeField::Modified) => mtime_ns,
+            _ => {
+                if birth_ns > 0 {
+                    birth_ns
+                } else {
+                    mtime_ns
+                }
+            }
+        }
+    }
+
+    /// True when the row is shown through the birthtime→mtime fallback, so the
+    /// UI can render the approximate badge (FR-026).
+    pub fn approximate(&self, birth_ns: u64) -> bool {
+        birth_ns == 0 && self.field != Some(TimeField::Modified)
+    }
+
     pub fn matches(&self, birth_ns: u64, mtime_ns: u64) -> bool {
         let value = match self.field {
             Some(TimeField::Modified) => mtime_ns,
@@ -190,7 +220,8 @@ impl TimeFilter {
                 }
             }
         };
-        self.after_ns.is_none_or(|a| value >= a) && self.before_ns.is_none_or(|b| value <= b)
+        // Half-open window: after is inclusive, before is exclusive.
+        self.after_ns.is_none_or(|a| value >= a) && self.before_ns.is_none_or(|b| value < b)
     }
 }
 
@@ -235,16 +266,13 @@ impl EntryFilter {
         }
         let name = path.rsplit('/').next().unwrap_or(path);
         if let Some(buckets) = &self.content_kinds {
-            if !buckets.contains(&MimeBucket::of(name)) {
+            if kind == Kind::File && !buckets.contains(&MimeBucket::of(name)) {
                 return false;
             }
         }
         if let Some(exts) = &self.extensions {
-            let ext = name
-                .rsplit_once('.')
-                .map(|(_, e)| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !exts.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+            let ext = extension_of(name).unwrap_or_default();
+            if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
                 return false;
             }
         }
@@ -269,11 +297,28 @@ impl EntryFilter {
                 return false;
             }
         }
-        match junk_class(path, kind) {
+        // Only components below the scan root count: a scan rooted inside
+        // ~/Library/Caches must not classify everything as junk.
+        let rel = if self.root.is_empty() {
+            path
+        } else {
+            path.strip_prefix(self.root.trim_end_matches('/'))
+                .unwrap_or(path)
+                .trim_start_matches('/')
+        };
+        match junk_class(rel, kind) {
             JunkClass::Metadata => self.show_metadata_junk,
             JunkClass::LikelyJunk => self.show_likely_junk,
             JunkClass::None => true,
         }
+    }
+}
+
+/// Extension without the dot; a dotfile with no other dot has none.
+pub fn extension_of(name: &str) -> Option<&str> {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => Some(ext),
+        _ => None,
     }
 }
 
@@ -471,5 +516,37 @@ mod tests {
             ..Default::default()
         };
         assert!(named.matches("/r/src/main.swift", Kind::File, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn junk_is_relative_to_scan_root() {
+        let in_caches = EntryFilter {
+            root: "/r/Library/Caches".into(),
+            ..Default::default()
+        };
+        assert!(in_caches.matches("/r/Library/Caches/a/b.bin", Kind::File, 0, 0, 0, 0));
+        let wider = EntryFilter {
+            root: "/r".into(),
+            ..Default::default()
+        };
+        assert!(!wider.matches("/r/Library/Caches/a/b.bin", Kind::File, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn time_presets_and_approximate_badge() {
+        let now = 1_000 * 86_400 * 1_000_000_000u64;
+        let week = TimeFilter::within_days(7, TimeField::Modified, now);
+        assert!(week.matches(0, now - 86_400 * 1_000_000_000));
+        assert!(!week.matches(0, now - 8 * 86_400 * 1_000_000_000));
+        assert!(TimeFilter::default().approximate(0));
+        assert!(!TimeFilter::default().approximate(5));
+        assert_eq!(week.sort_key(0, 42), 42);
+    }
+
+    #[test]
+    fn dotfiles_have_no_extension() {
+        assert_eq!(extension_of(".bashrc"), None);
+        assert_eq!(extension_of("a.tar.gz"), Some("gz"));
+        assert_eq!(extension_of("noext"), None);
     }
 }

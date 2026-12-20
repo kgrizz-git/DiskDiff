@@ -530,7 +530,7 @@ impl SnapshotWriter<'_> {
                         .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
                 }
                 let mime = MimeBucket::of(&String::from_utf8_lossy(name_raw));
-                let apple_double = i64::from(name_raw.starts_with(b"._"));
+                let apple_double = i64::from(e.kind == Kind::File && name_raw.starts_with(b"._"));
                 let bundle_root =
                     i64::from(e.kind == Kind::Dir && crate::rules::bundle_kind(&name).is_some());
                 // AppleDouble is metadata: stored (flagged) so its bytes stay in
