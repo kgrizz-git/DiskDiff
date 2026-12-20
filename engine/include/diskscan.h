@@ -71,9 +71,10 @@ typedef int (*DiskBatchCb)(const DiskEntry *entries, size_t n, void *user);
 /* Opaque scan handle. */
 typedef struct ScanHandle ScanHandle;
 
-/* Returns 0 on success, -1 on a null/invalid argument (incl. NULL cb),
- * -2 if the root is not valid UTF-8. The callback streams until the scan
- * ends; the scan runs on its own thread. */
+/* Returns 0 on success, -1 on a null/invalid argument (incl. NULL cb and
+ * empty db_path/container_id), -2 if root, db_path or container_id is not
+ * valid UTF-8. The callback streams until the scan ends; the scan runs on its
+ * own thread. */
 int diskscan_scan_start(const DiskOptions *opts, DiskBatchCb cb, void *user,
                         ScanHandle **out_handle);
 /* Request cancellation; safe from another thread. Returns 0, -1 if NULL. */

@@ -129,6 +129,12 @@ const _: () = {
     assert!(std::mem::size_of::<DiskEntry>() == 80);
     assert!(std::mem::size_of::<DiskStats>() == 136);
     assert!(std::mem::size_of::<DiskOptions>() == 48);
+    assert!(std::mem::offset_of!(DiskEntry, dev) == 16);
+    assert!(std::mem::offset_of!(DiskEntry, birth_unix_ns) == 64);
+    assert!(std::mem::offset_of!(DiskStats, cancelled) == 88);
+    assert!(std::mem::offset_of!(DiskStats, duration_ms) == 96);
+    assert!(std::mem::offset_of!(DiskStats, persisted) == 120);
+    assert!(std::mem::offset_of!(DiskStats, snapshot_id) == 128);
 };
 
 /// Streamed batch callback. It may be invoked from any scan worker thread
@@ -147,7 +153,7 @@ unsafe impl Send for Cb {}
 
 enum DbMsg {
     Batch(Vec<Entry>),
-    Finish { seal: bool },
+    Finish { seal: bool, unreadable: i64 },
 }
 
 struct PersistConfig {
@@ -190,7 +196,9 @@ impl Batch {
             mtime_unix_ns: e.mtime_ns,
         });
         self.paths.push(path);
-        self.rust_entries.push(e.clone());
+        if self.db_tx.is_some() {
+            self.rust_entries.push(e.clone());
+        }
         if self.entries.len() >= Self::MAX {
             self.flush();
         }
@@ -215,6 +223,9 @@ impl Batch {
     }
 }
 
+type DbOutcome = StoreResult<(Option<SealSummary>, i64)>;
+type DbJoin = JoinHandle<DbOutcome>;
+
 #[derive(Default, Clone, Copy)]
 struct PersistOutcome {
     persisted: i64,
@@ -223,15 +234,17 @@ struct PersistOutcome {
 
 pub struct ScanHandle {
     cancel: Arc<AtomicBool>,
-    join: Mutex<Option<JoinHandle<ScanStats>>>,
-    persist: Arc<Mutex<PersistOutcome>>,
+    scan_join: Mutex<Option<JoinHandle<ScanStats>>>,
+    db_join: Mutex<Option<DbJoin>>,
+    persist: Mutex<PersistOutcome>,
 }
 
 /// Start a scan on its own thread. The callback streams batches until the
 /// scan ends.
 ///
 /// Returns 0 on success, -1 on a null/invalid argument (including a null
-/// callback), -2 if the root is not valid UTF-8.
+/// callback and empty db_path/container_id), -2 if root, db_path or
+/// container_id is not valid UTF-8.
 ///
 /// # Safety
 /// `opts` must point to a valid `DiskOptions` whose `root` outlives the call;
@@ -262,12 +275,15 @@ pub unsafe extern "C" fn diskscan_scan_start(
         let Ok(db_path) = CStr::from_ptr(o.db_path).to_str() else {
             return -2;
         };
-        if o.container_id.is_null() {
+        if db_path.is_empty() || o.container_id.is_null() {
             return -1;
         }
         let Ok(container_id) = CStr::from_ptr(o.container_id).to_str() else {
             return -2;
         };
+        if container_id.is_empty() {
+            return -1;
+        }
         Some(PersistConfig {
             db_path: PathBuf::from(db_path),
             container_id: container_id.to_string(),
@@ -292,7 +308,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
     let (db_tx, db_join) = match persist {
         Some(cfg) => {
             let (tx, rx) = sync_channel::<DbMsg>(64);
-            let join = std::thread::spawn(move || -> StoreResult<(Option<SealSummary>, i64)> {
+            let join: DbJoin = std::thread::spawn(move || -> DbOutcome {
                 let mut store = Store::open(&cfg.db_path)?;
                 let now = unix_now();
                 let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
@@ -304,27 +320,43 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     ENGINE_VERSION,
                     "[]",
                 )?;
-                let mut w = store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
-                let mut seal = false;
-                while let Ok(msg) = rx.recv() {
-                    match msg {
-                        DbMsg::Batch(v) => w.push_batch(&v)?,
-                        DbMsg::Finish { seal: s } => {
-                            seal = s;
-                            break;
+                let outcome = (|| -> StoreResult<(Option<SealSummary>, i64)> {
+                    let mut w =
+                        store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
+                    let mut seal = false;
+                    let mut unreadable = 0i64;
+                    for msg in rx {
+                        match msg {
+                            DbMsg::Batch(v) => w.push_batch(&v)?,
+                            DbMsg::Finish {
+                                seal: s,
+                                unreadable: u,
+                            } => {
+                                seal = s;
+                                unreadable = u;
+                                break;
+                            }
                         }
                     }
+                    if seal {
+                        w.mark_complete();
+                        let summary = w.seal()?;
+                        // Retention failure does not invalidate the sealed snapshot.
+                        let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
+                        store.finish_scan_run(run, "complete", unreadable, unix_now())?;
+                        Ok((Some(summary), snap))
+                    } else {
+                        drop(w);
+                        // discard_snapshot also removes the run row.
+                        store.discard_snapshot(snap)?;
+                        Ok((None, 0))
+                    }
+                })();
+                if outcome.is_err() {
+                    // Never leave a half-written snapshot behind.
+                    let _ = store.discard_snapshot(snap);
                 }
-                if seal {
-                    w.mark_complete()?;
-                    let summary = w.seal()?;
-                    store.apply_retention(cfg.full_keep, cfg.tail_cap)?;
-                    Ok((Some(summary), snap))
-                } else {
-                    drop(w);
-                    store.discard_snapshot(snap)?;
-                    Ok((None, snap))
-                }
+                outcome
             });
             (Some(tx), Some(join))
         }
@@ -332,7 +364,6 @@ pub unsafe extern "C" fn diskscan_scan_start(
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let persist_out = Arc::new(Mutex::new(PersistOutcome::default()));
     let batch = Arc::new(Mutex::new(Batch {
         cb: Cb { f: cb, user },
         cancel: Arc::clone(&cancel),
@@ -347,36 +378,31 @@ pub unsafe extern "C" fn diskscan_scan_start(
         prune_mounts: o.prune_mounts != 0,
     };
     let scan_cancel = Arc::clone(&cancel);
-    let persist_out_in = Arc::clone(&persist_out);
     let join = std::thread::spawn(move || {
         let batch_inner = Arc::clone(&batch);
-        let stats = scan::scan(&scan_opts, scan_cancel, move |e| {
+        let mut stats = scan::scan(&scan_opts, scan_cancel, move |e| {
             batch_inner.lock().unwrap().push(e);
         });
-        {
-            let mut b = batch.lock().unwrap();
-            b.flush();
-            if let Some(tx) = b.db_tx.take() {
-                let seal = !stats.cancelled && stats.unreadable == 0;
-                let _ = tx.send(DbMsg::Finish { seal });
-            }
+        let mut b = batch.lock().unwrap();
+        b.flush();
+        // The final flush may have requested cancellation; re-read the flag.
+        if b.cancel.load(Ordering::Relaxed) {
+            stats.cancelled = true;
+            stats.complete = false;
         }
-        if let Some(j) = db_join {
-            let mut out = persist_out_in.lock().unwrap();
-            match j.join() {
-                Ok(Ok((summary, snap))) => {
-                    out.persisted = if summary.is_some() { 1 } else { 0 };
-                    out.snapshot_id = snap as u64;
-                }
-                _ => out.persisted = -1,
-            }
+        if let Some(tx) = b.db_tx.take() {
+            let _ = tx.send(DbMsg::Finish {
+                seal: stats.complete,
+                unreadable: stats.unreadable as i64,
+            });
         }
         stats
     });
     let handle = Box::new(ScanHandle {
         cancel,
-        join: Mutex::new(Some(join)),
-        persist: persist_out,
+        scan_join: Mutex::new(Some(join)),
+        db_join: Mutex::new(db_join),
+        persist: Mutex::new(PersistOutcome::default()),
     });
     *out = Box::into_raw(handle);
     0
@@ -418,11 +444,23 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     if handle.is_null() || out_stats.is_null() {
         return -1;
     }
-    let join = (*handle).join.lock().unwrap().take();
-    let Some(join) = join else {
+    let scan = (*handle).scan_join.lock().unwrap().take();
+    let Some(scan) = scan else {
         return -1;
     };
-    match join.join() {
+    let joined = scan.join();
+    // Always join the DB thread, even if the scan thread panicked.
+    if let Some(db) = (*handle).db_join.lock().unwrap().take() {
+        let mut out = (*handle).persist.lock().unwrap();
+        match db.join() {
+            Ok(Ok((summary, snap))) => {
+                out.persisted = if summary.is_some() { 1 } else { 0 };
+                out.snapshot_id = if summary.is_some() { snap as u64 } else { 0 };
+            }
+            _ => out.persisted = -1,
+        }
+    }
+    match joined {
         Ok(stats) => {
             let mut ds = DiskStats::from(stats);
             if let Ok(p) = (*handle).persist.lock() {
@@ -446,15 +484,23 @@ pub unsafe extern "C" fn diskscan_scan_free(handle: *mut ScanHandle) {
         return;
     }
     let handle = Box::from_raw(handle);
-    let join = handle.join.lock().unwrap().take();
-    if let Some(j) = join {
+    let scan = handle.scan_join.lock().unwrap().take();
+    if let Some(j) = scan {
+        let _ = j.join();
+    }
+    let db = handle.db_join.lock().unwrap().take();
+    if let Some(j) = db {
         let _ = j.join();
     }
 }
 
+static VERSION_C: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+
 #[no_mangle]
 pub extern "C" fn diskscan_version() -> *const c_char {
-    c"diskscan 0.1.0".as_ptr()
+    VERSION_C
+        .get_or_init(|| CString::new(ENGINE_VERSION).expect("no NUL in version"))
+        .as_ptr()
 }
 
 #[cfg(test)]

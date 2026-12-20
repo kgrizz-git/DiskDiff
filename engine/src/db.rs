@@ -489,6 +489,7 @@ impl Store {
             floor_bytes,
             rollups: HashMap::new(),
             non_utf8: Vec::new(),
+            complete_on_seal: false,
             written: 0,
             rolled_up: 0,
         }
@@ -502,6 +503,7 @@ pub struct SnapshotWriter<'a> {
     floor_bytes: u64,
     rollups: HashMap<(String, String, MimeBucket), RollupAgg>,
     non_utf8: Vec<(String, String)>, // (hex raw, lossy display)
+    complete_on_seal: bool,
     pub written: u64,
     pub rolled_up: u64,
 }
@@ -588,12 +590,8 @@ impl SnapshotWriter<'_> {
 
     /// Mark the snapshot complete (called only when the scan finished with
     /// no unreadable directories) before sealing.
-    pub fn mark_complete(&mut self) -> StoreResult<()> {
-        self.conn.execute(
-            "update snapshots set complete=1 where id=?1",
-            params![self.snapshot_id],
-        )?;
-        Ok(())
+    pub fn mark_complete(&mut self) {
+        self.complete_on_seal = true;
     }
 
     /// Write rollups and issues, fill the snapshot totals, and cache
@@ -605,10 +603,18 @@ impl SnapshotWriter<'_> {
                 params![self.snapshot_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
-        if complete != 1 {
+        if complete != 1 && !self.complete_on_seal {
             return Err(StoreError::IncompleteSnapshot(self.snapshot_id));
         }
         let tx = self.conn.transaction()?;
+        if self.complete_on_seal {
+            // Same transaction as the seal: a failure cannot leave a
+            // "complete" snapshot with no totals.
+            tx.execute(
+                "update snapshots set complete=1 where id=?1",
+                params![self.snapshot_id],
+            )?;
+        }
         let mut rollup_rows = 0i64;
         {
             let mut stmt = tx.prepare_cached(INSERT_ROLLUP)?;
