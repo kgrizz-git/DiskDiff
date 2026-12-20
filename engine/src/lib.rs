@@ -8,6 +8,7 @@ pub mod db;
 pub mod entry;
 mod mounts;
 pub mod scan;
+mod schema;
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::PathBuf;

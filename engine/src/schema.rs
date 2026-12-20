@@ -1,0 +1,74 @@
+//! SQL schema for the local store (SPEC §5.3), created and versioned by
+//! `db::Store`. One transaction per migration.
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub const SCHEMA_V1: &str = r#"
+create table containers(
+  id text primary key, kind text, device text,
+  capacity_bytes integer, fs_uuid text, last_seen_at integer
+);
+create table volumes(
+  id integer primary key, container_id text references containers(id),
+  volume_uuid text, name text, mount_point text, role text, scanned integer
+);
+create table scan_runs(
+  id integer primary key, container_id text, started_at integer,
+  finished_at integer, status text, engine_version text,
+  excludes_json text, unreadable_count integer, slow_dir_count integer,
+  resume_json text
+);
+create table snapshots(
+  id integer primary key, run_id integer unique references scan_runs(id),
+  container_id text, taken_at integer, complete integer,
+  entry_count integer, total_logical integer, total_ondisk integer,
+  engine_version text, excludes_json text
+);
+create table baselines(
+  id integer primary key, snapshot_id integer unique references snapshots(id),
+  container_id text, acknowledged_at integer, notes text
+);
+create table entries(
+  snapshot_id integer, container_id text, path text, parent_path text,
+  name text, dev integer, ino integer, kind text,
+  size_logical integer, size_ondisk integer,
+  birth integer, mtime integer, ctime integer, birth_approx integer,
+  is_bundle_root integer, apple_double integer, sparse integer, dataless integer,
+  nlink integer, mime_bucket text, cause text, cause_pack_version integer,
+  alias_of_path text,
+  primary key(snapshot_id, path)
+);
+create table small_file_rollups(
+  snapshot_id integer, parent_path text, created_bucket text,
+  mime_bucket text, file_count integer, total_logical integer,
+  total_ondisk integer, newest_birth integer, newest_mtime integer,
+  primary key(snapshot_id, parent_path, created_bucket, mime_bucket)
+);
+create table moves(
+  baseline_snapshot_id integer, current_snapshot_id integer,
+  from_path text, to_path text, dev integer, ino integer,
+  size_ondisk integer, mtime integer, confidence real,
+  engine_version text, schema_version text,
+  primary key(baseline_snapshot_id, current_snapshot_id, from_path)
+);
+create table rollup_cache(
+  baseline_snapshot_id integer, current_snapshot_id integer,
+  engine_version text, schema_version text, excludes_json text,
+  computed_at integer, payload_json text,
+  primary key(baseline_snapshot_id, current_snapshot_id, engine_version, schema_version, excludes_json)
+);
+create table scan_issues(
+  run_id integer, path text, kind text, detail text, skipped integer
+);
+create table trash_log(
+  id integer primary key, at integer, path text, trash_path text,
+  bytes integer, rule text, restore_status text
+);
+create table attribution_packs(
+  version integer primary key, rules_json text, installed_at integer
+);
+create index entries_parent on entries(snapshot_id, parent_path);
+create index entries_identity on entries(snapshot_id, container_id, dev, ino);
+create index entries_filter on entries(snapshot_id, mime_bucket, size_ondisk);
+create index entries_birth on entries(snapshot_id, birth);
+"#;
