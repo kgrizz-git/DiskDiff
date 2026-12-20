@@ -583,7 +583,7 @@ pub unsafe extern "C" fn diskscan_log_trash(
     rule: *const c_char,
     restore_status: *const c_char,
 ) -> c_int {
-    if handle.is_null() {
+    if handle.is_null() || bytes > i64::MAX as u64 {
         return -1;
     }
     let (Some(path), Some(trash_path), Some(rule), Some(restore_status)) = (
@@ -628,7 +628,10 @@ pub unsafe extern "C" fn diskscan_acknowledge_baseline(
     let notes = if notes.is_null() {
         ""
     } else {
-        cstr(notes).unwrap_or("")
+        match cstr(notes) {
+            Some(n) => n,
+            None => return -2,
+        }
     };
     let mut store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
     match store.acknowledge_baseline(snapshot_id, unix_now(), notes) {

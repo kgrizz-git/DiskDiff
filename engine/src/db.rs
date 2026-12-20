@@ -374,7 +374,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "select id from snapshots order by taken_at desc, id desc limit 1",
+                "select id from snapshots where complete=1 order by taken_at desc, id desc limit 1",
                 [],
                 |r| r.get(0),
             )

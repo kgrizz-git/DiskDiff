@@ -317,16 +317,30 @@ impl EntryFilter {
 /// FR-039/FR-040: never delete-suggestible and never trashable (VM and raw
 /// disk images, media libraries).
 pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
-    if MimeBucket::of(name) == MimeBucket::Vm {
+    if MimeBucket::of(name) == MimeBucket::Vm || name.eq_ignore_ascii_case("disk") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    // In-flight downloads and live documents (FR-040).
+    if [".crdownload", ".partial", ".download", ".qb", ".parts"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+        || lower.starts_with(".~lock")
+        || lower.starts_with("~$")
+    {
         return true;
     }
     if kind == Kind::Dir {
-        let lower = name.to_ascii_lowercase();
+        // Media and creative libraries: never suggestible.
         return [
             ".photoslibrary",
             ".photolibrary",
             ".musiclibrary",
             ".tvlibrary",
+            ".fcpbundle",
+            ".imovieevent",
+            ".band",
+            ".logicx",
         ]
         .iter()
         .any(|suffix| lower.ends_with(suffix));
@@ -571,11 +585,17 @@ mod tests {
     }
 
     #[test]
-    fn trash_denylist_protects_vm_and_media() {
+    fn trash_denylist_protects_vm_media_and_inflight() {
         assert!(trash_denylisted("vm.qcow2", Kind::File));
         assert!(trash_denylisted("disk.dmg", Kind::File));
+        assert!(trash_denylisted("disk", Kind::File));
         assert!(trash_denylisted("Photos.photoslibrary", Kind::Dir));
         assert!(trash_denylisted("Music.musiclibrary", Kind::Dir));
+        assert!(trash_denylisted("Project.fcpbundle", Kind::Dir));
+        assert!(trash_denylisted("movie.mp4.crdownload", Kind::File));
+        assert!(trash_denylisted("file.partial", Kind::File));
+        assert!(trash_denylisted(".~lock.report.docx", Kind::File));
+        assert!(trash_denylisted("~$report.docx", Kind::File));
         assert!(!trash_denylisted("notes.txt", Kind::File));
         assert!(!trash_denylisted("Caches", Kind::Dir));
     }

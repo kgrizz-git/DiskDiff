@@ -655,3 +655,43 @@ fn store_abi_logs_trash_and_acknowledges() {
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
 }
+
+#[test]
+fn store_abi_error_paths() {
+    let db_dir = scratch("store-abi-errors");
+    let db = db_dir.join("index.sqlite3");
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let mut store = std::ptr::null_mut();
+    assert_eq!(unsafe { diskscan_store_open(db_c.as_ptr(), &mut store) }, 0);
+    let mut latest: i64 = 0;
+    assert_eq!(unsafe { diskscan_latest_snapshot(store, &mut latest) }, -6);
+    assert_eq!(
+        unsafe { diskscan_acknowledge_baseline(store, 123, std::ptr::null()) },
+        -5
+    );
+    assert_eq!(
+        unsafe {
+            diskscan_log_trash(
+                store,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        },
+        -1
+    );
+    unsafe { diskscan_store_close(store) };
+
+    let mut out = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { diskscan_store_open(std::ptr::null(), &mut out) },
+        -1
+    );
+    assert_eq!(
+        unsafe { diskscan_store_open(db_c.as_ptr(), std::ptr::null_mut()) },
+        -1
+    );
+    fs::remove_dir_all(&db_dir).unwrap();
+}
