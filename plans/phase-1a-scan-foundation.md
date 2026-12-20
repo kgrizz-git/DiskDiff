@@ -1,8 +1,8 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
-Last reviewed: 2026-12-13
+Last reviewed: 2026-12-19
 
-**Status:** not started — blocked on P0 GO + user go
+**Status:** not started — P0.1 exFAT GO measured 2026-12-19; P0.5 items (bundle-ID freeze, notarization credentials) and the P0.4 HFS+ inclusion decision still open; blocked on user go.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
@@ -13,17 +13,20 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 ## Scope
 
 - Container selection: TM destination volumes are hard-excluded from the picker in 1A (no override UI yet — a P1 safety requirement must not wait for 1B); 1B adds the explained per-volume opt-in (FR-052). 1A otherwise scans internal + user-picked attached volumes.
-- Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007).
+- Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007). **P0 evidence (2026-12-19):** bulk metadata (`getattrlistbulk`) is the required primitive on APFS and exFAT (2.05M entries/s on fskit exFAT vs 1,261/s for per-entry `readdir`+`stat`); the walk must stop at `st_dev` mount boundaries (an unbounded walk crossed `/System/Volumes/Data/Volumes` into external drives); per-entry `symlink_metadata` measured 87 s at 16 threads on the 13M-entry internal volume, so the credible path to the <60 s gate is bulk metadata (projected — a full-volume APFS bulk run was not measured).
+- Identity-based accounting before display totals: hardlinks dedupe by `(dev, ino)`, APFS clones by clone-ID (`ATTR_CMNEXT_CLONEID`/`CLONE_REFCNT`, requested in `forkattr` with `FSOPT_ATTR_CMN_EXTENDED`), and firmlink paths are one identity (P0.2: 3.13M entries with `nlink > 1` on the internal volume; P0.4: `du` double-counts a 100 MB clone as 200 MB). exFAT `st_blocks` is unreliable, so on-disk size there comes from bulk `ATTR_FILE_DATAALLOCSIZE` (P0.1).
+  - **`du`-gate basis for clones (decision 2026-12-19):** the AC4 `du` comparison uses a per-path on-disk sum (each clone path counted, as `du` does), while the displayed default total dedupes clones by clone-ID (physical footprint). Both come from the same scan; the 5% tolerance is unchanged. Hardlinks are deduped in both bases (`du` counts a hardlinked inode once). The 50-folder acceptance sample explicitly includes a clone-bearing fixture folder. The report records both totals for it, and the **deduped total must equal the fixture's expected physical footprint (≈100 MB for the P0.4 fixture)** as a named pass/fail check. The whole-volume `df` reconciliation (2%) uses the deduped total (the basis `df` reports); the folder-level `du` gate (5%) uses the per-path sum.
 - Two-size list, created/modified/kind/depth/junk filters, bundle/noise rules (FR-008–FR-012, FR-025–FR-027, FR-029–FR-031).
 - Current-user permissions with per-directory remediation (FR-013); incomplete-scan banners, never silent omissions.
 - Cold-start "what's new" as the launch experience (FR-014).
 - Explain/provenance on every number (FR-036 static portion).
 - Reveal in Finder, Copy Path, confirmed Trash-only deletion with denylist + in-flight protection (FR-040–FR-044); audit log entries written (surfaced in 1B).
-- SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer).
-- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage: cargo-llvm-cov `--fail-under-lines` (or tarpaulin — decide + record why) for Rust, xccov report threshold for Swift; **numeric floors defined and recorded in this plan before the first feature lands, ratcheting only upward afterward**; floors enforced on new code and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
+- SQLite schema implemented as specified (incl. `alias_of_path`, birth index, WAL single-writer), with the P0-exit Q4 decisions (DECISIONS.md 2026-12-19): 10 MiB floor with month-bucketed `small_file_rollups`, per-folder totals in `rollup_cache` at seal, retention of the newest 2 full snapshots plus a rollup-only tail capped at 3.
+- **Quality gates wired from the first commit (inherited unchanged by 1B).** Coverage floors (decided 2026-12-19): **Rust ≥85% lines** via `cargo-llvm-cov --fail-under-lines 85`, **Swift ≥75% line coverage** via the xccov report threshold; ratchet only upward afterward; floors enforced **repo-wide** and gated in slow-lane CI. Lint/type matrix: clippy `-D warnings`, `cargo fmt --check`, SwiftLint, SwiftFormat, Xcode warnings-as-errors, markdownlint. Hooks run the fast subset (fmt, markdownlint); CI runs the full matrix (slow lane, wired in Step 0 task 5). NFR-004's virtualization and full keyboard/VoiceOver list parity are 1A obligations.
 
 ## Notes for the implementer
 
+- **Pending P0.5 items that gate app identity:** the bundle ID is not frozen (OI-06 App Store Connect + USPTO clearance pending the user), and notarization needs an App Store Connect issuer ID or a keychain profile. TCC identity and entitlements depend on the bundle ID, so resolve it before the first TCC-sensitive test.
 - Layout decision lives here: Rust engine crate + C ABI + CLI head from day one (spec §5.1, NFR-006); SwiftUI app contains presentation only. Decide crate/app names in this phase.
 - **On-disk layout (CI guards depend on it):** record where `Cargo.toml` and the Xcode project/workspace live. The slow-lane guards activate on a **root-level `Cargo.toml`** and on an **`.xcodeproj`/`.xcworkspace` bundle at most three directory levels below the repo root** (e.g. `App.xcodeproj`, `macos/App.xcodeproj`, `macos/ui/App.xcodeproj`) — if the chosen layout falls outside those bounds (e.g. `apps/macos/ui/App.xcodeproj`, a nested crate workspace), update `.github/workflows/ci.yml` guards accordingly before the first commit of that layout.
 - No treemap, no watcher, no auto-delete (deferred per Q5/Q6/Q19). No growth UI of any kind (Q11) — not even disabled columns.
@@ -33,4 +36,4 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Exit
 
-All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass; coverage floors met for new code and gated in CI; the pre-exit D1 design conformance review (rule 7) is done. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
+All P1-tagged obligations in 1A scope, applicable NFRs, and safety tests pass; cold-start (<20 s), full-scan (<60 s excl. flagged slow dirs), and rewritten-AC4 `du`+`df` agreement gates pass (P0 evidence: cold-start is credible at 2–5 ms to first batch; bulk metadata is the credible path to the full-scan gate, see Scope); the clone-fixture deduplicated-total check passes; repo-wide coverage floors met and gated in CI; the pre-exit D1 design conformance review (rule 7) is done. Growth-card gate is N/A. This exit unblocks 1B — it is not a release.
