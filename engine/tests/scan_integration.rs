@@ -535,6 +535,28 @@ fn c_abi_rejects_bad_persistence_args() {
         -1
     );
 
+    // empty db_path / container_id
+    let empty = CString::new("").unwrap();
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        db_path: empty.as_ptr(),
+        ..DiskOptions::default()
+    };
+    assert_eq!(
+        unsafe { diskscan_scan_start(&o, Some(on_batch), std::ptr::null_mut(), &mut handle) },
+        -1
+    );
+    let o = DiskOptions {
+        root: root.as_ptr(),
+        db_path: db_c.as_ptr(),
+        container_id: empty.as_ptr(),
+        ..DiskOptions::default()
+    };
+    assert_eq!(
+        unsafe { diskscan_scan_start(&o, Some(on_batch), std::ptr::null_mut(), &mut handle) },
+        -1
+    );
+
     // non-UTF-8 db_path
     let bad = CString::new(vec![0x66u8, 0xff]).unwrap();
     let o = DiskOptions {

@@ -7,6 +7,7 @@
 pub mod db;
 pub mod entry;
 mod mounts;
+pub mod rules;
 pub mod scan;
 mod schema;
 
@@ -312,14 +313,20 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 let mut store = Store::open(&cfg.db_path)?;
                 let now = unix_now();
                 let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
-                let snap = store.insert_snapshot(
+                let snap = match store.insert_snapshot(
                     run,
                     &cfg.container_id,
                     now,
                     false,
                     ENGINE_VERSION,
                     "[]",
-                )?;
+                ) {
+                    Ok(snap) => snap,
+                    Err(e) => {
+                        let _ = store.finish_scan_run(run, "failed", 0, unix_now());
+                        return Err(e);
+                    }
+                };
                 let outcome = (|| -> StoreResult<(Option<SealSummary>, i64)> {
                     let mut w =
                         store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
@@ -450,9 +457,11 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     };
     let joined = scan.join();
     // Always join the DB thread, even if the scan thread panicked.
-    if let Some(db) = (*handle).db_join.lock().unwrap().take() {
+    let db = (*handle).db_join.lock().unwrap().take();
+    if let Some(db) = db {
+        let outcome = db.join();
         let mut out = (*handle).persist.lock().unwrap();
-        match db.join() {
+        match outcome {
             Ok(Ok((summary, snap))) => {
                 out.persisted = if summary.is_some() { 1 } else { 0 };
                 out.snapshot_id = if summary.is_some() { snap as u64 } else { 0 };
@@ -474,7 +483,7 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     }
 }
 
-/// Release the handle. Joins the scan thread if `diskscan_scan_wait` was not called.
+/// Release the handle. Joins the scan and DB threads if `diskscan_scan_wait` was not called.
 ///
 /// # Safety
 /// `handle` must be a pointer returned by `diskscan_scan_start`, freed exactly once.
