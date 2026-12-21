@@ -124,16 +124,23 @@ pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
         return true;
     }
     if kind == Kind::Dir {
-        // Media and creative libraries: never suggestible.
+        // Media/creative libraries and VM packages: never suggestible.
         return [
             ".photoslibrary",
             ".photolibrary",
             ".musiclibrary",
             ".tvlibrary",
+            ".imovielibrary",
+            ".aplibrary",
+            ".theater",
             ".fcpbundle",
             ".imovieevent",
             ".band",
             ".logicx",
+            ".utm",
+            ".vmwarevm",
+            ".pvm",
+            ".hdd",
         ]
         .iter()
         .any(|suffix| lower.ends_with(suffix));
@@ -295,6 +302,10 @@ mod tests {
         assert!(trash_denylisted("Photos.photoslibrary", Kind::Dir));
         assert!(trash_denylisted("Music.musiclibrary", Kind::Dir));
         assert!(trash_denylisted("Project.fcpbundle", Kind::Dir));
+        assert!(trash_denylisted("Virtual Machine.utm", Kind::Dir));
+        assert!(trash_denylisted("Windows.vmwarevm", Kind::Dir));
+        assert!(trash_denylisted("Clip.imovielibrary", Kind::Dir));
+        assert!(trash_denylisted("Photos.aplibrary", Kind::Dir));
         assert!(trash_denylisted("movie.mp4.crdownload", Kind::File));
         assert!(trash_denylisted("file.partial", Kind::File));
         assert!(trash_denylisted(".~lock.report.docx", Kind::File));

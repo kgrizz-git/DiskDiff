@@ -49,15 +49,16 @@ final class ViewTests: XCTestCase {
         let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
         model.rows = [
             EntryRow(
-                path: "/a/big.bin", kind: 0, ondisk: 9_000_000_000, logical: 4_000_000_000,
+                pathBytes: Array("/a/big.bin".utf8), kind: 0, ondisk: 9_000_000_000, logical: 4_000_000_000,
                 birth: now, mtime: now, root: "/a"
             ),
             EntryRow(
-                path: "/a/Safari.app", kind: 1, ondisk: 3_000_000_000, logical: 3_000_000_000,
+                pathBytes: Array("/a/Safari.app".utf8), kind: 1, ondisk: 3_000_000_000,
+                logical: 3_000_000_000,
                 birth: 0, mtime: now, root: "/a"
             ),
             EntryRow(
-                path: "/a/._x", kind: 0, ondisk: 4096, logical: 4096,
+                pathBytes: Array("/a/._x".utf8), kind: 0, ondisk: 4096, logical: 4096,
                 birth: 0, mtime: 0, root: "/a"
             )
         ]
@@ -88,8 +89,8 @@ final class ScanModelFilterTests: XCTestCase {
         root: String = ""
     ) -> EntryRow {
         EntryRow(
-            path: path, kind: kind, ondisk: ondisk, logical: ondisk, birth: birth, mtime: mtime,
-            root: root
+            pathBytes: Array(path.utf8), kind: kind, ondisk: ondisk, logical: ondisk,
+            birth: birth, mtime: mtime, root: root
         )
     }
 
@@ -170,13 +171,14 @@ final class ScanModelFilterTests: XCTestCase {
         let file = dir.appendingPathComponent("junk.zip")
         try Data(repeating: 3, count: 2048).write(to: file)
         model.scanRoot = dir.path
-        model.rows = [row(file.path, ondisk: 2048)]
+        let target = row(file.path, ondisk: 2048)
+        model.rows = [target]
         model.confirmTrash = { _ in false }
-        model.trash(selection: [file.path])
+        model.trash(selection: [target.id])
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) // declined
 
         model.confirmTrash = { _ in true }
-        model.trash(selection: [file.path])
+        model.trash(selection: [target.id])
         XCTAssertTrue(model.rows.isEmpty)
         XCTAssertEqual(model.trashMessage, "Moved 1 item(s) to the Trash (audited).")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
@@ -192,9 +194,10 @@ final class ScanModelFilterTests: XCTestCase {
         let vmImage = dir.appendingPathComponent("machine.qcow2")
         try Data(repeating: 1, count: 1024).write(to: vmImage)
         model.scanRoot = dir.path
-        model.rows = [row(vmImage.path, ondisk: 1024)]
+        let target = row(vmImage.path, ondisk: 1024)
+        model.rows = [target]
         model.confirmTrash = { _ in true }
-        model.trash(selection: [vmImage.path])
+        model.trash(selection: [target.id])
         XCTAssertTrue(FileManager.default.fileExists(atPath: vmImage.path))
         XCTAssertTrue(model.trashMessage?.contains("protected") ?? false)
         XCTAssertFalse(model.rows.isEmpty)
@@ -266,5 +269,42 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertFalse(model.running)
         XCTAssertEqual(model.slowDirs, 0)
         XCTAssertEqual(model.skippedDirs, 0)
+    }
+
+    func testNonUtf8IdentityIsLossless() {
+        let first = EntryRow(
+            pathBytes: [47, 120, 0xFF], kind: 0, ondisk: 1, logical: 1, birth: 0, mtime: 0, root: ""
+        )
+        let second = EntryRow(
+            pathBytes: [47, 120, 0xFE], kind: 0, ondisk: 1, logical: 1, birth: 0, mtime: 0, root: ""
+        )
+        XCTAssertNotEqual(first.id, second.id, "distinct raw names must not share an id")
+        XCTAssertNotEqual(first.path, second.path, "display falls back to hex, not U+FFFD")
+        XCTAssertTrue(first.protected, "invalid UTF-8 paths fail closed in the action layer")
+    }
+
+    func testRecentRowsSurviveTheSizeCap() {
+        let model = ScanModel()
+        model.createdWindow = .all
+        model.recentRows = [row("/recent/tiny", ondisk: 1, birth: 100)]
+        let host = NSHostingView(rootView: ContentView(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(model.filtered.map(\.name), ["tiny"])
+    }
+
+    func testSortOrder() {
+        let model = ScanModel()
+        model.createdWindow = .all
+        model.rows = [
+            row("/a", ondisk: 10, birth: 1, mtime: 5),
+            row("/b", ondisk: 5, birth: 9, mtime: 1)
+        ]
+        model.sortOrder = .size
+        XCTAssertEqual(model.filtered.map(\.name), ["a", "b"])
+        model.sortOrder = .created
+        XCTAssertEqual(model.filtered.map(\.name), ["b", "a"])
+        model.sortOrder = .modified
+        XCTAssertEqual(model.filtered.map(\.name), ["a", "b"])
     }
 }

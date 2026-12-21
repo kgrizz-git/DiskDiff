@@ -1,6 +1,5 @@
 import DiskScan
 import Foundation
-import SwiftUI
 
 enum JunkClass: Int32 {
     case none = 0
@@ -8,9 +7,15 @@ enum JunkClass: Int32 {
     case likely = 2
 }
 
-/// One row shown in the list. Junk class and protection are computed once at
-/// receive time (they are pure functions of the path), never per render.
+/// One row shown in the list.
+///
+/// Identity is the raw path bytes (hex), never the lossy display string:
+/// exFAT/HFS+ allow non-UTF-8 names that would otherwise collapse into one
+/// id and could trash the wrong file. Filesystem actions use the raw bytes
+/// through `fileURL`.
 struct EntryRow: Identifiable, Equatable {
+    let pathBytes: [UInt8]
+    /// Lossy display form (never used for identity or filesystem actions).
     let path: String
     let name: String
     let kind: UInt8
@@ -20,10 +25,10 @@ struct EntryRow: Identifiable, Equatable {
     let mtime: UInt64
     let junk: JunkClass
     let protected: Bool
+    let id: String
 
-    var id: String { path }
     var isDir: Bool { kind == 1 }
-    /// Birthtime missing: the date shown is the mtime fallback (FR-012/FR-026).
+    /// Birthtime missing: the shown date is the mtime fallback (FR-012/FR-026).
     var approximateDate: Bool { birth == 0 }
     var createdStamp: UInt64 { birth > 0 ? birth : mtime }
 
@@ -36,33 +41,66 @@ struct EntryRow: Identifiable, Equatable {
         }
     }
 
+    /// The real filesystem URL, built from the raw bytes.
+    var fileURL: URL {
+        Self.withCString(pathBytes) { chars in
+            URL(fileURLWithFileSystemRepresentation: chars, isDirectory: isDir, relativeTo: nil)
+        }
+    }
+
     init(
-        path: String, kind: UInt8, ondisk: UInt64, logical: UInt64, birth: UInt64, mtime: UInt64,
-        root: String
+        pathBytes: [UInt8], kind: UInt8, ondisk: UInt64, logical: UInt64, birth: UInt64,
+        mtime: UInt64, root: String
     ) {
-        self.path = path
-        name = (path as NSString).lastPathComponent
+        self.pathBytes = pathBytes
+        path = Self.display(pathBytes)
+        name = Self.lastComponent(pathBytes)
         self.kind = kind
         self.ondisk = ondisk
         self.logical = logical
         self.birth = birth
         self.mtime = mtime
-        let rel = Self.relative(path, to: root)
-        junk = rel.withCString {
+        id = pathBytes.map { String(format: "%02x", $0) }.joined()
+        let rel = Self.relative(pathBytes, to: [UInt8](root.utf8))
+        junk = Self.withCString(rel) {
             JunkClass(rawValue: diskscan_junk_class($0, Int32(kind))) ?? .none
         }
-        // Lexical (no syscall) for display; the action path re-checks the
-        // resolved path before any mutation.
-        protected = path.withCString { diskscan_trash_denylisted_lexical($0, Int32(kind)) != 0 }
+        protected = Self.withCString(pathBytes) {
+            diskscan_trash_denylisted_lexical($0, Int32(kind)) != 0
+        }
+    }
+
+    /// UTF-8 when possible, hex otherwise (never silently identical for
+    /// distinct raw names).
+    static func display(_ bytes: [UInt8]) -> String {
+        String(bytes: bytes, encoding: .utf8) ?? bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func withCString<T>(_ bytes: [UInt8], _ body: (UnsafePointer<CChar>) -> T) -> T {
+        var terminated = bytes
+        terminated.append(0)
+        return terminated.withUnsafeBufferPointer { buf in
+            // The buffer always has at least the appended NUL.
+            // swiftlint:disable:next force_unwrapping
+            buf.baseAddress!.withMemoryRebound(to: CChar.self, capacity: buf.count) { chars in
+                body(chars)
+            }
+        }
+    }
+
+    static func lastComponent(_ bytes: [UInt8]) -> String {
+        let trimmed = bytes.last == UInt8(ascii: "/") ? bytes.dropLast() : bytes[...]
+        let start = trimmed.lastIndex(of: UInt8(ascii: "/")).map { $0 + 1 } ?? trimmed.startIndex
+        return display(Array(trimmed[start...]))
     }
 
     /// Path relative to the scan root, as the engine classifies junk.
-    static func relative(_ path: String, to root: String) -> String {
-        let base = root.hasSuffix("/") ? String(root.dropLast()) : root
-        guard !base.isEmpty, path.hasPrefix(base) else { return path }
-        var rel = String(path.dropFirst(base.count))
-        if rel.hasPrefix("/") { rel.removeFirst() }
-        return rel.isEmpty ? path : rel
+    static func relative(_ path: [UInt8], to root: [UInt8]) -> [UInt8] {
+        let base = root.last == UInt8(ascii: "/") ? root.dropLast() : root[...]
+        guard !base.isEmpty, path.starts(with: base) else { return path }
+        var rel = path.dropFirst(base.count)
+        if rel.first == UInt8(ascii: "/") { rel = rel.dropFirst() }
+        return rel.isEmpty ? path : Array(rel)
     }
 }
 
@@ -70,6 +108,13 @@ enum KindFilter: String, CaseIterable, Identifiable {
     case all = "All"
     case files = "Files"
     case folders = "Folders"
+    var id: String { rawValue }
+}
+
+enum SortOrder: String, CaseIterable, Identifiable {
+    case size = "Size"
+    case created = "Created"
+    case modified = "Modified"
     var id: String { rawValue }
 }
 

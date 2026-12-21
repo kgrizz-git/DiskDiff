@@ -8,7 +8,18 @@ final class ScanModel: ObservableObject {
     static let rowCap = 20000
     static let displayCap = 500
 
-    @Published var rows: [EntryRow] = []
+    @Published var rows: [EntryRow] = [] {
+        didSet { rebuildMerged() }
+    }
+
+    /// The largest 20k by size plus the most recent 20k by date are kept, so
+    /// the "What's new" window is not limited to large files.
+    @Published var recentRows: [EntryRow] = [] {
+        didSet { rebuildMerged() }
+    }
+
+    @Published var sortOrder: SortOrder = .size
+    var mergedRows: [EntryRow] = []
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
     @Published var dirs: UInt64 = 0
@@ -46,7 +57,7 @@ final class ScanModel: ObservableObject {
     /// 0 = any depth.
     @Published var maxDepth = 0
 
-    private var handle: OpaquePointer?
+    var handle: OpaquePointer?
     private var callbackContext: CallbackContext?
     private var pending: [EntryRow] = []
     private var lastComplete = false
@@ -101,6 +112,8 @@ final class ScanModel: ObservableObject {
 
     private func resetState() {
         rows = []
+        recentRows = []
+        mergedRows = []
         pending = []
         entries = 0
         files = 0
@@ -171,52 +184,36 @@ final class ScanModel: ObservableObject {
         loadIssues()
     }
 
-    /// Representative unreadable paths for the remediation banner.
-    private func loadIssues() {
-        issueSamples = []
-        slowSamples = []
-        skippedSamples = []
-        guard unreadable > 0 || slowDirs > 0 || skippedDirs > 0 else { return }
-        var store: OpaquePointer?
-        guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return }
-        defer { diskscan_store_close(store) }
-        var buffer = [CChar](repeating: 0, count: 8192)
-        let count = diskscan_recent_issues(store, &buffer, buffer.count)
-        guard count > 0 else {
-            issueSamples = []
-            return
+    private func flushPending() {
+        guard !pending.isEmpty else { return }
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+
+        rows.append(contentsOf: batch)
+        if rows.count > Self.rowCap {
+            rows.sort { Self.sortValue($0) > Self.sortValue($1) }
+            rows.removeLast(rows.count - Self.rowCap)
         }
-        let samples = Self.classifyIssues(String(cString: buffer))
-        issueSamples = samples.unreadable
-        skippedSamples = samples.skipped
-        slowSamples = samples.slow
-    }
-
-    struct IssueSamples: Equatable {
-        var unreadable: [String] = []
-        var skipped: [String] = []
-        var slow: [String] = []
-    }
-
-    /// Split "path<TAB>detail" issue lines into at most three samples each.
-    static func classifyIssues(_ text: String) -> IssueSamples {
-        var out = IssueSamples()
-        for line in text.split(separator: "\n") {
-            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
-            let path = parts.first ?? ""
-            let detail = parts.count > 1 ? parts[1] : ""
-            if detail.hasPrefix("slow directory") {
-                if out.slow.count < 3 { out.slow.append(path) }
-            } else if detail.hasPrefix("skipped") {
-                if out.skipped.count < 3 { out.skipped.append(path) }
-            } else if out.unreadable.count < 3 {
-                out.unreadable.append(path)
-            }
+        recentRows.append(contentsOf: batch)
+        if recentRows.count > Self.rowCap {
+            recentRows.sort { $0.createdStamp > $1.createdStamp }
+            recentRows.removeLast(recentRows.count - Self.rowCap)
         }
-        return out
     }
 
-    /// Skip the selected subtrees while the scan runs (FR-006).
+    /// Union of the size-capped and recency-capped collections, deduplicated
+    /// by the lossless id.
+    private func rebuildMerged() {
+        var seen = Set<String>()
+        var merged: [EntryRow] = []
+        merged.reserveCapacity(rows.count + recentRows.count)
+        for row in rows + recentRows where seen.insert(row.id).inserted {
+            merged.append(row)
+        }
+        mergedRows = merged
+    }
+
+    private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
     func skipSelection(_ selection: Set<String>) {
         guard running, let handle else { return }
         for path in selection {
@@ -237,9 +234,13 @@ final class ScanModel: ObservableObject {
         for index in 0 ..< count {
             let record = entries[index]
             guard let rawPath = record.path else { continue }
+            let pathBytes = UnsafeBufferPointer(
+                start: UnsafeRawPointer(rawPath).assumingMemoryBound(to: UInt8.self),
+                count: Int(record.path_len)
+            ).map { $0 }
             batch.append(
                 EntryRow(
-                    path: String(cString: rawPath),
+                    pathBytes: pathBytes,
                     kind: record.kind,
                     ondisk: record.size_ondisk,
                     logical: record.size_logical,
@@ -258,16 +259,4 @@ final class ScanModel: ObservableObject {
             }
         }
     }
-
-    private func flushPending() {
-        guard !pending.isEmpty else { return }
-        rows.append(contentsOf: pending)
-        pending.removeAll(keepingCapacity: true)
-        if rows.count > Self.rowCap {
-            rows.sort { Self.sortValue($0) > Self.sortValue($1) }
-            rows.removeLast(rows.count - Self.rowCap)
-        }
-    }
-
-    private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
 }

@@ -9,7 +9,7 @@ extension ScanModel {
         let modifiedCutoff: UInt64? = modifiedWindow == .all
             ? nil
             : now - UInt64(modifiedWindow.rawValue) * 86_400_000_000_000
-        return rows.filter { row in
+        return mergedRows.filter { row in
             if let cutoff, row.createdStamp < cutoff { return false }
             if let modifiedCutoff, row.mtime < modifiedCutoff { return false }
             if row.junk == .metadata, !showMetadataJunk { return false }
@@ -31,13 +31,19 @@ extension ScanModel {
             }
             if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
             return true
-        }.sorted { sizeBasis.value($0) > sizeBasis.value($1) }
+        }.sorted {
+            switch sortOrder {
+            case .size: return sizeBasis.value($0) > sizeBasis.value($1)
+            case .created: return $0.createdStamp > $1.createdStamp
+            case .modified: return $0.mtime > $1.mtime
+            }
+        }
     }
 
     var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }
 
     private func depth(of row: EntryRow) -> Int {
-        let rel = EntryRow.relative(row.path, to: scanRoot)
-        return rel.split(separator: "/").count
+        let rel = EntryRow.relative(row.pathBytes, to: Array(scanRoot.utf8))
+        return rel.split(separator: UInt8(ascii: "/")).count
     }
 }

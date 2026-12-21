@@ -411,7 +411,9 @@ where
     } else {
         HashSet::new()
     });
-    let root_dev = fs::symlink_metadata(&opts.root)
+    // metadata() follows a symlinked root: its children live on the target's
+    // device and would otherwise all look like mount boundaries.
+    let root_dev = fs::metadata(&opts.root)
         .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
         .unwrap_or(0);
     let shared: Shared = Arc::new((
