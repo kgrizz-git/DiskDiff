@@ -41,6 +41,18 @@ final class ViewTests: XCTestCase {
 }
 
 final class ScanModelFilterTests: XCTestCase {
+    /// Scratch inside the repo's gitignored tmp/ (AGENTS.md), not the system
+    /// temp dir, whose path may itself be classified as junk (DerivedData).
+    private func repoScratch(_ name: String) throws -> URL {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let dir = repo.appendingPathComponent("tmp/uitests").appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private func row(
         _ path: String, ondisk: UInt64, birth: UInt64 = 0, mtime: UInt64 = 0, kind: UInt8 = 0,
         root: String = ""
@@ -96,9 +108,7 @@ final class ScanModelFilterTests: XCTestCase {
     }
 
     func testMetadataAndApproximateFlags() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DiskDiffFlags-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try repoScratch("flags-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let plain = dir.appendingPathComponent("notes.txt")
         try Data("x".utf8).write(to: plain)
@@ -107,9 +117,12 @@ final class ScanModelFilterTests: XCTestCase {
 
         XCTAssertTrue(row(vmImage.path, ondisk: 1).protected)
         XCTAssertTrue(row("/System/x", ondisk: 1).protected)
-        // Nonexistent paths fail closed.
-        XCTAssertTrue(row("/x/does-not-exist", ondisk: 1).protected)
-        XCTAssertFalse(row(plain.path, ondisk: 1).protected)
+        // Display is lexical; the action path fails closed on unresolved paths.
+        XCTAssertFalse(row("/x/does-not-exist", ondisk: 1).protected)
+        XCTAssertTrue(ScanModel.reallyProtected(row("/x/does-not-exist", ondisk: 1)))
+        // HOME-independent: a path outside /Users is never "another user's".
+        XCTAssertFalse(row("/Volumes/SomeDrive/notes.txt", ondisk: 1).protected)
+        _ = plain
 
         let meta = row("\(dir.path)/._y", ondisk: 1)
         XCTAssertEqual(meta.junk, .metadata)
@@ -193,5 +206,17 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertEqual(model.filtered.map(\.name), ["new"])
         model.modifiedWindow = .all
         XCTAssertEqual(model.filtered.count, 2)
+    }
+
+    func testRefusalResetsState() {
+        let model = ScanModel()
+        model.hasScanned = true
+        model.scannedAt = Date()
+        model.rows = [row("/x", ondisk: 1)]
+        model.start(root: "/Volumes/Backup/Backups.backupdb")
+        XCTAssertFalse(model.hasScanned)
+        XCTAssertNil(model.scannedAt)
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertTrue(model.status.contains("Time Machine"))
     }
 }

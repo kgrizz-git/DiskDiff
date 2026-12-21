@@ -90,8 +90,12 @@ const char *diskscan_version(void);
 /* Junk classification: 0 none, 1 metadata junk (FR-008), 2 likely junk
  * (FR-031). kind is the DiskEntry kind. */
 int diskscan_junk_class(const char *path, int32_t kind);
-/* 1 if never trashable/delete-suggestible (FR-039/FR-040), else 0. */
+/* 1 if never trashable/delete-suggestible (FR-039/FR-040/FR-043), else 0.
+ * Resolves the real path; use it in the action path before mutating. */
 int diskscan_trash_denylisted(const char *path, int32_t kind);
+/* Same classes but purely lexical (no filesystem access): cheap per entry,
+ * for display. The action path must use diskscan_trash_denylisted. */
+int diskscan_trash_denylisted_lexical(const char *path, int32_t kind);
 
 /* ---- Store handle (app-side actions) ---------------------------------- */
 

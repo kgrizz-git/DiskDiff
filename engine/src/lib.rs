@@ -515,6 +515,26 @@ pub extern "C" fn diskscan_version() -> *const c_char {
         .as_ptr()
 }
 
+/// Lexical protection check (no filesystem access): 1 if the path is in a
+/// protected class by name/path shape (FR-039/FR-040/FR-043), else 0. Cheap
+/// enough for every streamed entry. The action path must use
+/// `diskscan_trash_denylisted`, which also resolves the real path.
+///
+/// # Safety
+/// `path` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_trash_denylisted_lexical(
+    path: *const c_char,
+    kind: c_int,
+) -> c_int {
+    let Some(path) = cstr(path) else {
+        return 1;
+    };
+    let home = home_dir();
+    let k = if kind == 1 { Kind::Dir } else { Kind::File };
+    c_int::from(rules::trash_path_denylisted(path, k, &home))
+}
+
 /// Junk classification for one path (FR-008/FR-031): 0 = none,
 /// 1 = metadata junk, 2 = likely junk. `kind` is the DiskEntry kind.
 ///
@@ -545,7 +565,7 @@ pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_
     let Some(path) = cstr(path) else {
         return 1;
     };
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home_dir();
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
     // Resolve symlinks and relative components first; refuse if that fails.
     let Ok(real) = std::fs::canonicalize(path) else {
@@ -560,6 +580,20 @@ pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_
 /// baseline acknowledgement, latest snapshot lookup).
 pub struct StoreHandle {
     store: Mutex<Store>,
+}
+
+/// The current user's home directory: `$HOME` is not trustworthy in every
+/// process context, so ask the system first.
+fn home_dir() -> String {
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_dir.is_null() {
+            if let Ok(s) = CStr::from_ptr((*pw).pw_dir).to_str() {
+                return s.to_string();
+            }
+        }
+    }
+    std::env::var("HOME").unwrap_or_default()
 }
 
 unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {

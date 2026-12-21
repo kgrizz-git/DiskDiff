@@ -51,7 +51,9 @@ struct EntryRow: Identifiable, Equatable {
         junk = rel.withCString {
             JunkClass(rawValue: diskscan_junk_class($0, Int32(kind))) ?? .none
         }
-        protected = path.withCString { diskscan_trash_denylisted($0, Int32(kind)) != 0 }
+        // Lexical (no syscall) for display; the action path re-checks the
+        // resolved path before any mutation.
+        protected = path.withCString { diskscan_trash_denylisted_lexical($0, Int32(kind)) != 0 }
     }
 
     /// Path relative to the scan root, as the engine classifies junk.

@@ -6,8 +6,10 @@ extension ScanModel {
     func trash(selection: Set<String>) {
         let victims = rows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
-        let protectedItems = victims.filter(\.protected)
-        let allowed = victims.filter { !$0.protected }
+        // Re-check with real-path resolution right before the action; the row
+        // flag is lexical only.
+        let protectedItems = victims.filter { Self.reallyProtected($0) }
+        let allowed = victims.filter { !Self.reallyProtected($0) }
         guard !allowed.isEmpty else {
             trashMessage = "Nothing to trash: all \(protectedItems.count) selected item(s) are protected."
             return
@@ -43,6 +45,10 @@ extension ScanModel {
             trashMessage = "Moved \(moved.count); \(failures.count) problem(s): "
                 + failures.prefix(3).joined(separator: "; ")
         }
+    }
+
+    static func reallyProtected(_ row: EntryRow) -> Bool {
+        row.path.withCString { diskscan_trash_denylisted($0, Int32(row.kind)) != 0 }
     }
 
     func confirm(
