@@ -239,13 +239,13 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut mark) = (None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        if pi < p.len() && p[pi] == '*' {
             star = Some(pi);
             mark = ti;
             pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
         } else if let Some(s) = star {
             pi = s + 1;
             mark += 1;
@@ -308,6 +308,8 @@ mod tests {
         assert!(!glob_match("/a/*/c", "/a/b/d"));
         assert!(glob_match("*", ""));
         assert!(glob_match("a?c", "abc"));
+        // A literal '*' in the text must not defeat the wildcard.
+        assert!(glob_match("/r/*a", "/r/*ba"));
         assert_eq!(depth_below("/Users/me", "/Users/me"), 0);
         assert_eq!(depth_below("/Users/me", "/Users/me/a"), 1);
         assert_eq!(depth_below("/Users/me", "/Users/me/a/b"), 2);

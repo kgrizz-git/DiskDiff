@@ -2,6 +2,23 @@
 import XCTest
 
 final class ScanModelTests: XCTestCase {
+    private var storeDir: URL?
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffStore-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        storeDir = dir
+        ScanModel.storeOverride = dir.appendingPathComponent("index.db")
+    }
+
+    override func tearDown() {
+        ScanModel.storeOverride = nil
+        if let storeDir { try? FileManager.default.removeItem(at: storeDir) }
+        super.tearDown()
+    }
+
     private func tempTree() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskDiffModelTests-\(UUID().uuidString)")

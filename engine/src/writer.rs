@@ -24,7 +24,9 @@ fn encode_path(raw: &[u8]) -> String {
 
 fn encode_component(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
-        Ok(s) => s.to_string(),
+        // Valid names in the marker's namespace are escaped by doubling, so a
+        // valid name can never collide with an encoded invalid one.
+        Ok(s) => s.replace('\u{200B}', "\u{200B}\u{200B}"),
         Err(_) => {
             let lossy = String::from_utf8_lossy(raw);
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -117,8 +119,10 @@ impl<'a> SnapshotWriter<'a> {
                 }
                 let mime = MimeBucket::of(&String::from_utf8_lossy(name_raw));
                 let apple_double = i64::from(e.kind == Kind::File && name_raw.starts_with(b"._"));
-                let bundle_root =
-                    i64::from(e.kind == Kind::Dir && crate::rules::bundle_kind(&name).is_some());
+                let bundle_root = i64::from(
+                    e.kind == Kind::Dir
+                        && crate::rules::bundle_kind(&String::from_utf8_lossy(name_raw)).is_some(),
+                );
                 // AppleDouble is metadata: stored (flagged) so its bytes stay in
                 // totals, but never rolled up, so content counts can exclude it.
                 let is_small_file =

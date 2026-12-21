@@ -11,7 +11,6 @@
 //! each group (common, directory, file, fork), every value 4-byte aligned.
 
 use std::ffi::{CStr, OsStr};
-use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -280,7 +279,14 @@ pub fn read_dir<F: FnMut(Entry)>(
     mut f: F,
 ) -> Result<BulkOutcome, (BulkOutcome, std::io::Error)> {
     use std::sync::atomic::Ordering;
-    let file = File::open(dir).map_err(|e| (BulkOutcome::default(), e))?;
+    // O_NOFOLLOW: a queued directory replaced by a symlink must not redirect
+    // the enumeration. O_DIRECTORY: it must still be a directory.
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)
+        .map_err(|e| (BulkOutcome::default(), e))?;
     let fd = file.as_raw_fd();
     let mut al = attrlist();
     if buf.is_empty() {

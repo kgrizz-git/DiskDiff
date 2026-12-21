@@ -47,6 +47,13 @@ fn run(args: &[String]) -> i32 {
     let stats = scan(&opts, Arc::new(AtomicBool::new(false)), |_e| {});
     if quiet {
         println!("{}", stats.entries);
+        if !stats.complete {
+            eprintln!(
+                "scan incomplete: {} unreadable paths, cancelled={}",
+                stats.unreadable, stats.cancelled
+            );
+            return 1;
+        }
         return 0;
     }
     println!("root={root} entries={} files={} dirs={} symlinks={} other={} logical={} ondisk={} ondisk_deduped={} hardlinks_deduped={} unreadable={} mount_boundaries={} cancelled={} complete={} duration_ms={} first_batch_ms={} entries_100k_ms={}",
@@ -55,7 +62,15 @@ fn run(args: &[String]) -> i32 {
         stats.hardlinks_deduped, stats.unreadable, stats.mount_boundaries,
         stats.cancelled, stats.complete, stats.duration_ms,
         stats.first_batch_ms, stats.entries_100k_ms);
-    0
+    if stats.complete {
+        0
+    } else {
+        eprintln!(
+            "scan incomplete: {} unreadable paths, cancelled={}",
+            stats.unreadable, stats.cancelled
+        );
+        1
+    }
 }
 
 fn main() {

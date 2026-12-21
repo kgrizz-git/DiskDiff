@@ -3,11 +3,38 @@ import Foundation
 import SwiftUI
 
 extension ScanModel {
+    static func reallyProtected(_ row: EntryRow) -> Bool {
+        EntryRow.withCString(row.pathBytes) {
+            diskscan_trash_denylisted($0, Int32(row.kind)) != 0
+        }
+    }
+
     func trash(selection: Set<String>) {
+        // The table's Delete handler and the footer button share this guard.
+        guard !running else { return }
         let victims = mergedRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
-        // Re-check with real-path resolution right before the action; the row
-        // flag is lexical only. One resolution per victim.
+        let (protectedItems, allowed) = partition(victims)
+        guard !allowed.isEmpty else {
+            trashMessage =
+                "Nothing to trash: all \(protectedItems.count) selected item(s) are protected."
+            return
+        }
+        guard confirm(confirmation(for: allowed, protected: protectedItems.count)) else { return }
+        // Durable audit state first: never move a file we cannot log.
+        guard let store = openStore() else {
+            trashMessage = "Trash cancelled: the audit database is unavailable."
+            return
+        }
+        defer { diskscan_store_close(store) }
+
+        let outcome = moveAll(allowed, store: store)
+        removeMoved(outcome.moved, movedRows: outcome.movedRows)
+        report(moved: outcome.moved.count, failures: outcome.failures)
+    }
+
+    /// Resolves each victim once: real protection for the action path.
+    func partition(_ victims: [EntryRow]) -> (protectedItems: [EntryRow], allowed: [EntryRow]) {
         var protectedItems: [EntryRow] = []
         var allowed: [EntryRow] = []
         for victim in victims {
@@ -17,49 +44,97 @@ extension ScanModel {
                 allowed.append(victim)
             }
         }
-        guard !allowed.isEmpty else {
-            trashMessage = "Nothing to trash: all \(protectedItems.count) selected item(s) are protected."
-            return
-        }
+        return (protectedItems, allowed)
+    }
+
+    func confirmation(for allowed: [EntryRow], protected: Int) -> TrashConfirmation {
         let bytes = allowed.reduce(UInt64(0)) { $0 + $1.ondisk }
         let logicalBytes = allowed.reduce(UInt64(0)) { $0 + $1.logical }
-        let sample = allowed.prefix(3).map(\.path)
-        let confirmation = TrashConfirmation(
+        return TrashConfirmation(
             count: allowed.count, bytes: bytes, logicalBytes: logicalBytes,
-            protected: protectedItems.count, sample: Array(sample), volume: scanRoot
+            protected: protected, sample: allowed.prefix(3).map(\.path), volume: scanRoot
         )
-        guard confirm(confirmation) else { return }
+    }
 
+    struct MoveOutcome {
         var moved = Set<String>()
+        var movedRows: [EntryRow] = []
         var failures: [String] = []
+    }
+
+    func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
+        var outcome = MoveOutcome()
         for victim in allowed {
+            // The path or a parent may have changed while confirming.
+            if Self.reallyProtected(victim) {
+                outcome.failures.append("\(victim.name): now protected, left in place")
+                continue
+            }
             var resulting: NSURL?
             do {
                 try FileManager.default.trashItem(
                     at: victim.fileURL, resultingItemURL: &resulting
                 )
-                moved.insert(victim.id)
-                if !logTrash(victim, trashPath: resulting?.path ?? "") {
-                    failures.append("audit log failed for \(victim.name)")
+                outcome.moved.insert(victim.id)
+                outcome.movedRows.append(victim)
+                if !logTrash(victim, trashPath: resulting?.path ?? "", store: store) {
+                    outcome.failures.append("audit log failed for \(victim.name)")
                 }
             } catch {
-                failures.append("\(victim.name): \(error.localizedDescription)")
+                outcome.failures.append("\(victim.name): \(error.localizedDescription)")
             }
         }
-        rows.removeAll { moved.contains($0.id) }
-        recentRows.removeAll { moved.contains($0.id) }
+        return outcome
+    }
+
+    func report(moved: Int, failures: [String]) {
         if failures.isEmpty {
-            trashMessage = "Moved \(moved.count) item(s) to the Trash (audited)."
+            trashMessage = "Moved \(moved) item(s) to the Trash (audited)."
         } else {
-            trashMessage = "Moved \(moved.count); \(failures.count) problem(s): "
+            trashMessage = "Moved \(moved); \(failures.count) problem(s): "
                 + failures.prefix(3).joined(separator: "; ")
         }
     }
 
-    static func reallyProtected(_ row: EntryRow) -> Bool {
-        EntryRow.withCString(row.pathBytes) {
-            diskscan_trash_denylisted($0, Int32(row.kind)) != 0
+    /// Opens the audit store once per batch; nil if unavailable.
+    func openStore() -> OpaquePointer? {
+        var store: OpaquePointer?
+        guard diskscan_store_open(Self.storeURL.path, &store) == 0 else { return nil }
+        return store
+    }
+
+    /// Cached descendants of a moved directory go with it.
+    func removeMoved(_ moved: Set<String>, movedRows: [EntryRow]) {
+        func keep(_ row: EntryRow) -> Bool {
+            if moved.contains(row.id) { return false }
+            for parent in movedRows where parent.isDir {
+                let parentBytes = parent.pathBytes
+                let isDescendant =
+                    row.pathBytes.count > parentBytes.count
+                        && row.pathBytes.starts(with: parentBytes)
+                        && row.pathBytes[parentBytes.count] == UInt8(ascii: "/")
+                if isDescendant { return false }
+            }
+            return true
         }
+        rows.removeAll { !keep($0) }
+        recentRows.removeAll { !keep($0) }
+    }
+
+    @discardableResult
+    func logTrash(_ row: EntryRow, trashPath: String, store: OpaquePointer) -> Bool {
+        // Lossless identity in the audit row: UTF-8 when possible, hex otherwise.
+        let auditPath = row.utf8PathString ?? "hex:\(row.id)"
+        let result: Int32 = auditPath.withCString { pathC in
+            trashPath.withCString { trashC in
+                "user-confirmed".withCString { rule in
+                    "pending".withCString { restore in
+                        diskscan_log_trash(store, pathC, trashC, row.ondisk, rule, restore)
+                    }
+                }
+            }
+        }
+        return result == 0
     }
 
     struct TrashConfirmation {
@@ -87,22 +162,5 @@ extension ScanModel {
         alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
-    }
-
-    @discardableResult
-    func logTrash(_ row: EntryRow, trashPath: String) -> Bool {
-        var store: OpaquePointer?
-        guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return false }
-        defer { diskscan_store_close(store) }
-        let result: Int32 = row.path.withCString { pathC in
-            trashPath.withCString { trashC in
-                "user-confirmed".withCString { rule in
-                    "pending".withCString { restore in
-                        diskscan_log_trash(store, pathC, trashC, row.ondisk, rule, restore)
-                    }
-                }
-            }
-        }
-        return result == 0
     }
 }

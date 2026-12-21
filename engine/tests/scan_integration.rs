@@ -10,9 +10,14 @@ use std::sync::Arc;
 use diskscan::scan::{scan, ScanOptions};
 
 fn scratch(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
-        .join(name);
+        .join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -43,8 +48,9 @@ fn counts_tree_and_dedupes_hardlinks_exactly() {
     assert_eq!(stats.dirs, 1);
     assert_eq!(stats.symlinks, 1);
     assert_eq!(stats.hardlinks_deduped, 1);
-    // The deduplicated total removes exactly the hardlinked 1 MiB file.
-    assert_eq!(stats.ondisk_bytes - stats.ondisk_deduped, 1 << 20);
+    // Both totals count the hardlinked inode once (as du does); there are no
+    // clones here, so they agree.
+    assert_eq!(stats.ondisk_bytes, stats.ondisk_deduped);
     assert!(stats.complete);
     fs::remove_dir_all(&dir).unwrap();
 }

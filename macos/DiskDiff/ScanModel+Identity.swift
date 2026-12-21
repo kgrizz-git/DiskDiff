@@ -2,8 +2,12 @@ import DiskScan
 import Foundation
 
 extension ScanModel {
+    /// Test hook: a disposable database instead of the user's app data.
+    static var storeOverride: URL?
+
     /// FR-046: the one per-machine database.
     static var storeURL: URL {
+        if let storeOverride { return storeOverride }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DiskDiff", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -27,6 +31,33 @@ extension ScanModel {
         let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
         if hasBackupDb || hasBackupBundle {
             return "Time Machine destination volume"
+        }
+        // APFS Time Machine volumes keep machine directories at the root with
+        // no backup store: ask the system for the configured destinations.
+        if let destination = timeMachineDestinationPath(), destination == volume.path {
+            return "Time Machine destination volume"
+        }
+        return nil
+    }
+
+    /// Mount path of a configured Time Machine destination, if any.
+    static func timeMachineDestinationPath() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
+        process.arguments = ["destinationinfo"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        guard (try? process.run()) != nil else { return nil }
+        process.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        for line in text.split(separator: "\n") where line.contains("URL :") {
+            let value = line.split(separator: ":", maxSplits: 1).last
+                .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            if let url = URL(string: value) {
+                return url.path
+            }
         }
         return nil
     }

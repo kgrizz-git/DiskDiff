@@ -62,6 +62,7 @@ final class ScanModel: ObservableObject {
     private var callbackContext: CallbackContext?
     private var pending: [EntryRow] = []
     private var lastComplete = false
+    private var publishedOnce = false
     /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
     var confirmTrash: ((Int) -> Bool)?
 
@@ -132,6 +133,7 @@ final class ScanModel: ObservableObject {
         persisted = 0
         snapshotId = 0
         lastComplete = false
+        publishedOnce = false
         hasScanned = false
         scannedAt = nil
     }
@@ -261,7 +263,10 @@ final class ScanModel: ObservableObject {
             guard let self else { return }
             self.pending.append(contentsOf: batch)
             self.entries += UInt64(count)
-            if self.pending.count >= 4096 {
+            // Publish the first entries immediately: a slow directory must
+            // not leave the table empty and unselectable (FR-006).
+            if self.pending.count >= 4096 || !self.publishedOnce {
+                self.publishedOnce = true
                 self.flushPending()
             }
         }

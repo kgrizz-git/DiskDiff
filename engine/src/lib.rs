@@ -15,9 +15,12 @@ pub mod rules;
 pub mod scan;
 mod schema;
 mod store_abi;
+mod util;
 mod writer;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+
+use util::{cstr, home_dir};
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -276,11 +279,13 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         w.mark_complete();
                         w.set_physical_ondisk(physical);
                         let summary = w.seal()?;
-                        // Retention failure does not invalidate the sealed snapshot.
-                        let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
-                        let _ = store.prune_partial_runs(20);
+                        // Finalization first: retention must not remove history
+                        // when a later write fails.
                         store.record_issues(run, &finish_issues)?;
                         store.finish_scan_run(run, "complete", unreadable, unix_now())?;
+                        // Neither is fatal to the sealed snapshot.
+                        let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
+                        let _ = store.prune_partial_runs(20);
                         Ok((Some(summary), snap))
                     } else {
                         drop(w);
@@ -289,6 +294,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         store.discard_snapshot_keep_run(snap)?;
                         store.record_issues(run, &finish_issues)?;
                         store.finish_scan_run(run, "partial", unreadable, unix_now())?;
+                        let _ = store.prune_partial_runs(20);
                         Ok((None, 0))
                     }
                 })();
@@ -387,17 +393,18 @@ pub unsafe extern "C" fn diskscan_scan_skip(handle: *mut ScanHandle, path: *cons
     if handle.is_null() {
         return -1;
     }
-    let Some(path) = cstr(path) else {
+    if path.is_null() {
         return -1;
-    };
-    if !path.starts_with('/') {
+    }
+    let p = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
+    if !p.is_absolute() {
         return -1;
     }
     (*handle)
         .skip
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(PathBuf::from(path));
+        .insert(p);
     0
 }
 
@@ -516,11 +523,13 @@ pub unsafe extern "C" fn diskscan_trash_denylisted_lexical(
 /// `path` must be a valid C string.
 #[no_mangle]
 pub unsafe extern "C" fn diskscan_junk_class(path: *const c_char, kind: c_int) -> c_int {
-    let Some(path) = cstr(path) else {
+    if path.is_null() {
         return 0;
-    };
+    }
+    // Raw bytes: a non-UTF-8 name must still classify by its ASCII ancestors.
+    let display = String::from_utf8_lossy(CStr::from_ptr(path).to_bytes());
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
-    match rules::junk_class(path, k) {
+    match rules::junk_class(&display, k) {
         rules::JunkClass::Metadata => 1,
         rules::JunkClass::LikelyJunk => 2,
         rules::JunkClass::None => 0,
@@ -543,49 +552,23 @@ pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_
     let raw = CStr::from_ptr(path).to_bytes();
     let p = PathBuf::from(OsStr::from_bytes(raw));
     let home = home_dir();
-    let k = if kind == 1 { Kind::Dir } else { Kind::File };
+    let _ = kind;
     // Resolve symlinks and relative components first; refuse if that fails.
     let Ok(real) = std::fs::canonicalize(&p) else {
         return 1;
     };
-    let real = real.to_string_lossy();
-    // Full-path layer (FR-043) plus the name-based classes (FR-039/040).
-    c_int::from(rules::trash_path_denylisted(&real, k, home))
-}
-
-/// The current user's home directory, resolved once and cached.
-/// `$HOME` is not trustworthy in every process context, so ask the system
-/// with the reentrant `getpwuid_r`.
-pub(crate) fn home_dir() -> &'static str {
-    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| {
-        unsafe {
-            let mut pwd: libc::passwd = std::mem::zeroed();
-            let mut buf = [0u8; 4096];
-            let mut result: *mut libc::passwd = std::ptr::null_mut();
-            let rc = libc::getpwuid_r(
-                libc::getuid(),
-                &mut pwd,
-                buf.as_mut_ptr() as *mut libc::c_char,
-                buf.len(),
-                &mut result,
-            );
-            if rc == 0 && !result.is_null() && !pwd.pw_dir.is_null() {
-                if let Ok(s) = CStr::from_ptr(pwd.pw_dir).to_str() {
-                    return s.to_string();
-                }
-            }
-        }
-        std::env::var("HOME").unwrap_or_default()
-    })
-}
-
-pub(crate) unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
-    if p.is_null() {
-        None
-    } else {
-        CStr::from_ptr(p).to_str().ok()
-    }
+    let Ok(md) = std::fs::symlink_metadata(&real) else {
+        return 1;
+    };
+    // Current kind, not the one remembered at scan time.
+    let k = if md.is_dir() { Kind::Dir } else { Kind::File };
+    let original = String::from_utf8_lossy(raw);
+    let resolved = real.to_string_lossy();
+    // Both the original path (bundle internals, even when a symlink resolves
+    // outside) and the resolved target must be allowed.
+    let blocked = rules::trash_path_denylisted(&original, k, home)
+        || rules::trash_path_denylisted(&resolved, k, home);
+    c_int::from(blocked)
 }
 
 #[cfg(test)]

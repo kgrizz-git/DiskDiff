@@ -130,18 +130,23 @@ int diskscan_recent_issues(StoreHandle *handle, char *buf, size_t cap);
 int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 
 /* Layout parity with the Rust #[repr(C)] structs (64-bit targets). */
+#ifdef __cplusplus
+#define DISKSCAN_STATIC_ASSERT static_assert
+#else
+#define DISKSCAN_STATIC_ASSERT _Static_assert
+#endif
 #if defined(__LP64__) || defined(_LP64)
-_Static_assert(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
-_Static_assert(sizeof(DiskStats) == 152, "DiskStats layout drift");
-_Static_assert(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
-_Static_assert(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
-_Static_assert(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
-_Static_assert(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");
-_Static_assert(offsetof(DiskStats, duration_ms) == 96, "DiskStats.duration offset drift");
-_Static_assert(offsetof(DiskStats, persisted) == 120, "DiskStats.persisted offset drift");
-_Static_assert(offsetof(DiskStats, snapshot_id) == 128, "DiskStats.snapshot offset drift");
-_Static_assert(offsetof(DiskStats, slow_dirs) == 136, "DiskStats.slow offset drift");
-_Static_assert(offsetof(DiskStats, skipped_dirs) == 144, "DiskStats.skipped offset drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskStats) == 152, "DiskStats layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, duration_ms) == 96, "DiskStats.duration offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, persisted) == 120, "DiskStats.persisted offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, snapshot_id) == 128, "DiskStats.snapshot offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, slow_dirs) == 136, "DiskStats.slow offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, skipped_dirs) == 144, "DiskStats.skipped offset drift");
 #endif
 
 #ifdef __cplusplus

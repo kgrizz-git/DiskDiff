@@ -11,13 +11,18 @@ use std::ffi::CStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
+extern "C" {
+    /// Reentrant getmntinfo: the caller owns the returned buffer.
+    fn getmntinfo_r_np(mntbufp: *mut *mut libc::statfs, flags: libc::c_int) -> libc::c_int;
+}
+
 /// `(st_dev, st_ino)` of every mounted filesystem root. Comparing identities
 /// (not paths) is firmlink-safe: `/Volumes/X` and `/System/Volumes/Data/Volumes/X`
 /// are the same mount root reached by different paths.
 pub fn mount_roots() -> HashSet<(u64, u64)> {
     let mut roots = HashSet::new();
     let mut buf: *mut libc::statfs = std::ptr::null_mut();
-    let n = unsafe { libc::getmntinfo(&mut buf, libc::MNT_WAIT) };
+    let n = unsafe { getmntinfo_r_np(&mut buf, libc::MNT_WAIT) };
     if n <= 0 || buf.is_null() {
         return roots;
     }
@@ -30,6 +35,7 @@ pub fn mount_roots() -> HashSet<(u64, u64)> {
             }
         }
     }
+    unsafe { libc::free(buf as *mut libc::c_void) };
     roots
 }
 

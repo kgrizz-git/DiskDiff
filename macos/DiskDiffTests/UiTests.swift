@@ -72,6 +72,23 @@ final class ViewTests: XCTestCase {
 }
 
 final class ScanModelFilterTests: XCTestCase {
+    private var storeDir: URL?
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffStore-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        storeDir = dir
+        ScanModel.storeOverride = dir.appendingPathComponent("index.db")
+    }
+
+    override func tearDown() {
+        ScanModel.storeOverride = nil
+        if let storeDir { try? FileManager.default.removeItem(at: storeDir) }
+        super.tearDown()
+    }
+
     /// Scratch inside the repo's gitignored tmp/ (AGENTS.md), not the system
     /// temp dir, whose path may itself be classified as junk (DerivedData).
     private func repoScratch(_ name: String) throws -> URL {

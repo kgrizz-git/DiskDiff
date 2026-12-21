@@ -174,10 +174,14 @@ extension ContentView {
     }
 
     func copySelection() {
-        let paths = selectedPaths()
-        guard !paths.isEmpty else { return }
+        let rows = selectedRows()
+        guard !rows.isEmpty else { return }
+        // Non-UTF-8 names have no text form: copy their file URL instead of
+        // the hexadecimal display fallback.
+        let text = rows.map { $0.utf8PathString ?? $0.fileURL.absoluteString }
+            .joined(separator: "\n")
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func chooseFolder() {
