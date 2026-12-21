@@ -4,7 +4,7 @@
 //! Scans run on their own thread behind an opaque handle so the UI can
 //! cancel and wait independently.
 
-pub mod abi_types;
+mod abi_types;
 #[cfg(target_os = "macos")]
 mod bulk;
 pub mod db;
@@ -14,8 +14,8 @@ mod mounts;
 pub mod rules;
 pub mod scan;
 mod schema;
-pub mod store_abi;
-pub mod writer;
+mod store_abi;
+mod writer;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 

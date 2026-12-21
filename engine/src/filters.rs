@@ -4,6 +4,7 @@
 use crate::db::MimeBucket;
 use crate::entry::Kind;
 use crate::rules::{junk_class, JunkClass};
+
 /// Which size basis a filter applies to (FR-011 keeps both).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SizeBasis {
