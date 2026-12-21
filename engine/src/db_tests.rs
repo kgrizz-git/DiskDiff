@@ -1,6 +1,7 @@
 //! Tests for the persistence layer (kept out of `db.rs` for the file-size policy).
 
 use super::*;
+use crate::entry::{Entry, Kind};
 
 fn entry(path: &str, kind: Kind, size: u64) -> Entry {
     Entry {

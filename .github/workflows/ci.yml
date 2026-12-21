@@ -90,6 +90,9 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "::notice ::No Xcode project/workspace bundle within three directory levels yet — xcodebuild/SwiftLint/coverage jobs activate in Phase 1 (archived repo-setup task 5)."
           fi
+      - name: Install Swift tools
+        if: steps.xcode.outputs.present == 'true'
+        run: brew install swiftlint swiftformat
       - name: xcodebuild test
         if: steps.xcode.outputs.present == 'true'
         run: |
