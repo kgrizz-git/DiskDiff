@@ -20,7 +20,7 @@ struct ContentView: View {
             whatsNew
             filters
             provenance
-            if model.hasScanned && !model.running && !model.complete {
+            if showsIncompleteBanner {
                 incompleteBanner
             }
             results
@@ -39,6 +39,11 @@ struct ContentView: View {
         } message: {
             Text(model.trashMessage ?? "")
         }
+    }
+
+    private var showsIncompleteBanner: Bool {
+        model.hasScanned && !model.running
+            && (model.status == "partial" || model.status == "cancelled")
     }
 
     private var header: some View {

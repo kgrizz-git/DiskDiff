@@ -10,6 +10,27 @@ extension ScanModel {
         return base.appendingPathComponent("index.db")
     }
 
+    /// FR-052 (1A portion): refuse Time Machine destinations. Checks the path
+    /// chain and the volume root for backup databases or backup bundles.
+    static func timeMachineReason(for root: String) -> String? {
+        for component in (root as NSString).pathComponents {
+            if component.hasSuffix(".backupbundle") || component == "Backups.backupdb" {
+                return "Time Machine backup location"
+            }
+        }
+        let url = URL(fileURLWithPath: root)
+        guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else {
+            return nil
+        }
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: volume.path)) ?? []
+        let hasBackupDb = entries.contains("Backups.backupdb")
+        let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
+        if hasBackupDb || hasBackupBundle {
+            return "Time Machine destination volume"
+        }
+        return nil
+    }
+
     /// Container key for retention. Until the app has the IOKit container
     /// route and a volume picker, the scanned root is part of the key so a
     /// subfolder scan cannot evict full-volume history (Q1 fallback).

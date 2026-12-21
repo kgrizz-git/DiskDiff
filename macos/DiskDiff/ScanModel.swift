@@ -24,9 +24,11 @@ final class ScanModel: ObservableObject {
     @Published var trashMessage: String?
     @Published var scanRoot = ""
     @Published var hasScanned = false
+    @Published var scannedAt: Date?
 
     /// Filter state (FR-025..031).
     @Published var createdWindow: CreatedWindow = .week
+    @Published var modifiedWindow: CreatedWindow = .all
     /// FR-008: metadata hidden by default, `Show all` reveals it.
     @Published var showMetadataJunk = false
     /// FR-031: list/search default to showing likely junk.
@@ -51,8 +53,12 @@ final class ScanModel: ObservableObject {
         let cutoff: UInt64? = createdWindow == .all
             ? nil
             : now - UInt64(createdWindow.rawValue) * 86_400_000_000_000
+        let modifiedCutoff: UInt64? = modifiedWindow == .all
+            ? nil
+            : now - UInt64(modifiedWindow.rawValue) * 86_400_000_000_000
         return rows.filter { row in
             if let cutoff, row.createdStamp < cutoff { return false }
+            if let modifiedCutoff, row.mtime < modifiedCutoff { return false }
             if row.junk == .metadata, !showMetadataJunk { return false }
             if row.junk == .likely, !showLikelyJunk { return false }
             switch kindFilter {
@@ -77,14 +83,13 @@ final class ScanModel: ObservableObject {
 
     func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
-        if root.contains(".backupbundle") || root.contains("Backups.backupdb") {
-            status = "Time Machine destinations are not scanned in 1A (FR-052)"
+        if let reason = Self.timeMachineReason(for: root) {
+            status = "Not scanned: \(reason) (FR-052)"
             onFinish?()
             return
         }
         resetState()
         scanRoot = root
-        hasScanned = true
         running = true
         status = "scanning \(root)"
 
@@ -100,6 +105,8 @@ final class ScanModel: ObservableObject {
             return
         }
         handle = scanHandle
+        hasScanned = true
+        scannedAt = Date()
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var stats = DiskStats()

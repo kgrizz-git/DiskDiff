@@ -12,6 +12,14 @@ extension ContentView {
             .labelsHidden()
             .frame(maxWidth: 170)
 
+            Picker("Modified", selection: $model.modifiedWindow) {
+                ForEach(CreatedWindow.allCases) { window in
+                    Text(window.label).tag(window)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 150)
+
             Picker("Kind", selection: $model.kindFilter) {
                 ForEach(KindFilter.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -46,10 +54,13 @@ extension ContentView {
                 .toggleStyle(.checkbox)
                 .help("Show caches, node_modules, build output")
             Spacer()
-            Text("Top \(model.displayRows.count) of \(model.filtered.count) matching")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            Text(
+                "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
+                    + "\(model.rows.count) loaded (cap \(ScanModel.rowCap))"
+            )
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
         }
     }
 
@@ -61,6 +72,9 @@ extension ContentView {
     }
 
     var provenanceText: String {
+        if !model.hasScanned && model.status != "idle" {
+            return model.status
+        }
         if model.running {
             return "Scanning \(model.scanRoot) · size basis: \(model.sizeBasis.rawValue.lowercased())"
                 + " · partial results stream live"
@@ -73,9 +87,15 @@ extension ContentView {
         case -1: "store error"
         default: "not persisted"
         }
-        return "Scanned \(model.scanRoot) · size basis: \(model.sizeBasis.rawValue.lowercased())"
-            + " · \(model.status) · \(model.unreadable) unreadable paths"
-            + " · \(model.mountBoundaries) mount points skipped · \(persisted)"
+        let when = model.scannedAt.map {
+            $0.formatted(date: .abbreviated, time: .shortened)
+        } ?? "unknown time"
+        return "Scanned \(model.scanRoot) · \(when) · size basis: "
+            + "\(model.sizeBasis.rawValue.lowercased()) · \(model.status)"
+            + " · \(model.unreadable) unreadable paths · \(model.mountBoundaries) mount points"
+            + " skipped · \(persisted) · created: \(model.createdWindow.label)"
+            + " · metadata junk: \(model.showMetadataJunk ? "shown" : "hidden")"
+            + " · likely junk: \(model.showLikelyJunk ? "shown" : "hidden")"
     }
 
     var incompleteBanner: some View {

@@ -348,15 +348,62 @@ pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
     false
 }
 
+/// Lexically normalize a path: collapse `.`/`..` and duplicate slashes.
+pub fn normalize_lexical(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for c in path.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+/// `/etc`, `/var`, `/tmp` are firmlink aliases of `/private/...`.
+fn canonical_alias(path: &str) -> String {
+    for alias in ["etc", "var", "tmp"] {
+        let prefix = format!("/{alias}");
+        if path == prefix || path.starts_with(&format!("{prefix}/")) {
+            return format!("/private{path}");
+        }
+    }
+    path.to_string()
+}
+
 /// FR-043 action-layer protection on the full path: sealed system locations,
-/// other users' home directories, and everything `trash_denylisted` covers.
+/// other users' home directories, bundle and media-library internals, plus
+/// everything `trash_denylisted` covers. Fails closed on an unknown home.
 pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
-    let trimmed = path.trim_end_matches('/');
-    let p = if trimmed.is_empty() { "/" } else { trimmed };
+    if home.is_empty() {
+        return true; // cannot tell whose data this is: refuse
+    }
+    let normalized = canonical_alias(&normalize_lexical(path));
+    let p = normalized.as_str();
     if p == "/" {
         return true;
     }
-    let name = p.rsplit('/').next().unwrap_or(p);
+    let components: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
+    // Any ancestor that is a bundle or protected container protects the item
+    // inside it (/Applications/Foo.app/Contents/..., Photos.photoslibrary/...).
+    for (i, component) in components.iter().enumerate() {
+        if i + 1 == components.len() {
+            break;
+        }
+        if bundle_kind(component).is_some() || trash_denylisted(component, Kind::Dir) {
+            return true;
+        }
+    }
+    let name = components.last().copied().unwrap_or(p);
     if trash_denylisted(name, kind) {
         return true;
     }
@@ -376,10 +423,7 @@ pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
         return true;
     }
     let home = home.trim_end_matches('/');
-    if p.starts_with("/Users/")
-        && !home.is_empty()
-        && (p == home || !p.starts_with(&format!("{home}/")))
-    {
+    if p.starts_with("/Users/") && (p == home || !p.starts_with(&format!("{home}/"))) {
         return true; // another user's data, or the home root itself
     }
     false
