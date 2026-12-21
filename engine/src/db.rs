@@ -544,6 +544,27 @@ impl Store {
         Ok(())
     }
 
+    /// Bound partial runs (no snapshot, kept for their issues): newest
+    /// `keep` per container, older ones and their issues removed.
+    pub fn prune_partial_runs(&mut self, keep: usize) -> StoreResult<usize> {
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute(
+            "delete from scan_runs where id in (
+               select id from (
+                 select id, row_number() over (partition by container_id order by id desc) rn
+                 from scan_runs where id not in (select run_id from snapshots)
+               ) where rn > ?1
+             )",
+            params![keep as i64],
+        )?;
+        tx.execute(
+            "delete from scan_issues where run_id not in (select id from scan_runs)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn start_snapshot_writer(
         &mut self,
         snapshot_id: i64,

@@ -81,8 +81,11 @@ struct Seen {
     clones: HashSet<(u64, u64)>,
 }
 
+/// Owns the consumer callback. Runs on its own thread so no scan lock is
+/// ever held across foreign code (or across channel backpressure).
 struct Emitter<F: FnMut(&Entry)> {
     cb: F,
+    cancel: Arc<AtomicBool>,
     first_batch_ms: Option<u64>,
     streamed: u64,
     t100k_ms: Option<u64>,
@@ -90,15 +93,21 @@ struct Emitter<F: FnMut(&Entry)> {
 }
 
 impl<F: FnMut(&Entry)> Emitter<F> {
-    fn emit(&mut self, e: &Entry) {
-        if self.first_batch_ms.is_none() {
-            self.first_batch_ms = Some(self.t0.elapsed().as_millis() as u64);
+    fn run(mut self, rx: std::sync::mpsc::Receiver<Entry>) -> (u64, u64) {
+        for e in rx {
+            if self.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if self.first_batch_ms.is_none() {
+                self.first_batch_ms = Some(self.t0.elapsed().as_millis() as u64);
+            }
+            (self.cb)(&e);
+            self.streamed += 1;
+            if self.t100k_ms.is_none() && self.streamed >= 100_000 {
+                self.t100k_ms = Some(self.t0.elapsed().as_millis() as u64);
+            }
         }
-        (self.cb)(e);
-        self.streamed += 1;
-        if self.t100k_ms.is_none() && self.streamed >= 100_000 {
-            self.t100k_ms = Some(self.t0.elapsed().as_millis() as u64);
-        }
+        (self.first_batch_ms.unwrap_or(0), self.t100k_ms.unwrap_or(0))
     }
 }
 
@@ -150,10 +159,10 @@ impl Drop for DirGuard<'_> {
     }
 }
 
-struct Worker<'a, F: FnMut(&Entry) + Send> {
+struct Worker<'a> {
     shared: &'a Shared,
     counters: &'a Arc<Counters>,
-    emitter: &'a Arc<Mutex<Emitter<F>>>,
+    tx: &'a std::sync::mpsc::SyncSender<Entry>,
     seen: &'a Arc<Mutex<Seen>>,
     cancel: &'a Arc<AtomicBool>,
     mounts: &'a Arc<HashSet<(u64, u64)>>,
@@ -161,7 +170,7 @@ struct Worker<'a, F: FnMut(&Entry) + Send> {
     prune_mounts: bool,
 }
 
-impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
+impl Worker<'_> {
     fn handle(&self, e: Entry, parent_dev: u64) {
         let counters = self.counters;
         counters.entries.fetch_add(1, Ordering::Relaxed);
@@ -192,10 +201,6 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
                 .ondisk_deduped
                 .fetch_add(e.size_ondisk, Ordering::Relaxed);
         }
-        {
-            let mut em = lock(self.emitter);
-            em.emit(&e);
-        }
         if e.kind == Kind::Dir {
             // Authoritative mount-point flag from ATTR_DIR_MOUNTSTATUS (a
             // mount point's bulk record describes the underlying filesystem,
@@ -220,6 +225,9 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
             q.pending += 1;
             cvar.notify_one();
         }
+        // The consumer callback runs on the emitter thread; this only blocks
+        // on channel backpressure, never while holding an engine lock.
+        let _ = self.tx.send(e);
     }
 
     fn run(&self) {
@@ -339,19 +347,25 @@ where
     let counters = Arc::new(Counters::default());
     let seen = Arc::new(Mutex::new(Seen::default()));
     let issues: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-    let emitter = Arc::new(Mutex::new(Emitter {
-        cb: emit,
-        first_batch_ms: None,
-        streamed: 0,
-        t100k_ms: None,
-        t0,
-    }));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Entry>(1024);
+    let emitter_cancel = Arc::clone(&cancel);
+    let emitter = std::thread::spawn(move || {
+        Emitter {
+            cb: emit,
+            cancel: emitter_cancel,
+            first_batch_ms: None,
+            streamed: 0,
+            t100k_ms: None,
+            t0,
+        }
+        .run(rx)
+    });
     let nthreads = opts.threads.clamp(1, 64);
     let mut handles = Vec::with_capacity(nthreads);
     for _ in 0..nthreads {
         let shared = Arc::clone(&shared);
         let counters = Arc::clone(&counters);
-        let emitter = Arc::clone(&emitter);
+        let tx = tx.clone();
         let seen = Arc::clone(&seen);
         let cancel = Arc::clone(&cancel);
         let mounts = Arc::clone(&mounts);
@@ -361,7 +375,7 @@ where
             let worker = Worker {
                 shared: &shared,
                 counters: &counters,
-                emitter: &emitter,
+                tx: &tx,
                 seen: &seen,
                 cancel: &cancel,
                 mounts: &mounts,
@@ -377,7 +391,11 @@ where
             panicked = true;
         }
     }
-    let em = lock(&emitter);
+    drop(tx);
+    let (first_batch_ms, entries_100k_ms, emitter_panicked) = match emitter.join() {
+        Ok((first, hundred_k)) => (first, hundred_k, false),
+        Err(_) => (0, 0, true),
+    };
     let issues_out = issues.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let cancelled = cancel.load(Ordering::Relaxed);
     let unreadable = counters.unreadable.load(Ordering::Relaxed);
@@ -394,10 +412,10 @@ where
         unreadable,
         mount_boundaries: counters.mount_boundaries.load(Ordering::Relaxed),
         cancelled,
-        complete: !cancelled && unreadable == 0 && !panicked,
+        complete: !cancelled && unreadable == 0 && !panicked && !emitter_panicked,
         duration_ms: t0.elapsed().as_millis() as u64,
-        first_batch_ms: em.first_batch_ms.unwrap_or(0),
-        entries_100k_ms: em.t100k_ms.unwrap_or(0),
+        first_batch_ms,
+        entries_100k_ms,
         issues: issues_out,
     }
 }

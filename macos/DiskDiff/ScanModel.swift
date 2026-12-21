@@ -202,10 +202,8 @@ final class ScanModel: ObservableObject {
 
     /// Representative unreadable paths for the remediation banner.
     private func loadIssues() {
-        guard unreadable > 0 else {
-            issueSamples = []
-            return
-        }
+        issueSamples = []
+        guard unreadable > 0 else { return }
         var store: OpaquePointer?
         guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return }
         defer { diskscan_store_close(store) }

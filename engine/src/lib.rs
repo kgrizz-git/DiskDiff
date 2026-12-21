@@ -392,6 +392,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         let summary = w.seal()?;
                         // Retention failure does not invalidate the sealed snapshot.
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
+                        let _ = store.prune_partial_runs(20);
                         store.record_issues(run, &finish_issues)?;
                         store.finish_scan_run(run, "complete", unreadable, unix_now())?;
                         Ok((Some(summary), snap))
@@ -408,6 +409,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 if outcome.is_err() {
                     // Never leave a half-written snapshot behind.
                     let _ = store.discard_snapshot(snap);
+                    let _ = store.finish_scan_run(run, "failed", 0, unix_now());
                 }
                 outcome
             });
