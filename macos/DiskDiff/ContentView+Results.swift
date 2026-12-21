@@ -90,8 +90,21 @@ extension ContentView {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .help(statHelp[label] ?? "")
             }
         }
+    }
+
+    /// Per-number Explain (FR-036): every figure states its formula/basis.
+    var statHelp: [String: String] {
+        [
+            "entries": "Every filesystem entry streamed (raw progress; includes metadata files).",
+            "files": "Regular files only; directories, symlinks and other kinds excluded.",
+            "folders": "Directories, including mount points (not descended).",
+            "logical": "Sum of st_size; inspectable per row.",
+            "on disk": "st_blocks × 512 (bulk DATAALLOCSIZE on exFAT); hardlinked inodes once.",
+            "time": "Wall time of the last scan."
+        ]
     }
 
     var statLabels: [(String, String)] {
@@ -118,6 +131,8 @@ extension ContentView {
                 Text("  hidden by default and revealed with the Metadata toggle.")
                 Text("Likely junk (caches, node_modules, build output) is shown in lists by")
                 Text("  default and hidden in aggregate views (FR-031).")
+                Text("On disk = sum(st_blocks × 512) or bulk DATAALLOCSIZE on exFAT;")
+                Text("  hardlinked inodes count once, APFS clones dedupe by clone-ID.")
                 Text("Hardlinked inodes count once in the physical total; APFS clones")
                 Text("  dedupe by clone-ID. The du gate compares a per-path sum instead.")
                 Text("Dates marked ~ are approximate (mtime fallback, birthtime missing).")

@@ -36,6 +36,8 @@ final class ScanModel: ObservableObject {
     @Published var kindFilter: KindFilter = .all
     @Published var sizePreset: SizePreset = .all
     @Published var sizeBasis: SizeBasis = .ondisk
+    @Published var extensionFilter = ""
+    @Published var nameFilter = ""
     /// 0 = any depth.
     @Published var maxDepth = 0
 
@@ -67,6 +69,15 @@ final class ScanModel: ObservableObject {
             case .folders: if !row.isDir { return false }
             }
             if maxDepth > 0, depth(of: row) > maxDepth { return false }
+            if !extensionFilter.isEmpty {
+                let wanted = extensionFilter
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " .")).lowercased()
+                let actual = (row.name as NSString).pathExtension.lowercased()
+                if wanted != actual { return false }
+            }
+            if !nameFilter.isEmpty, !row.name.lowercased().contains(nameFilter.lowercased()) {
+                return false
+            }
             if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
             return true
         }.sorted { sizeBasis.value($0) > sizeBasis.value($1) }

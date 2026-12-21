@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0F6E0546AF2D7F37AFD80860 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAC794732C7AD2DA475F587 /* ContentView.swift */; };
 		0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */; };
+		2BFFFC3C0049E7BF887737AD /* GraphiteTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43CFC0655E763CA50319A7A /* GraphiteTheme.swift */; };
 		3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EA6DF86442749E605C2F0F3 /* ScanModel.swift */; };
 		3C2108AFE43FFDFA60021853 /* UiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 715931EB04DED0203C062384 /* UiTests.swift */; };
 		50AB8BF226FCD486B10AE55A /* DiskDiffApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */; };
@@ -42,6 +43,7 @@
 		715931EB04DED0203C062384 /* UiTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UiTests.swift; sourceTree = "<group>"; };
 		8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskDiffApp.swift; sourceTree = "<group>"; };
 		978B23BE311C739B9B785B8A /* DiskDiff.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DiskDiff.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B43CFC0655E763CA50319A7A /* GraphiteTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphiteTheme.swift; sourceTree = "<group>"; };
 		CB4DC888087D9E0AF906777F /* ScanModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanModelTests.swift; sourceTree = "<group>"; };
 		D37C84029FBB02490AABC672 /* ScanModel+Trash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScanModel+Trash.swift"; sourceTree = "<group>"; };
 		D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineTests.swift; sourceTree = "<group>"; };
@@ -67,6 +69,7 @@
 				5808088FB00FC6E85D1F8644 /* ContentView+Results.swift */,
 				8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */,
 				5E46AECA7A26A09C2CF07BFA /* EntryRow.swift */,
+				B43CFC0655E763CA50319A7A /* GraphiteTheme.swift */,
 				1EA6DF86442749E605C2F0F3 /* ScanModel.swift */,
 				6CD2FE705D143E8E7255E49A /* ScanModel+Identity.swift */,
 				D37C84029FBB02490AABC672 /* ScanModel+Trash.swift */,
@@ -216,6 +219,7 @@
 				0F6E0546AF2D7F37AFD80860 /* ContentView.swift in Sources */,
 				50AB8BF226FCD486B10AE55A /* DiskDiffApp.swift in Sources */,
 				C543928FA1C0C7ED2C7DF466 /* EntryRow.swift in Sources */,
+				2BFFFC3C0049E7BF887737AD /* GraphiteTheme.swift in Sources */,
 				869628BF2F0CA626FD9904FE /* ScanModel+Identity.swift in Sources */,
 				969DAE7739AA61BB2D2C866D /* ScanModel+Trash.swift in Sources */,
 				3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */,

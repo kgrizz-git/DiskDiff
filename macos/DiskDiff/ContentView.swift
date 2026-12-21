@@ -8,6 +8,9 @@ struct ContentView: View {
     @State var folder = NSHomeDirectory()
     @State var selection = Set<String>()
     @State var showExplain = false
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
+    @Environment(\.colorSchemeContrast) var contrast
 
     init(model: ScanModel = ScanModel()) {
         _model = StateObject(wrappedValue: model)
@@ -28,6 +31,11 @@ struct ContentView: View {
         }
         .padding(14)
         .frame(minWidth: 1080, minHeight: 700)
+        .background(Graphite.background)
+        .foregroundStyle(Graphite.primaryText)
+        .preferredColorScheme(.dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: model.entries)
+        .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .alert(
             "Trash",
             isPresented: Binding(

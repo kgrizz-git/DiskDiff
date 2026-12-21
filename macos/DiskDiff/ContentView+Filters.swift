@@ -47,6 +47,13 @@ extension ContentView {
             .labelsHidden()
             .frame(maxWidth: 120)
 
+            TextField("ext", text: $model.extensionFilter)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 70)
+            TextField("name", text: $model.nameFilter)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 100)
+
             Toggle("Metadata", isOn: $model.showMetadataJunk)
                 .toggleStyle(.checkbox)
                 .help("Show AppleDouble, .DS_Store, Spotlight/FSEvents data")
@@ -67,7 +74,7 @@ extension ContentView {
     var provenance: some View {
         Text(provenanceText)
             .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Graphite.secondary(increasedContrast: contrast == .increased))
             .lineLimit(3)
     }
 
@@ -107,7 +114,10 @@ extension ContentView {
             Spacer()
         }
         .padding(8)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .background(
+            reduceTransparency ? Graphite.surface : Color(nsColor: .windowBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
     }
 
