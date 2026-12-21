@@ -70,6 +70,13 @@ extension ContentView {
             .disabled(selection.isEmpty || model.running)
 
             Button {
+                model.skipSelection(selection)
+            } label: {
+                Label("Skip", systemImage: "forward")
+            }
+            .disabled(selection.isEmpty || !model.running)
+
+            Button {
                 revealSelection()
             } label: {
                 Label("Reveal", systemImage: "folder")

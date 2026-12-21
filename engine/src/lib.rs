@@ -154,6 +154,7 @@ struct PersistOutcome {
 
 pub struct ScanHandle {
     cancel: Arc<AtomicBool>,
+    skip: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     scan_join: Mutex<Option<JoinHandle<ScanStats>>>,
     db_join: Mutex<Option<DbJoin>>,
     persist: Mutex<PersistOutcome>,
@@ -303,6 +304,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
+    let skip = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let batch = Arc::new(Mutex::new(Batch {
         cb: Cb { f: cb, user },
         cancel: Arc::clone(&cancel),
@@ -315,11 +317,13 @@ pub unsafe extern "C" fn diskscan_scan_start(
         root: PathBuf::from(root),
         threads: o.threads.max(1) as usize,
         prune_mounts: o.prune_mounts != 0,
+        slow_threshold_ms: 0,
     };
     let scan_cancel = Arc::clone(&cancel);
+    let scan_skip = Arc::clone(&skip);
     let join = std::thread::spawn(move || {
         let batch_inner = Arc::clone(&batch);
-        let mut stats = scan::scan(&scan_opts, scan_cancel, move |e| {
+        let mut stats = scan::scan_with_skip(&scan_opts, scan_cancel, scan_skip, move |e| {
             let (flight, cb, db_tx, cancel) = {
                 let mut b = batch_inner.lock().unwrap_or_else(|p| p.into_inner());
                 b.push(e);
@@ -354,6 +358,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
     });
     let handle = Box::new(ScanHandle {
         cancel,
+        skip,
         scan_join: Mutex::new(Some(join)),
         db_join: Mutex::new(db_join),
         persist: Mutex::new(PersistOutcome::default()),
@@ -369,6 +374,30 @@ pub(crate) fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Ask the scan to skip a subtree (FR-006). Paths are compared as prefixes;
+/// takes effect for directories not yet started. Returns 0, or -1 on bad args.
+///
+/// # Safety
+/// `handle` must be valid; `path` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_scan_skip(handle: *mut ScanHandle, path: *const c_char) -> c_int {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(path) = cstr(path) else {
+        return -1;
+    };
+    if !path.starts_with('/') {
+        return -1;
+    }
+    (*handle)
+        .skip
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(PathBuf::from(path));
+    0
 }
 
 /// Request cancellation. Safe to call from another thread while a scan runs.

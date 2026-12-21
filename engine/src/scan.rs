@@ -26,6 +26,8 @@ pub struct ScanOptions {
     /// Do not descend into mount points (other filesystems). Firmlinks are
     /// still traversed.
     pub prune_mounts: bool,
+    /// A directory taking longer than this is reported as slow (0 = 1 s).
+    pub slow_threshold_ms: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,6 +45,8 @@ pub struct ScanStats {
     pub hardlinks_deduped: u64,
     pub unreadable: u64,
     pub mount_boundaries: u64,
+    pub slow_dirs: u64,
+    pub skipped_dirs: u64,
     pub cancelled: bool,
     pub complete: bool,
     pub duration_ms: u64,
@@ -65,6 +69,8 @@ struct Counters {
     hardlinks_deduped: AtomicU64,
     unreadable: AtomicU64,
     mount_boundaries: AtomicU64,
+    slow_dirs: AtomicU64,
+    skipped_dirs: AtomicU64,
 }
 
 struct Queue {
@@ -167,6 +173,9 @@ struct Worker<'a> {
     cancel: &'a Arc<AtomicBool>,
     mounts: &'a Arc<HashSet<(u64, u64)>>,
     issues: &'a Arc<Mutex<Vec<(String, String)>>>,
+    /// Subtrees the user asked to skip while the scan runs (FR-006).
+    skip: &'a Arc<Mutex<HashSet<PathBuf>>>,
+    slow_threshold_ms: u64,
     prune_mounts: bool,
 }
 
@@ -230,6 +239,14 @@ impl Worker<'_> {
         let _ = self.tx.send(e);
     }
 
+    fn note_slow(&self, dir: &std::path::Path, started: Instant) {
+        let elapsed = started.elapsed().as_millis() as u64;
+        if elapsed >= self.slow_threshold_ms {
+            self.counters.slow_dirs.fetch_add(1, Ordering::Relaxed);
+            record_issue(self.issues, dir, format!("slow directory: {elapsed} ms"));
+        }
+    }
+
     fn run(&self) {
         let mut bulk_buf: Vec<u8> = Vec::new();
         loop {
@@ -256,6 +273,14 @@ impl Worker<'_> {
             let _guard = DirGuard {
                 shared: self.shared,
             };
+            {
+                let skipped = lock(self.skip);
+                if skipped.iter().any(|s| dir.starts_with(s)) {
+                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
+            let dir_started = Instant::now();
 
             #[cfg(target_os = "macos")]
             {
@@ -271,6 +296,7 @@ impl Worker<'_> {
                                 .unreadable
                                 .fetch_add(out.malformed, Ordering::Relaxed);
                         }
+                        self.note_slow(&dir, dir_started);
                         continue;
                     }
                     Err((out, _)) if out.entries == 0 && out.malformed == 0 && !any => {
@@ -317,6 +343,7 @@ impl Worker<'_> {
                 };
                 self.handle(Entry::from_metadata(&child, &md), dir_dev);
             }
+            self.note_slow(&dir, dir_started);
         }
     }
 }
@@ -325,6 +352,20 @@ impl Worker<'_> {
 /// `emit`. Returns aggregate statistics. Cooperative cancellation via
 /// `cancel`.
 pub fn scan<F>(opts: &ScanOptions, cancel: Arc<AtomicBool>, emit: F) -> ScanStats
+where
+    F: FnMut(&Entry) + Send + 'static,
+{
+    scan_with_skip(opts, cancel, Arc::new(Mutex::new(HashSet::new())), emit)
+}
+
+/// `scan` with a shared skip set: paths added while the scan runs are not
+/// descended (the UI's Skip control, FR-006).
+pub fn scan_with_skip<F>(
+    opts: &ScanOptions,
+    cancel: Arc<AtomicBool>,
+    skip: Arc<Mutex<HashSet<PathBuf>>>,
+    emit: F,
+) -> ScanStats
 where
     F: FnMut(&Entry) + Send + 'static,
 {
@@ -370,7 +411,13 @@ where
         let cancel = Arc::clone(&cancel);
         let mounts = Arc::clone(&mounts);
         let issues = Arc::clone(&issues);
+        let skip = Arc::clone(&skip);
         let prune = opts.prune_mounts;
+        let slow_threshold_ms = if opts.slow_threshold_ms == 0 {
+            1000
+        } else {
+            opts.slow_threshold_ms
+        };
         handles.push(std::thread::spawn(move || {
             let worker = Worker {
                 shared: &shared,
@@ -380,6 +427,8 @@ where
                 cancel: &cancel,
                 mounts: &mounts,
                 issues: &issues,
+                skip: &skip,
+                slow_threshold_ms,
                 prune_mounts: prune,
             };
             worker.run();
@@ -411,6 +460,8 @@ where
         hardlinks_deduped: counters.hardlinks_deduped.load(Ordering::Relaxed),
         unreadable,
         mount_boundaries: counters.mount_boundaries.load(Ordering::Relaxed),
+        slow_dirs: counters.slow_dirs.load(Ordering::Relaxed),
+        skipped_dirs: counters.skipped_dirs.load(Ordering::Relaxed),
         cancelled,
         complete: !cancelled && unreadable == 0 && !panicked && !emitter_panicked,
         duration_ms: t0.elapsed().as_millis() as u64,
@@ -438,5 +489,30 @@ mod tests {
         assert!(!should_prune(true, false, 1, 1, 9, &mounts));
         // Disabled pruning crosses everything.
         assert!(!should_prune(false, true, 2, 1, 3, &mounts));
+    }
+
+    #[test]
+    fn skip_set_prunes_a_subtree() {
+        use std::sync::atomic::AtomicBool;
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tmp/engine-tests")
+            .join("skip");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("keep")).unwrap();
+        fs::create_dir_all(dir.join("drop")).unwrap();
+        fs::write(dir.join("keep/a"), b"x").unwrap();
+        fs::write(dir.join("drop/b"), b"x").unwrap();
+        let skip = Arc::new(Mutex::new(HashSet::from([dir.join("drop")])));
+        let opts = ScanOptions {
+            root: dir.clone(),
+            threads: 2,
+            prune_mounts: true,
+            slow_threshold_ms: 0,
+        };
+        let stats = scan_with_skip(&opts, Arc::new(AtomicBool::new(false)), skip, |_e| {});
+        assert!(stats.skipped_dirs >= 1);
+        // keep, keep/a and the drop directory itself; nothing below drop.
+        assert_eq!(stats.entries, 3);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

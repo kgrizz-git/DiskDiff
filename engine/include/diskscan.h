@@ -77,6 +77,9 @@ typedef struct ScanHandle ScanHandle;
  * own thread. */
 int diskscan_scan_start(const DiskOptions *opts, DiskBatchCb cb, void *user,
                         ScanHandle **out_handle);
+/* Ask the scan to skip a subtree (FR-006); takes effect for directories not
+ * yet started. Returns 0, -1 on bad args. */
+int diskscan_scan_skip(ScanHandle *handle, const char *path);
 /* Request cancellation; safe from another thread. Returns 0, -1 if NULL. */
 int diskscan_scan_cancel(ScanHandle *handle);
 /* Join the scan and copy its statistics. Returns 0, -1 on NULL/double wait,

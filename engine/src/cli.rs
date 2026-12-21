@@ -42,6 +42,7 @@ fn run(args: &[String]) -> i32 {
         root: root.clone().into(),
         threads,
         prune_mounts: stay,
+        slow_threshold_ms: 0,
     };
     let stats = scan(&opts, Arc::new(AtomicBool::new(false)), |_e| {});
     if quiet {

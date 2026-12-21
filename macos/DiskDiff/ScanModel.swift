@@ -216,6 +216,14 @@ final class ScanModel: ObservableObject {
         issueSamples = String(cString: buffer).split(separator: "\n").prefix(3).map(String.init)
     }
 
+    /// Skip the selected subtrees while the scan runs (FR-006).
+    func skipSelection(_ selection: Set<String>) {
+        guard running, let handle else { return }
+        for path in selection {
+            path.withCString { _ = diskscan_scan_skip(handle, $0) }
+        }
+    }
+
     func cancel() {
         guard let handle else { return }
         _ = diskscan_scan_cancel(handle)

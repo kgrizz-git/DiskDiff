@@ -23,6 +23,7 @@ fn opts(root: &std::path::Path, threads: usize) -> ScanOptions {
         root: root.to_path_buf(),
         threads,
         prune_mounts: true,
+        slow_threshold_ms: 0,
     }
 }
 
