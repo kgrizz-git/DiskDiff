@@ -397,8 +397,11 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         Ok((Some(summary), snap))
                     } else {
                         drop(w);
-                        // discard_snapshot also removes the run row.
-                        store.discard_snapshot(snap)?;
+                        // Keep the run and its issues so the remediation UI
+                        // can show why the scan was partial.
+                        store.discard_snapshot_keep_run(snap)?;
+                        store.record_issues(run, &finish_issues)?;
+                        store.finish_scan_run(run, "partial", unreadable, unix_now())?;
                         Ok((None, 0))
                     }
                 })();
@@ -787,7 +790,8 @@ pub unsafe extern "C" fn diskscan_acknowledge_baseline(
 }
 
 /// Copy the newest run's scan issues into `buf` as NUL-terminated
-/// "path<TAB>detail" lines. Returns the number of issues written, or -1.
+/// "path<TAB>detail" lines (only complete lines that fit). Returns the number
+/// of lines written, or -1.
 ///
 /// # Safety
 /// `handle` must be valid; `buf` must be writable for `cap` bytes.
@@ -805,18 +809,26 @@ pub unsafe extern "C" fn diskscan_recent_issues(
         Ok(v) => v,
         Err(_) => return -1,
     };
+    // Only complete lines are written; the return value is the number of
+    // lines that fit. Tabs/newlines in names are escaped so the format holds.
     let mut text = String::new();
+    let mut written = 0i32;
     for (path, detail) in &issues {
-        text.push_str(path);
-        text.push('\t');
-        text.push_str(detail);
-        text.push('\n');
+        let line = format!(
+            "{}\t{}\n",
+            path.replace('\t', "\\t").replace('\n', "\\n"),
+            detail.replace('\t', "\\t").replace('\n', "\\n")
+        );
+        if text.len() + line.len() >= cap {
+            break;
+        }
+        text.push_str(&line);
+        written += 1;
     }
     let bytes = text.as_bytes();
-    let n = bytes.len().min(cap - 1);
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
-    *buf.add(n) = 0;
-    issues.len() as c_int
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len());
+    *buf.add(bytes.len()) = 0;
+    written
 }
 
 /// Newest complete snapshot id. Returns 0 on success, -1 bad args, -3 error,

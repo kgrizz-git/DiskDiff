@@ -504,12 +504,17 @@ fn c_abi_cancelled_scan_discards_snapshot() {
     assert_eq!(stats.snapshot_id, 0);
 
     let con = rusqlite::Connection::open(&db).unwrap();
-    for table in ["snapshots", "scan_runs", "entries", "small_file_rollups"] {
+    for table in ["snapshots", "entries", "small_file_rollups"] {
         let n: i64 = con
             .query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0, "{table} should be empty after a discarded scan");
     }
+    // The run row survives (with its issues) so remediation stays possible.
+    let status: String = con
+        .query_row("select status from scan_runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "partial");
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
 }
@@ -728,6 +733,10 @@ fn c_abi_unreadable_scan_discards_snapshot() {
         .query_row("select count(*) from snapshots", [], |r| r.get(0))
         .unwrap();
     assert_eq!(snapshots, 0);
+    let issues: i64 = con
+        .query_row("select count(*) from scan_issues", [], |r| r.get(0))
+        .unwrap();
+    assert!(issues > 0, "unreadable paths must be persisted");
     let mut perms = fs::metadata(&locked).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     fs::set_permissions(&locked, perms).unwrap();

@@ -387,11 +387,11 @@ impl Store {
         Ok(issues.len())
     }
 
-    /// Issues of the most recent run that has any (for the remediation UI).
+    /// Issues of the newest scan run (for the remediation UI).
     pub fn recent_issues(&self, limit: usize) -> StoreResult<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare_cached(
             "select path, detail from scan_issues
-             where run_id = (select max(run_id) from scan_issues)
+             where run_id = (select id from scan_runs order by id desc limit 1)
              order by path limit ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -501,6 +501,16 @@ impl Store {
     /// scan): entries, rollups, cache, the snapshot row and its run, in one
     /// transaction.
     pub fn discard_snapshot(&mut self, snapshot_id: i64) -> StoreResult<()> {
+        self.discard_inner(snapshot_id, false)
+    }
+
+    /// Discard the snapshot's data but keep the run row (and its issues), so a
+    /// partial scan stays visible for remediation.
+    pub fn discard_snapshot_keep_run(&mut self, snapshot_id: i64) -> StoreResult<()> {
+        self.discard_inner(snapshot_id, true)
+    }
+
+    fn discard_inner(&mut self, snapshot_id: i64, keep_run: bool) -> StoreResult<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "delete from entries where snapshot_id=?1",
@@ -526,7 +536,7 @@ impl Store {
             )
             .optional()?;
         tx.execute("delete from snapshots where id=?1", params![snapshot_id])?;
-        if let Some(run_id) = run_id {
+        if let (Some(run_id), false) = (run_id, keep_run) {
             tx.execute("delete from scan_issues where run_id=?1", params![run_id])?;
             tx.execute("delete from scan_runs where id=?1", params![run_id])?;
         }

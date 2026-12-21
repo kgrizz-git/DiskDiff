@@ -156,7 +156,8 @@ extension ContentView {
     }
 
     func revealSelection() {
-        let urls = selectedPaths().map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+        // FR-041: operate on the selected path; never follow symlinks here.
+        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }

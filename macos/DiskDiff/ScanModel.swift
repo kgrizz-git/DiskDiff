@@ -197,6 +197,25 @@ final class ScanModel: ObservableObject {
         } else {
             status = "wait failed rc=\(waitResult)"
         }
+        loadIssues()
+    }
+
+    /// Representative unreadable paths for the remediation banner.
+    private func loadIssues() {
+        guard unreadable > 0 else {
+            issueSamples = []
+            return
+        }
+        var store: OpaquePointer?
+        guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return }
+        defer { diskscan_store_close(store) }
+        var buffer = [CChar](repeating: 0, count: 8192)
+        let count = diskscan_recent_issues(store, &buffer, buffer.count)
+        guard count > 0 else {
+            issueSamples = []
+            return
+        }
+        issueSamples = String(cString: buffer).split(separator: "\n").prefix(3).map(String.init)
     }
 
     func cancel() {
