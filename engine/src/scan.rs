@@ -130,20 +130,27 @@ fn should_prune(
     prune && (mount_point || dev != parent_dev || mounts.contains(&(dev, ino)))
 }
 
-fn record_issue_capped(
-    issues: &Mutex<Vec<(String, String)>>,
-    path: &std::path::Path,
-    detail: String,
-    cap: usize,
-) {
-    let mut v = issues.lock().unwrap_or_else(|p| p.into_inner());
-    if v.len() < cap {
-        v.push((path.to_string_lossy().into_owned(), detail));
+/// Issue category from its detail prefix (the UI splits on the same labels).
+fn issue_kind(detail: &str) -> &'static str {
+    if detail.starts_with("slow directory") {
+        "slow"
+    } else if detail.starts_with("skipped") {
+        "skipped"
+    } else {
+        "unreadable"
     }
 }
 
+/// Record an issue with a per-category cap, so slow/skipped entries can
+/// neither evict unreadable paths nor starve each other.
 fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, detail: String) {
-    record_issue_capped(issues, path, detail, 1000)
+    let kind = issue_kind(&detail);
+    let cap = if kind == "unreadable" { 1000 } else { 100 };
+    let mut v = issues.lock().unwrap_or_else(|p| p.into_inner());
+    let same_kind = v.iter().filter(|(_, d)| issue_kind(d) == kind).count();
+    if same_kind < cap {
+        v.push((path.to_string_lossy().into_owned(), detail));
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -252,12 +259,7 @@ impl Worker<'_> {
         let elapsed = started.elapsed().as_millis() as u64;
         if elapsed >= self.slow_threshold_ms {
             self.counters.slow_dirs.fetch_add(1, Ordering::Relaxed);
-            record_issue_capped(
-                self.issues,
-                dir,
-                format!("slow directory: {elapsed} ms"),
-                100,
-            );
+            record_issue(self.issues, dir, format!("slow directory: {elapsed} ms"));
         }
     }
 
@@ -291,6 +293,8 @@ impl Worker<'_> {
                 let skipped = lock(self.skip);
                 if skipped.iter().any(|s| dir.starts_with(s)) {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                    drop(skipped);
+                    record_issue(self.issues, &dir, "skipped by user".to_string());
                     continue;
                 }
             }
@@ -311,7 +315,7 @@ impl Worker<'_> {
                     });
                 if skip_now() {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                    record_issue_capped(self.issues, &dir, "skipped by user".to_string(), 100);
+                    record_issue(self.issues, &dir, "skipped by user".to_string());
                 }
                 match bulk {
                     Ok(out) => {
@@ -319,6 +323,10 @@ impl Worker<'_> {
                             self.counters
                                 .unreadable
                                 .fetch_add(out.malformed, Ordering::Relaxed);
+                        }
+                        if out.stopped {
+                            self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                            record_issue(self.issues, &dir, "skipped by user".to_string());
                         }
                         self.note_slow(&dir, dir_started);
                         continue;
@@ -353,7 +361,7 @@ impl Worker<'_> {
                     .any(|skipped| dir.starts_with(skipped))
                 {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                    record_issue_capped(self.issues, &dir, "skipped by user".to_string(), 100);
+                    record_issue(self.issues, &dir, "skipped by user".to_string());
                     break;
                 }
                 let child = match dirent {

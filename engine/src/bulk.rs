@@ -264,6 +264,8 @@ fn parse_record(dir: &Path, rec: &[u8]) -> Option<Entry> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BulkOutcome {
     pub entries: u64,
+    /// The caller's stop predicate ended the read early (user skip).
+    pub stopped: bool,
     /// Records that could not be parsed; the caller must treat the
     /// directory as incomplete if this is non-zero.
     pub malformed: u64,
@@ -286,7 +288,11 @@ pub fn read_dir<F: FnMut(Entry)>(
     }
     let mut out = BulkOutcome::default();
     loop {
-        if cancel.load(Ordering::Relaxed) || stop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(out);
+        }
+        if stop() {
+            out.stopped = true;
             return Ok(out);
         }
         let n = unsafe {

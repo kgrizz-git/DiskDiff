@@ -156,6 +156,10 @@ extension ContentView {
         if model.status.hasPrefix("cancelled") {
             return "Scan cancelled: results are partial and cannot become a baseline."
         }
+        if model.skippedDirs > 0 && model.unreadable == 0 {
+            return "Partial scan: \(model.skippedDirs) subtree(s) skipped by you."
+                + " The snapshot is not complete and cannot become a baseline."
+        }
         return "Partial scan: \(model.unreadable) paths were unreadable (permissions or vanished)."
             + " Grant Full Disk Access in System Settings → Privacy & Security to include protected"
             + " directories; nothing was silently omitted."

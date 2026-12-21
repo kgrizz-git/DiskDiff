@@ -142,15 +142,33 @@ pub unsafe extern "C" fn diskscan_recent_issues(
         return -1;
     }
     let store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
-    let issues = match store.recent_issues(50) {
+    let issues = match store.recent_issues(5000) {
         Ok(v) => v,
         Err(_) => return -1,
     };
+    // Up to ten samples per category, so one noisy category cannot starve
+    // the others in the buffer.
+    let mut per_kind: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut chosen = Vec::new();
+    for (path, detail) in &issues {
+        let kind = if detail.starts_with("slow directory") {
+            "slow"
+        } else if detail.starts_with("skipped") {
+            "skipped"
+        } else {
+            "unreadable"
+        };
+        let count = per_kind.entry(kind).or_insert(0);
+        if *count < 10 {
+            *count += 1;
+            chosen.push((path.clone(), detail.clone()));
+        }
+    }
     // Only complete lines are written; the return value is the number of
     // lines that fit. Tabs/newlines in names are escaped so the format holds.
     let mut text = String::new();
     let mut written = 0i32;
-    for (path, detail) in &issues {
+    for (path, detail) in &chosen {
         let line = format!(
             "{}\t{}\n",
             path.replace('\t', "\\t").replace('\n', "\\n"),
