@@ -156,7 +156,7 @@ extension ContentView {
     }
 
     func revealSelection() {
-        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
+        let urls = selectedPaths().map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }

@@ -22,6 +22,7 @@ final class ScanModel: ObservableObject {
     @Published var persisted: Int64 = 0
     @Published var snapshotId: UInt64 = 0
     @Published var trashMessage: String?
+    @Published var issueSamples: [String] = []
     @Published var scanRoot = ""
     @Published var hasScanned = false
     @Published var scannedAt: Date?

@@ -22,12 +22,13 @@ extension ScanModel {
             return
         }
         let bytes = allowed.reduce(UInt64(0)) { $0 + $1.ondisk }
+        let logicalBytes = allowed.reduce(UInt64(0)) { $0 + $1.logical }
         let sample = allowed.prefix(3).map(\.path)
-        guard confirm(
-            count: allowed.count, bytes: bytes, protected: protectedItems.count,
-            sample: Array(sample), volume: scanRoot
+        let confirmation = TrashConfirmation(
+            count: allowed.count, bytes: bytes, logicalBytes: logicalBytes,
+            protected: protectedItems.count, sample: Array(sample), volume: scanRoot
         )
-        else { return }
+        guard confirm(confirmation) else { return }
 
         var moved = Set<String>()
         var failures: [String] = []
@@ -58,18 +59,26 @@ extension ScanModel {
         row.path.withCString { diskscan_trash_denylisted($0, Int32(row.kind)) != 0 }
     }
 
-    func confirm(
-        count: Int, bytes: UInt64, protected: Int, sample: [String], volume: String
-    ) -> Bool {
+    struct TrashConfirmation {
+        let count: Int
+        let bytes: UInt64
+        let logicalBytes: UInt64
+        let protected: Int
+        let sample: [String]
+        let volume: String
+    }
+
+    func confirm(_ request: TrashConfirmation) -> Bool {
         if let confirmTrash {
-            return confirmTrash(count)
+            return confirmTrash(request.count)
         }
         let alert = NSAlert()
-        alert.messageText = "Move \(count) item\(count == 1 ? "" : "s") to the Trash?"
-        var info = "Volume: \(volume)\nOn disk: \(ByteFormat.string(bytes))\n\n"
-            + sample.joined(separator: "\n")
-        if count > sample.count { info += "\n…" }
-        if protected > 0 { info += "\n\n\(protected) protected item(s) will be skipped." }
+        alert.messageText = "Move \(request.count) item\(request.count == 1 ? "" : "s") to the Trash?"
+        var info = "Volume: \(request.volume)\nOn disk: \(ByteFormat.string(request.bytes))"
+            + " · Logical: \(ByteFormat.string(request.logicalBytes))\n\n"
+            + request.sample.joined(separator: "\n")
+        if request.count > request.sample.count { info += "\n…" }
+        if request.protected > 0 { info += "\n\n\(request.protected) protected item(s) will be skipped." }
         info += "\n\nHigh-regret action: check the paths before confirming."
         alert.informativeText = info
         alert.addButton(withTitle: "Move to Trash")

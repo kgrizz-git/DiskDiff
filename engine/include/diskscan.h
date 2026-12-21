@@ -117,6 +117,9 @@ int diskscan_log_trash(StoreHandle *handle, const char *path,
  * snapshot, -5 not found. */
 int diskscan_acknowledge_baseline(StoreHandle *handle, int64_t snapshot_id,
                                   const char *notes);
+/* Copy the newest run's scan issues into buf as NUL-terminated
+ * "path<TAB>detail" lines. Returns the count written, or -1. */
+int diskscan_recent_issues(StoreHandle *handle, char *buf, size_t cap);
 /* Newest complete snapshot id. 0 ok, -1 bad args, -3 error, -6 none. */
 int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 

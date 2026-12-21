@@ -370,6 +370,34 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Persist unreadable-path issues for a run.
+    pub fn record_issues(
+        &mut self,
+        run_id: i64,
+        issues: &[(String, String)],
+    ) -> StoreResult<usize> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(INSERT_ISSUE)?;
+            for (path, detail) in issues {
+                stmt.execute(params![run_id, path, "scan", detail, 0])?;
+            }
+        }
+        tx.commit()?;
+        Ok(issues.len())
+    }
+
+    /// Issues of the most recent run that has any (for the remediation UI).
+    pub fn recent_issues(&self, limit: usize) -> StoreResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "select path, detail from scan_issues
+             where run_id = (select max(run_id) from scan_issues)
+             order by path limit ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn latest_snapshot_id(&self) -> StoreResult<Option<i64>> {
         Ok(self
             .conn

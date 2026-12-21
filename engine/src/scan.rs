@@ -28,7 +28,7 @@ pub struct ScanOptions {
     pub prune_mounts: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ScanStats {
     pub entries: u64,
     pub files: u64,
@@ -48,6 +48,8 @@ pub struct ScanStats {
     pub duration_ms: u64,
     pub first_batch_ms: u64,
     pub entries_100k_ms: u64,
+    /// Representative unreadable paths (capped) with their error detail.
+    pub issues: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -113,6 +115,13 @@ fn should_prune(
     prune && (mount_point || dev != parent_dev || mounts.contains(&(dev, ino)))
 }
 
+fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, detail: String) {
+    let mut v = issues.lock().unwrap_or_else(|p| p.into_inner());
+    if v.len() < 1000 {
+        v.push((path.to_string_lossy().into_owned(), detail));
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panicked worker must not poison the rest of the scan.
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -148,6 +157,7 @@ struct Worker<'a, F: FnMut(&Entry) + Send> {
     seen: &'a Arc<Mutex<Seen>>,
     cancel: &'a Arc<AtomicBool>,
     mounts: &'a Arc<HashSet<(u64, u64)>>,
+    issues: &'a Arc<Mutex<Vec<(String, String)>>>,
     prune_mounts: bool,
 }
 
@@ -258,10 +268,11 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
                     Err((out, _)) if out.entries == 0 && out.malformed == 0 && !any => {
                         // Nothing usable: fall back to readdir+lstat below.
                     }
-                    Err((out, _)) => {
+                    Err((out, err)) => {
                         self.counters
                             .unreadable
                             .fetch_add(1 + out.malformed, Ordering::Relaxed);
+                        record_issue(self.issues, &dir, format!("bulk: {err}"));
                         continue;
                     }
                 }
@@ -269,8 +280,9 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
 
             let rd = match fs::read_dir(&dir) {
                 Ok(rd) => rd,
-                Err(_) => {
+                Err(e) => {
                     self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                    record_issue(self.issues, &dir, e.to_string());
                     continue;
                 }
             };
@@ -280,16 +292,18 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
                 }
                 let child = match dirent {
                     Ok(d) => d.path(),
-                    Err(_) => {
+                    Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                        record_issue(self.issues, &dir, e.to_string());
                         continue;
                     }
                 };
                 // Never follow symlinks.
                 let md = match fs::symlink_metadata(&child) {
                     Ok(md) => md,
-                    Err(_) => {
+                    Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                        record_issue(self.issues, &child, e.to_string());
                         continue;
                     }
                 };
@@ -324,6 +338,7 @@ where
     ));
     let counters = Arc::new(Counters::default());
     let seen = Arc::new(Mutex::new(Seen::default()));
+    let issues: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let emitter = Arc::new(Mutex::new(Emitter {
         cb: emit,
         first_batch_ms: None,
@@ -340,6 +355,7 @@ where
         let seen = Arc::clone(&seen);
         let cancel = Arc::clone(&cancel);
         let mounts = Arc::clone(&mounts);
+        let issues = Arc::clone(&issues);
         let prune = opts.prune_mounts;
         handles.push(std::thread::spawn(move || {
             let worker = Worker {
@@ -349,6 +365,7 @@ where
                 seen: &seen,
                 cancel: &cancel,
                 mounts: &mounts,
+                issues: &issues,
                 prune_mounts: prune,
             };
             worker.run();
@@ -361,6 +378,7 @@ where
         }
     }
     let em = lock(&emitter);
+    let issues_out = issues.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let cancelled = cancel.load(Ordering::Relaxed);
     let unreadable = counters.unreadable.load(Ordering::Relaxed);
     ScanStats {
@@ -380,6 +398,7 @@ where
         duration_ms: t0.elapsed().as_millis() as u64,
         first_batch_ms: em.first_batch_ms.unwrap_or(0),
         entries_100k_ms: em.t100k_ms.unwrap_or(0),
+        issues: issues_out,
     }
 }
 

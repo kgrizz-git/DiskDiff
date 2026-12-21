@@ -109,9 +109,20 @@ extension ContentView {
         HStack(spacing: 8) {
             Image(systemName: model.unreadable > 0 ? "lock.fill" : "xmark.circle")
                 .foregroundStyle(.secondary)
-            Text(incompleteText)
-                .font(.system(size: 12))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(incompleteText)
+                    .font(.system(size: 12))
+                ForEach(model.issueSamples, id: \.self) { sample in
+                    Text(sample)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
             Spacer()
+            Button("Open Full Disk Access Settings…") { openFDASettings() }
+            Button("Recheck") { model.start(root: model.scanRoot) }
+                .disabled(model.running)
         }
         .padding(8)
         .background(
@@ -119,6 +130,13 @@ extension ContentView {
             in: RoundedRectangle(cornerRadius: 8)
         )
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    func openFDASettings() {
+        let url = URL(
+            string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+        )
+        if let url { NSWorkspace.shared.open(url) }
     }
 
     var incompleteText: String {

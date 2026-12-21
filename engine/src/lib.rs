@@ -149,6 +149,7 @@ const _: () = {
 pub type DiskBatchCb =
     extern "C" fn(entries: *const DiskEntry, n: usize, user: *mut c_void) -> c_int;
 
+#[derive(Clone, Copy)]
 struct Cb {
     f: DiskBatchCb,
     user: *mut c_void,
@@ -163,6 +164,7 @@ enum DbMsg {
         seal: bool,
         unreadable: i64,
         physical_ondisk: u64,
+        issues: Vec<(String, String)>,
     },
 }
 
@@ -209,27 +211,51 @@ impl Batch {
         if self.db_tx.is_some() {
             self.rust_entries.push(e.clone());
         }
-        if self.entries.len() >= Self::MAX {
-            self.flush();
-        }
     }
 
-    fn flush(&mut self) {
+    fn full(&self) -> bool {
+        self.entries.len() >= Self::MAX
+    }
+
+    /// Remove the pending batch, if any, so the callback can run without
+    /// holding the mutex.
+    fn take(&mut self) -> Option<InFlight> {
         if self.entries.is_empty() {
-            return;
+            return None;
         }
-        let r = (self.cb.f)(self.entries.as_ptr(), self.entries.len(), self.cb.user);
-        self.entries.clear();
-        self.paths.clear();
-        if let Some(tx) = &self.db_tx {
-            // Bounded channel: backpressure here is intended.
-            let _ = tx.send(DbMsg::Batch(std::mem::take(&mut self.rust_entries)));
-        } else {
-            self.rust_entries.clear();
-        }
-        if r != 0 {
-            self.cancel.store(true, Ordering::Relaxed);
-        }
+        Some(InFlight {
+            entries: std::mem::take(&mut self.entries),
+            paths: std::mem::take(&mut self.paths),
+            rust_entries: std::mem::take(&mut self.rust_entries),
+        })
+    }
+}
+
+struct InFlight {
+    entries: Vec<DiskEntry>,
+    // Owns the memory the entry path pointers point into.
+    paths: Vec<CString>,
+    rust_entries: Vec<Entry>,
+}
+
+/// Invoke the foreign callback (and hand the batch to the DB thread) with no
+/// engine mutex held.
+fn deliver(flight: InFlight, cb: Cb, db_tx: Option<SyncSender<DbMsg>>, cancel: &AtomicBool) {
+    let InFlight {
+        entries,
+        paths,
+        rust_entries,
+    } = flight;
+    let r = (cb.f)(entries.as_ptr(), entries.len(), cb.user);
+    if let Some(tx) = db_tx {
+        // Bounded channel: backpressure here is intended.
+        let _ = tx.send(DbMsg::Batch(rust_entries));
+    }
+    // The callback is done; its path pointers can go now.
+    drop(paths);
+    drop(entries);
+    if r != 0 {
+        cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -342,6 +368,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     let mut seal = false;
                     let mut unreadable = 0i64;
                     let mut physical = 0u64;
+                    let mut finish_issues: Vec<(String, String)> = Vec::new();
                     for msg in rx {
                         match msg {
                             DbMsg::Batch(v) => w.push_batch(&v)?,
@@ -349,10 +376,12 @@ pub unsafe extern "C" fn diskscan_scan_start(
                                 seal: s,
                                 unreadable: u,
                                 physical_ondisk,
+                                issues,
                             } => {
                                 seal = s;
                                 unreadable = u;
                                 physical = physical_ondisk;
+                                finish_issues = issues;
                                 break;
                             }
                         }
@@ -363,6 +392,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         let summary = w.seal()?;
                         // Retention failure does not invalidate the sealed snapshot.
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
+                        store.record_issues(run, &finish_issues)?;
                         store.finish_scan_run(run, "complete", unreadable, unix_now())?;
                         Ok((Some(summary), snap))
                     } else {
@@ -401,20 +431,34 @@ pub unsafe extern "C" fn diskscan_scan_start(
     let join = std::thread::spawn(move || {
         let batch_inner = Arc::clone(&batch);
         let mut stats = scan::scan(&scan_opts, scan_cancel, move |e| {
-            batch_inner.lock().unwrap().push(e);
+            let (flight, cb, db_tx, cancel) = {
+                let mut b = batch_inner.lock().unwrap_or_else(|p| p.into_inner());
+                b.push(e);
+                let flight = if b.full() { b.take() } else { None };
+                (flight, b.cb, b.db_tx.clone(), Arc::clone(&b.cancel))
+            };
+            if let Some(flight) = flight {
+                deliver(flight, cb, db_tx, &cancel);
+            }
         });
-        let mut b = batch.lock().unwrap();
-        b.flush();
-        // The final flush may have requested cancellation; re-read the flag.
-        if b.cancel.load(Ordering::Relaxed) {
+        let (flight, cb, db_tx, cancel) = {
+            let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
+            (b.take(), b.cb, b.db_tx.take(), Arc::clone(&b.cancel))
+        };
+        if let Some(flight) = flight {
+            deliver(flight, cb, db_tx.clone(), &cancel);
+        }
+        // The final callback may have requested cancellation; re-read the flag.
+        if cancel.load(Ordering::Relaxed) {
             stats.cancelled = true;
             stats.complete = false;
         }
-        if let Some(tx) = b.db_tx.take() {
+        if let Some(tx) = db_tx {
             let _ = tx.send(DbMsg::Finish {
                 seal: stats.complete,
                 unreadable: stats.unreadable as i64,
                 physical_ondisk: stats.ondisk_deduped,
+                issues: stats.issues.clone(),
             });
         }
         stats
@@ -740,6 +784,39 @@ pub unsafe extern "C" fn diskscan_acknowledge_baseline(
         Err(db::StoreError::SnapshotNotFound(_)) => -5,
         Err(_) => -3,
     }
+}
+
+/// Copy the newest run's scan issues into `buf` as NUL-terminated
+/// "path<TAB>detail" lines. Returns the number of issues written, or -1.
+///
+/// # Safety
+/// `handle` must be valid; `buf` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_recent_issues(
+    handle: *mut StoreHandle,
+    buf: *mut c_char,
+    cap: usize,
+) -> c_int {
+    if handle.is_null() || buf.is_null() || cap == 0 {
+        return -1;
+    }
+    let store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
+    let issues = match store.recent_issues(50) {
+        Ok(v) => v,
+        Err(_) => return -1,
+    };
+    let mut text = String::new();
+    for (path, detail) in &issues {
+        text.push_str(path);
+        text.push('\t');
+        text.push_str(detail);
+        text.push('\n');
+    }
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+    *buf.add(n) = 0;
+    issues.len() as c_int
 }
 
 /// Newest complete snapshot id. Returns 0 on success, -1 bad args, -3 error,
