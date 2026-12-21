@@ -34,32 +34,42 @@ extension ScanModel {
         }
         // APFS Time Machine volumes keep machine directories at the root with
         // no backup store: ask the system for the configured destinations.
-        if let destination = timeMachineDestinationPath(), destination == volume.path {
+        if timeMachineDestinationPaths().contains(volume.path) {
             return "Time Machine destination volume"
         }
         return nil
     }
 
-    /// Mount path of a configured Time Machine destination, if any.
-    static func timeMachineDestinationPath() -> String? {
+    /// Mount paths of the configured Time Machine destinations.
+    static func timeMachineDestinationPaths() -> [String] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         process.arguments = ["destinationinfo"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = Pipe()
-        guard (try? process.run()) != nil else { return nil }
+        guard (try? process.run()) != nil else { return [] }
         process.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        for line in text.split(separator: "\n") where line.contains("URL :") {
-            let value = line.split(separator: ":", maxSplits: 1).last
-                .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-            if let url = URL(string: value) {
-                return url.path
+        return parseTimeMachineDestinations(String(data: data, encoding: .utf8) ?? "")
+    }
+
+    /// `tmutil destinationinfo` prints "Label : value" lines with padded
+    /// labels, so the key is trimmed, not substring-matched. Mount Point is
+    /// the identity of a mounted destination; a file URL is a fallback.
+    static func parseTimeMachineDestinations(_ text: String) -> [String] {
+        var paths: [String] = []
+        for line in text.split(separator: "\n") {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if key == "Mount Point", !value.isEmpty {
+                paths.append(value)
+            } else if key == "URL", let url = URL(string: value), url.isFileURL {
+                paths.append(url.path)
             }
         }
-        return nil
+        return paths
     }
 
     /// Container key for retention. Until the app has the IOKit container
