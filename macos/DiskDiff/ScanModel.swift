@@ -84,6 +84,7 @@ final class ScanModel: ObservableObject {
     func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
         if let reason = Self.timeMachineReason(for: root) {
+            resetState()
             status = "Not scanned: \(reason) (FR-052)"
             onFinish?()
             return
@@ -136,6 +137,8 @@ final class ScanModel: ObservableObject {
         persisted = 0
         snapshotId = 0
         lastComplete = false
+        hasScanned = false
+        scannedAt = nil
     }
 
     private func beginScan(

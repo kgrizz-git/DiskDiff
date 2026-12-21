@@ -95,16 +95,28 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertEqual(model.filtered.count, 1)
     }
 
-    func testMetadataAndApproximateFlags() {
-        let meta = row("/x/._y", ondisk: 1)
+    func testMetadataAndApproximateFlags() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffFlags-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let plain = dir.appendingPathComponent("notes.txt")
+        try Data("x".utf8).write(to: plain)
+        let vmImage = dir.appendingPathComponent("machine.qcow2")
+        try Data("x".utf8).write(to: vmImage)
+
+        XCTAssertTrue(row(vmImage.path, ondisk: 1).protected)
+        XCTAssertTrue(row("/System/x", ondisk: 1).protected)
+        // Nonexistent paths fail closed.
+        XCTAssertTrue(row("/x/does-not-exist", ondisk: 1).protected)
+        XCTAssertFalse(row(plain.path, ondisk: 1).protected)
+
+        let meta = row("\(dir.path)/._y", ondisk: 1)
         XCTAssertEqual(meta.junk, .metadata)
         XCTAssertTrue(meta.approximateDate)
-        let dated = row("/x/y", ondisk: 1, birth: 123)
+        let dated = row(plain.path, ondisk: 1, birth: 123)
         XCTAssertFalse(dated.approximateDate)
         XCTAssertEqual(dated.createdStamp, 123)
-        XCTAssertTrue(row("/x/vm.qcow2", ondisk: 1).protected)
-        XCTAssertTrue(row("/System/x", ondisk: 1).protected)
-        XCTAssertFalse(row("/x/notes.txt", ondisk: 1).protected)
     }
 
     func testTrashFlowIsConfirmedAndAudited() throws {
@@ -160,5 +172,26 @@ final class ScanModelFilterTests: XCTestCase {
         let sub = ScanModel.containerId(for: home + "/Library")
         XCTAssertNotEqual(base, sub)
         XCTAssertTrue(base.contains(home))
+    }
+
+    func testTimeMachineDetection() {
+        XCTAssertNotNil(ScanModel.timeMachineReason(for: "/Volumes/Backup/Backups.backupdb/Mac"))
+        XCTAssertNotNil(ScanModel.timeMachineReason(for: "/Volumes/X/Mac.backupbundle"))
+        XCTAssertNil(ScanModel.timeMachineReason(for: NSHomeDirectory()))
+    }
+
+    func testModifiedWindowFilter() {
+        let model = ScanModel()
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let day: UInt64 = 86400 * 1_000_000_000
+        model.createdWindow = .all
+        model.modifiedWindow = .week
+        model.rows = [
+            row("/a/old", ondisk: 1, mtime: now - 60 * day),
+            row("/a/new", ondisk: 1, mtime: now)
+        ]
+        XCTAssertEqual(model.filtered.map(\.name), ["new"])
+        model.modifiedWindow = .all
+        XCTAssertEqual(model.filtered.count, 2)
     }
 }

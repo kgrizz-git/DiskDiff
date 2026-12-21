@@ -384,8 +384,8 @@ fn canonical_alias(path: &str) -> String {
 /// other users' home directories, bundle and media-library internals, plus
 /// everything `trash_denylisted` covers. Fails closed on an unknown home.
 pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
-    if home.is_empty() {
-        return true; // cannot tell whose data this is: refuse
+    if home.is_empty() || !path.starts_with('/') {
+        return true; // cannot tell whose data this is, or not absolute: refuse
     }
     let normalized = canonical_alias(&normalize_lexical(path));
     let p = normalized.as_str();
@@ -708,5 +708,36 @@ mod tests {
             Kind::File,
             home
         ));
+        // Bundle and media-library internals are protected.
+        assert!(trash_path_denylisted(
+            "/Applications/Foo.app/Contents/MacOS/Foo",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/Users/me/Pictures/Photos.photoslibrary/originals/x.jpg",
+            Kind::File,
+            home
+        ));
+        // Lexical traversal, firmlink aliases and relative paths cannot bypass.
+        assert!(trash_path_denylisted(
+            "/Users/me/../other/file",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted("/etc/hosts", Kind::File, home));
+        assert!(trash_path_denylisted("/var/db/x", Kind::File, home));
+        assert!(trash_path_denylisted("System/Library/x", Kind::File, home));
+        // Fail closed when the home directory is unknown.
+        assert!(trash_path_denylisted("/Users/me/x", Kind::File, ""));
+    }
+
+    #[test]
+    fn normalize_and_aliases() {
+        assert_eq!(normalize_lexical("/a/./b//c/../d"), "/a/b/d");
+        assert_eq!(normalize_lexical("/"), "/");
+        assert_eq!(canonical_alias("/etc/hosts"), "/private/etc/hosts");
+        assert_eq!(canonical_alias("/var"), "/private/var");
+        assert_eq!(canonical_alias("/Users/me"), "/Users/me");
     }
 }

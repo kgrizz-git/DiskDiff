@@ -547,8 +547,13 @@ pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_
     };
     let home = std::env::var("HOME").unwrap_or_default();
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
+    // Resolve symlinks and relative components first; refuse if that fails.
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return 1;
+    };
+    let real = real.to_string_lossy();
     // Full-path layer (FR-043) plus the name-based classes (FR-039/040).
-    c_int::from(rules::trash_path_denylisted(path, k, &home))
+    c_int::from(rules::trash_path_denylisted(&real, k, &home))
 }
 
 /// Opaque handle to the local store for app-side actions (audit log,

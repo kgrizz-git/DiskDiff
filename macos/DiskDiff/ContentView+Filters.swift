@@ -68,7 +68,7 @@ extension ContentView {
         Text(provenanceText)
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
-            .lineLimit(2)
+            .lineLimit(3)
     }
 
     var provenanceText: String {
