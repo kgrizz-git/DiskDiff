@@ -132,8 +132,6 @@ extension ContentView {
                 Text("  hidden by default and revealed with the Metadata toggle.")
                 Text("Likely junk (caches, node_modules, build output) is shown in lists by")
                 Text("  default and hidden in aggregate views (FR-031).")
-                Text("On disk = sum(st_blocks × 512) or bulk DATAALLOCSIZE on exFAT;")
-                Text("  hardlinked inodes count once, APFS clones dedupe by clone-ID.")
                 Text("Hardlinked inodes count once in the physical total; APFS clones")
                 Text("  dedupe by clone-ID. The du gate compares a per-path sum instead.")
                 Text("Dates marked ~ are approximate (mtime fallback, birthtime missing).")

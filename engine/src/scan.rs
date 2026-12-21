@@ -76,7 +76,7 @@ struct Queue {
 #[derive(Default)]
 struct Seen {
     hardlinks: HashSet<(u64, u64)>,
-    clones: HashSet<u64>,
+    clones: HashSet<(u64, u64)>,
 }
 
 struct Emitter<F: FnMut(&Entry)> {
@@ -153,13 +153,14 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
             Kind::Other => counters.other.fetch_add(1, Ordering::Relaxed),
         };
         let mut count_physically = true;
-        if e.kind == Kind::File {
+        if e.kind == Kind::File && (e.nlink > 1 || e.clone_id != 0) {
             let mut s = lock(self.seen);
             if e.nlink > 1 && !s.hardlinks.insert((e.dev, e.ino)) {
                 count_physically = false;
                 counters.hardlinks_deduped.fetch_add(1, Ordering::Relaxed);
             }
-            if e.clone_id != 0 && !s.clones.insert(e.clone_id) {
+            // Clone IDs are only unique within a volume.
+            if e.clone_id != 0 && !s.clones.insert((e.dev, e.clone_id)) {
                 count_physically = false;
             }
         }
@@ -220,13 +221,20 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
             #[cfg(target_os = "macos")]
             {
                 let mut any = false;
-                let bulk = crate::bulk::read_dir(&dir, &mut bulk_buf, |e| {
+                let bulk = crate::bulk::read_dir(&dir, &mut bulk_buf, self.cancel, |e| {
                     any = true;
                     self.handle(e, dir_dev);
                 });
                 match bulk {
-                    Ok(_) => continue,
-                    Err((n, _)) if n == 0 && !any => {} // fall back below
+                    Ok(out) => {
+                        if out.malformed > 0 {
+                            self.counters
+                                .unreadable
+                                .fetch_add(out.malformed, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                    Err((n, _)) if n.entries == 0 && !any => {} // fall back below
                     Err(_) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
                         continue;

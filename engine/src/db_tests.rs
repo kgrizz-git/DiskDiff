@@ -17,6 +17,7 @@ fn entry(path: &str, kind: Kind, size: u64) -> Entry {
         ctime_ns: 1_700_000_100_000_000_000,
         dataless: false,
         sparse: false,
+        mount_point: false,
     }
 }
 

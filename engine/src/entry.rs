@@ -10,6 +10,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::SystemTime;
 
+/// `SF_DATALESS` from `sys/stat.h`: an online-only placeholder.
+pub const SF_DATALESS: u32 = 0x4000_0000;
+/// `UF_COMPRESSED` from `sys/stat.h`: transparently compressed.
+pub const UF_COMPRESSED: u32 = 0x0000_0020;
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -54,13 +59,14 @@ pub struct Entry {
     pub path: Vec<u8>,
     pub dev: u64,
     pub ino: u64,
-    /// APFS clone group ID (0 = not a clone / unknown). Populated from
-    /// ATTR_CMNEXT_CLONEID in the identity pass.
+    /// APFS clone group ID (0 = not a clone / unknown), from
+    /// ATTR_CMNEXT_CLONEID during the scan.
     pub clone_id: u64,
     pub kind: Kind,
     pub nlink: u64,
     pub size_logical: u64,
-    /// st_blocks * 512 (0 on exFAT, where bulk DATAALLOCSIZE is used instead).
+    /// Allocated bytes: bulk ATTR_FILE_DATAALLOCSIZE, or st_blocks * 512 when
+    /// falling back to lstat (unreliable on exFAT).
     pub size_ondisk: u64,
     pub birth_ns: u64,
     pub mtime_ns: u64,
@@ -70,10 +76,25 @@ pub struct Entry {
     /// Logical size exceeds allocated size (FR-011: show both, never a
     /// misleading single total).
     pub sparse: bool,
+    /// Directory is a mount point (ATTR_DIR_MOUNTSTATUS): do not descend.
+    pub mount_point: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn stat_flags(md: &Metadata) -> u32 {
+    use std::os::macos::fs::MetadataExt;
+    md.st_flags()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stat_flags(_md: &Metadata) -> u32 {
+    0
 }
 
 impl Entry {
     pub fn from_metadata(path: &Path, md: &Metadata) -> Entry {
+        let dataless = stat_flags(md) & SF_DATALESS != 0;
+        let ondisk = md.blocks() * 512;
         Entry {
             path: path_bytes(path).to_vec(),
             dev: md.dev(),
@@ -82,12 +103,13 @@ impl Entry {
             kind: Kind::of(md),
             nlink: md.nlink(),
             size_logical: md.size(),
-            size_ondisk: md.blocks() * 512,
+            size_ondisk: if dataless { 0 } else { ondisk },
             birth_ns: system_time_ns(md.created().ok()),
             mtime_ns: system_time_ns(md.modified().ok()),
             ctime_ns: md.ctime().max(0) as u64 * 1_000_000_000,
-            dataless: false,
-            sparse: md.size() > md.blocks() * 512 && md.blocks() > 0,
+            dataless,
+            sparse: !dataless && stat_flags(md) & UF_COMPRESSED == 0 && md.size() > ondisk,
+            mount_point: false,
         }
     }
 }
