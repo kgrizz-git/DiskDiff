@@ -707,12 +707,13 @@ impl SnapshotWriter<'_> {
             params![self.snapshot_id],
             |r| r.get(0),
         )?;
+        let stored_ondisk = self.physical_ondisk.unwrap_or(on + ron);
         let summary = SealSummary {
             entry_rows: n,
             rollup_rows,
             discovered: n + rn - apple_double,
             total_logical: lo + rlo,
-            total_ondisk: on + ron,
+            total_ondisk: stored_ondisk,
             non_utf8_paths: self.non_utf8.len() as i64,
         };
         tx.execute(

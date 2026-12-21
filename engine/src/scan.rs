@@ -100,6 +100,19 @@ impl<F: FnMut(&Entry)> Emitter<F> {
     }
 }
 
+/// Whether a directory entry is a mount point to skip. The mount-status flag
+/// is authoritative; the device change and mount-root identity are backstops.
+fn should_prune(
+    prune: bool,
+    mount_point: bool,
+    dev: u64,
+    parent_dev: u64,
+    ino: u64,
+    mounts: &HashSet<(u64, u64)>,
+) -> bool {
+    prune && (mount_point || dev != parent_dev || mounts.contains(&(dev, ino)))
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panicked worker must not poison the rest of the scan.
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -174,11 +187,19 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
             em.emit(&e);
         }
         if e.kind == Kind::Dir {
-            // A child on a different device than its directory is a mount
-            // point (APFS firmlinks report the same device and are walked).
-            // Also catch same-device mounts (bind mounts, volume aliases) by
-            // their mount-root identity.
-            if self.prune_mounts && (e.dev != parent_dev || self.mounts.contains(&(e.dev, e.ino))) {
+            // Authoritative mount-point flag from ATTR_DIR_MOUNTSTATUS (a
+            // mount point's bulk record describes the underlying filesystem,
+            // so dev/ino cannot identify it). The device and mount-root checks
+            // stay as backstops. APFS firmlinks report the same device and are
+            // walked.
+            if should_prune(
+                self.prune_mounts,
+                e.mount_point,
+                e.dev,
+                parent_dev,
+                e.ino,
+                self.mounts,
+            ) {
                 counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -234,9 +255,13 @@ impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
                         }
                         continue;
                     }
-                    Err((n, _)) if n.entries == 0 && !any => {} // fall back below
-                    Err(_) => {
-                        self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                    Err((out, _)) if out.entries == 0 && out.malformed == 0 && !any => {
+                        // Nothing usable: fall back to readdir+lstat below.
+                    }
+                    Err((out, _)) => {
+                        self.counters
+                            .unreadable
+                            .fetch_add(1 + out.malformed, Ordering::Relaxed);
                         continue;
                     }
                 }
@@ -355,5 +380,26 @@ where
         duration_ms: t0.elapsed().as_millis() as u64,
         first_batch_ms: em.first_batch_ms.unwrap_or(0),
         entries_100k_ms: em.t100k_ms.unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_pruning_decision() {
+        let mut mounts = HashSet::new();
+        mounts.insert((7u64, 42u64));
+        // The authoritative mount-status flag prunes even when dev matches.
+        assert!(should_prune(true, true, 1, 1, 2, &mounts));
+        // Device change (firmlink-free mount) prunes.
+        assert!(should_prune(true, false, 2, 1, 3, &mounts));
+        // Same-device mount root identity prunes.
+        assert!(should_prune(true, false, 7, 7, 42, &mounts));
+        // A firmlink (same device, unknown identity) is walked.
+        assert!(!should_prune(true, false, 1, 1, 9, &mounts));
+        // Disabled pruning crosses everything.
+        assert!(!should_prune(false, true, 2, 1, 3, &mounts));
     }
 }
