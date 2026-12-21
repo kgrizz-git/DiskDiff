@@ -7,9 +7,16 @@ extension ScanModel {
         let victims = rows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
         // Re-check with real-path resolution right before the action; the row
-        // flag is lexical only.
-        let protectedItems = victims.filter { Self.reallyProtected($0) }
-        let allowed = victims.filter { !Self.reallyProtected($0) }
+        // flag is lexical only. One resolution per victim.
+        var protectedItems: [EntryRow] = []
+        var allowed: [EntryRow] = []
+        for victim in victims {
+            if Self.reallyProtected(victim) {
+                protectedItems.append(victim)
+            } else {
+                allowed.append(victim)
+            }
+        }
         guard !allowed.isEmpty else {
             trashMessage = "Nothing to trash: all \(protectedItems.count) selected item(s) are protected."
             return

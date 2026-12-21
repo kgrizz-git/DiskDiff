@@ -532,7 +532,7 @@ pub unsafe extern "C" fn diskscan_trash_denylisted_lexical(
     };
     let home = home_dir();
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
-    c_int::from(rules::trash_path_denylisted(path, k, &home))
+    c_int::from(rules::trash_path_denylisted(path, k, home))
 }
 
 /// Junk classification for one path (FR-008/FR-031): 0 = none,
@@ -556,7 +556,7 @@ pub unsafe extern "C" fn diskscan_junk_class(path: *const c_char, kind: c_int) -
 /// 1 if the item is never trashable or delete-suggestible (FR-039/FR-040/
 /// FR-043: VM/disk images, media libraries, in-flight files, sealed system
 /// paths, other users' homes), else 0. Conservative: 1 on bad input. Uses
-/// `$HOME` for the current-user check.
+/// the cached current-user home directory.
 ///
 /// # Safety
 /// `path` must be a valid C string.
@@ -573,7 +573,7 @@ pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_
     };
     let real = real.to_string_lossy();
     // Full-path layer (FR-043) plus the name-based classes (FR-039/040).
-    c_int::from(rules::trash_path_denylisted(&real, k, &home))
+    c_int::from(rules::trash_path_denylisted(&real, k, home))
 }
 
 /// Opaque handle to the local store for app-side actions (audit log,
@@ -582,18 +582,31 @@ pub struct StoreHandle {
     store: Mutex<Store>,
 }
 
-/// The current user's home directory: `$HOME` is not trustworthy in every
-/// process context, so ask the system first.
-fn home_dir() -> String {
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if !pw.is_null() && !(*pw).pw_dir.is_null() {
-            if let Ok(s) = CStr::from_ptr((*pw).pw_dir).to_str() {
-                return s.to_string();
+/// The current user's home directory, resolved once and cached.
+/// `$HOME` is not trustworthy in every process context, so ask the system
+/// with the reentrant `getpwuid_r`.
+fn home_dir() -> &'static str {
+    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        unsafe {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut buf = [0u8; 4096];
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            );
+            if rc == 0 && !result.is_null() && !pwd.pw_dir.is_null() {
+                if let Ok(s) = CStr::from_ptr(pwd.pw_dir).to_str() {
+                    return s.to_string();
+                }
             }
         }
-    }
-    std::env::var("HOME").unwrap_or_default()
+        std::env::var("HOME").unwrap_or_default()
+    })
 }
 
 unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
