@@ -1,0 +1,43 @@
+import Foundation
+
+extension ScanModel {
+    var filtered: [EntryRow] {
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let cutoff: UInt64? = createdWindow == .all
+            ? nil
+            : now - UInt64(createdWindow.rawValue) * 86_400_000_000_000
+        let modifiedCutoff: UInt64? = modifiedWindow == .all
+            ? nil
+            : now - UInt64(modifiedWindow.rawValue) * 86_400_000_000_000
+        return rows.filter { row in
+            if let cutoff, row.createdStamp < cutoff { return false }
+            if let modifiedCutoff, row.mtime < modifiedCutoff { return false }
+            if row.junk == .metadata, !showMetadataJunk { return false }
+            if row.junk == .likely, !showLikelyJunk { return false }
+            switch kindFilter {
+            case .all: break
+            case .files: if row.isDir { return false }
+            case .folders: if !row.isDir { return false }
+            }
+            if maxDepth > 0, depth(of: row) > maxDepth { return false }
+            if !extensionFilter.isEmpty {
+                let wanted = extensionFilter
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " .")).lowercased()
+                let actual = (row.name as NSString).pathExtension.lowercased()
+                if wanted != actual { return false }
+            }
+            if !nameFilter.isEmpty, !row.name.lowercased().contains(nameFilter.lowercased()) {
+                return false
+            }
+            if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
+            return true
+        }.sorted { sizeBasis.value($0) > sizeBasis.value($1) }
+    }
+
+    var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }
+
+    private func depth(of row: EntryRow) -> Int {
+        let rel = EntryRow.relative(row.path, to: scanRoot)
+        return rel.split(separator: "/").count
+    }
+}

@@ -45,6 +45,8 @@ pub struct DiskStats {
     /// 1 = snapshot sealed, 0 = not persisted/discarded, -1 = store error.
     pub persisted: i64,
     pub snapshot_id: u64,
+    pub slow_dirs: u64,
+    pub skipped_dirs: u64,
 }
 
 impl From<ScanStats> for DiskStats {
@@ -68,6 +70,8 @@ impl From<ScanStats> for DiskStats {
             entries_100k_ms: s.entries_100k_ms,
             persisted: 0,
             snapshot_id: 0,
+            slow_dirs: s.slow_dirs,
+            skipped_dirs: s.skipped_dirs,
         }
     }
 }
@@ -111,7 +115,7 @@ impl Default for DiskOptions {
 // _Static_asserts.
 const _: () = {
     assert!(std::mem::size_of::<DiskEntry>() == 80);
-    assert!(std::mem::size_of::<DiskStats>() == 136);
+    assert!(std::mem::size_of::<DiskStats>() == 152);
     assert!(std::mem::size_of::<DiskOptions>() == 48);
     assert!(std::mem::offset_of!(DiskEntry, dev) == 16);
     assert!(std::mem::offset_of!(DiskEntry, birth_unix_ns) == 64);

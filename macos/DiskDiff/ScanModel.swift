@@ -23,6 +23,10 @@ final class ScanModel: ObservableObject {
     @Published var snapshotId: UInt64 = 0
     @Published var trashMessage: String?
     @Published var issueSamples: [String] = []
+    @Published var slowSamples: [String] = []
+    @Published var skippedSamples: [String] = []
+    @Published var slowDirs: UInt64 = 0
+    @Published var skippedDirs: UInt64 = 0
     @Published var scanRoot = ""
     @Published var hasScanned = false
     @Published var scannedAt: Date?
@@ -50,46 +54,6 @@ final class ScanModel: ObservableObject {
     var confirmTrash: ((Int) -> Bool)?
 
     var complete: Bool { lastComplete }
-
-    var filtered: [EntryRow] {
-        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
-        let cutoff: UInt64? = createdWindow == .all
-            ? nil
-            : now - UInt64(createdWindow.rawValue) * 86_400_000_000_000
-        let modifiedCutoff: UInt64? = modifiedWindow == .all
-            ? nil
-            : now - UInt64(modifiedWindow.rawValue) * 86_400_000_000_000
-        return rows.filter { row in
-            if let cutoff, row.createdStamp < cutoff { return false }
-            if let modifiedCutoff, row.mtime < modifiedCutoff { return false }
-            if row.junk == .metadata, !showMetadataJunk { return false }
-            if row.junk == .likely, !showLikelyJunk { return false }
-            switch kindFilter {
-            case .all: break
-            case .files: if row.isDir { return false }
-            case .folders: if !row.isDir { return false }
-            }
-            if maxDepth > 0, depth(of: row) > maxDepth { return false }
-            if !extensionFilter.isEmpty {
-                let wanted = extensionFilter
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " .")).lowercased()
-                let actual = (row.name as NSString).pathExtension.lowercased()
-                if wanted != actual { return false }
-            }
-            if !nameFilter.isEmpty, !row.name.lowercased().contains(nameFilter.lowercased()) {
-                return false
-            }
-            if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
-            return true
-        }.sorted { sizeBasis.value($0) > sizeBasis.value($1) }
-    }
-
-    var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }
-
-    private func depth(of row: EntryRow) -> Int {
-        let rel = EntryRow.relative(row.path, to: scanRoot)
-        return rel.split(separator: "/").count
-    }
 
     // MARK: - Scan
 
@@ -145,6 +109,11 @@ final class ScanModel: ObservableObject {
         ondisk = 0
         unreadable = 0
         mountBoundaries = 0
+        slowDirs = 0
+        skippedDirs = 0
+        slowSamples = []
+        skippedSamples = []
+        issueSamples = []
         durationMS = 0
         persisted = 0
         snapshotId = 0
@@ -183,6 +152,8 @@ final class ScanModel: ObservableObject {
             ondisk = stats.ondisk_deduped
             unreadable = stats.unreadable
             mountBoundaries = stats.mount_boundaries
+            slowDirs = stats.slow_dirs
+            skippedDirs = stats.skipped_dirs
             durationMS = stats.duration_ms
             persisted = stats.persisted
             snapshotId = stats.snapshot_id
@@ -203,7 +174,9 @@ final class ScanModel: ObservableObject {
     /// Representative unreadable paths for the remediation banner.
     private func loadIssues() {
         issueSamples = []
-        guard unreadable > 0 else { return }
+        slowSamples = []
+        skippedSamples = []
+        guard unreadable > 0 || slowDirs > 0 || skippedDirs > 0 else { return }
         var store: OpaquePointer?
         guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return }
         defer { diskscan_store_close(store) }
@@ -213,7 +186,34 @@ final class ScanModel: ObservableObject {
             issueSamples = []
             return
         }
-        issueSamples = String(cString: buffer).split(separator: "\n").prefix(3).map(String.init)
+        let samples = Self.classifyIssues(String(cString: buffer))
+        issueSamples = samples.unreadable
+        skippedSamples = samples.skipped
+        slowSamples = samples.slow
+    }
+
+    struct IssueSamples: Equatable {
+        var unreadable: [String] = []
+        var skipped: [String] = []
+        var slow: [String] = []
+    }
+
+    /// Split "path<TAB>detail" issue lines into at most three samples each.
+    static func classifyIssues(_ text: String) -> IssueSamples {
+        var out = IssueSamples()
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            let path = parts.first ?? ""
+            let detail = parts.count > 1 ? parts[1] : ""
+            if detail.hasPrefix("slow directory") {
+                if out.slow.count < 3 { out.slow.append(path) }
+            } else if detail.hasPrefix("skipped") {
+                if out.skipped.count < 3 { out.skipped.append(path) }
+            } else if out.unreadable.count < 3 {
+                out.unreadable.append(path)
+            }
+        }
+        return out
     }
 
     /// Skip the selected subtrees while the scan runs (FR-006).

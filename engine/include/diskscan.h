@@ -49,6 +49,8 @@ typedef struct {
     uint64_t entries_100k_ms;
     int64_t persisted;   /* 1 sealed, 0 not persisted/discarded, -1 store error */
     uint64_t snapshot_id;
+    uint64_t slow_dirs;    /* directories over the slow threshold */
+    uint64_t skipped_dirs; /* subtrees skipped by the user (scan incomplete) */
 } DiskStats;
 
 typedef struct {
@@ -130,7 +132,7 @@ int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 /* Layout parity with the Rust #[repr(C)] structs (64-bit targets). */
 #if defined(__LP64__) || defined(_LP64)
 _Static_assert(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
-_Static_assert(sizeof(DiskStats) == 136, "DiskStats layout drift");
+_Static_assert(sizeof(DiskStats) == 152, "DiskStats layout drift");
 _Static_assert(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 _Static_assert(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 _Static_assert(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
@@ -138,6 +140,8 @@ _Static_assert(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset
 _Static_assert(offsetof(DiskStats, duration_ms) == 96, "DiskStats.duration offset drift");
 _Static_assert(offsetof(DiskStats, persisted) == 120, "DiskStats.persisted offset drift");
 _Static_assert(offsetof(DiskStats, snapshot_id) == 128, "DiskStats.snapshot offset drift");
+_Static_assert(offsetof(DiskStats, slow_dirs) == 136, "DiskStats.slow offset drift");
+_Static_assert(offsetof(DiskStats, skipped_dirs) == 144, "DiskStats.skipped offset drift");
 #endif
 
 #ifdef __cplusplus

@@ -103,6 +103,7 @@ extension ContentView {
             + " skipped · \(persisted) · created: \(model.createdWindow.label)"
             + " · metadata junk: \(model.showMetadataJunk ? "shown" : "hidden")"
             + " · likely junk: \(model.showLikelyJunk ? "shown" : "hidden")"
+            + " · \(model.slowDirs) slow · \(model.skippedDirs) skipped"
     }
 
     var incompleteBanner: some View {
@@ -113,7 +114,19 @@ extension ContentView {
                 Text(incompleteText)
                     .font(.system(size: 12))
                 ForEach(model.issueSamples, id: \.self) { sample in
-                    Text(sample)
+                    Text("unreadable: \(sample)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                ForEach(model.skippedSamples, id: \.self) { sample in
+                    Text("skipped: \(sample) (snapshot not complete)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                ForEach(model.slowSamples, id: \.self) { sample in
+                    Text("slow: \(sample)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

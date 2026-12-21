@@ -130,11 +130,20 @@ fn should_prune(
     prune && (mount_point || dev != parent_dev || mounts.contains(&(dev, ino)))
 }
 
-fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, detail: String) {
+fn record_issue_capped(
+    issues: &Mutex<Vec<(String, String)>>,
+    path: &std::path::Path,
+    detail: String,
+    cap: usize,
+) {
     let mut v = issues.lock().unwrap_or_else(|p| p.into_inner());
-    if v.len() < 1000 {
+    if v.len() < cap {
         v.push((path.to_string_lossy().into_owned(), detail));
     }
+}
+
+fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, detail: String) {
+    record_issue_capped(issues, path, detail, 1000)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -243,7 +252,12 @@ impl Worker<'_> {
         let elapsed = started.elapsed().as_millis() as u64;
         if elapsed >= self.slow_threshold_ms {
             self.counters.slow_dirs.fetch_add(1, Ordering::Relaxed);
-            record_issue(self.issues, dir, format!("slow directory: {elapsed} ms"));
+            record_issue_capped(
+                self.issues,
+                dir,
+                format!("slow directory: {elapsed} ms"),
+                100,
+            );
         }
     }
 
@@ -285,10 +299,20 @@ impl Worker<'_> {
             #[cfg(target_os = "macos")]
             {
                 let mut any = false;
-                let bulk = crate::bulk::read_dir(&dir, &mut bulk_buf, self.cancel, |e| {
-                    any = true;
-                    self.handle(e, dir_dev);
-                });
+                let skip_now = || {
+                    lock(self.skip)
+                        .iter()
+                        .any(|skipped| dir.starts_with(skipped))
+                };
+                let bulk =
+                    crate::bulk::read_dir(&dir, &mut bulk_buf, self.cancel, &skip_now, |e| {
+                        any = true;
+                        self.handle(e, dir_dev);
+                    });
+                if skip_now() {
+                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                    record_issue_capped(self.issues, &dir, "skipped by user".to_string(), 100);
+                }
                 match bulk {
                     Ok(out) => {
                         if out.malformed > 0 {
@@ -323,6 +347,14 @@ impl Worker<'_> {
             for dirent in rd {
                 if self.cancel.load(Ordering::Relaxed) {
                     return;
+                }
+                if lock(self.skip)
+                    .iter()
+                    .any(|skipped| dir.starts_with(skipped))
+                {
+                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                    record_issue_capped(self.issues, &dir, "skipped by user".to_string(), 100);
+                    break;
                 }
                 let child = match dirent {
                     Ok(d) => d.path(),
@@ -463,7 +495,11 @@ where
         slow_dirs: counters.slow_dirs.load(Ordering::Relaxed),
         skipped_dirs: counters.skipped_dirs.load(Ordering::Relaxed),
         cancelled,
-        complete: !cancelled && unreadable == 0 && !panicked && !emitter_panicked,
+        complete: !cancelled
+            && unreadable == 0
+            && !panicked
+            && !emitter_panicked
+            && counters.skipped_dirs.load(Ordering::Relaxed) == 0,
         duration_ms: t0.elapsed().as_millis() as u64,
         first_batch_ms,
         entries_100k_ms,

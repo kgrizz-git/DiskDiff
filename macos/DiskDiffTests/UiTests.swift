@@ -10,6 +10,36 @@ final class ViewTests: XCTestCase {
         XCTAssertGreaterThan(host.frame.width, 0)
     }
 
+    func testContentViewRunningState() {
+        let model = ScanModel()
+        model.running = true
+        model.entries = 5
+        model.scanRoot = "/r"
+        model.hasScanned = true
+        let host = NSHostingView(rootView: ContentView(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.frame.height, 0)
+    }
+
+    func testContentViewWithIssuesAndPartialState() {
+        let model = ScanModel()
+        model.hasScanned = true
+        model.scanRoot = "/r"
+        model.unreadable = 2
+        model.slowDirs = 1
+        model.skippedDirs = 1
+        model.issueSamples = ["/a"]
+        model.slowSamples = ["/b"]
+        model.skippedSamples = ["/c"]
+        model.entries = 3
+        model.status = "partial"
+        let host = NSHostingView(rootView: ContentView(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.frame.height, 0)
+    }
+
     func testContentViewWithRowsAndPartialState() {
         let model = ScanModel()
         model.createdWindow = .all
@@ -218,5 +248,23 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertNil(model.scannedAt)
         XCTAssertTrue(model.rows.isEmpty)
         XCTAssertTrue(model.status.contains("Time Machine"))
+    }
+
+    func testIssueClassification() {
+        let text = "/a\tPermission denied\n/b\tskipped by user\n"
+            + "/c\tslow directory: 1200 ms\n/d\tOperation not permitted\n"
+        let samples = ScanModel.classifyIssues(text)
+        XCTAssertEqual(samples.unreadable, ["/a", "/d"])
+        XCTAssertEqual(samples.skipped, ["/b"])
+        XCTAssertEqual(samples.slow, ["/c"])
+        XCTAssertEqual(ScanModel.classifyIssues(""), ScanModel.IssueSamples())
+    }
+
+    func testSkipSelectionIsANoOpWhenIdle() {
+        let model = ScanModel()
+        model.skipSelection(["/x"]) // not running: must not crash
+        XCTAssertFalse(model.running)
+        XCTAssertEqual(model.slowDirs, 0)
+        XCTAssertEqual(model.skippedDirs, 0)
     }
 }
