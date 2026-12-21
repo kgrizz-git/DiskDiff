@@ -1,46 +1,98 @@
 import DiskScan
 import Foundation
+import SwiftUI
 
-/// Drives one scan through the C ABI and publishes streamed counts.
-///
-/// The engine runs the scan on its own thread. This class starts it, receives
-/// batches, and waits for the final statistics off the main thread. The
-/// background work keeps a strong reference to the model, so the `user`
-/// pointer handed to the engine cannot dangle while the scan runs.
+/// Drives one scan through the C ABI, keeps the largest entries, and
+/// publishes the list state.
 final class ScanModel: ObservableObject {
+    static let rowCap = 20000
+    static let displayCap = 500
+
+    @Published var rows: [EntryRow] = []
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
     @Published var dirs: UInt64 = 0
     @Published var logical: UInt64 = 0
     @Published var ondisk: UInt64 = 0
+    @Published var unreadable: UInt64 = 0
+    @Published var mountBoundaries: UInt64 = 0
     @Published var durationMS: UInt64 = 0
     @Published var running = false
     @Published var status = "idle"
+    @Published var persisted: Int64 = 0
+    @Published var snapshotId: UInt64 = 0
+    @Published var trashMessage: String?
+    @Published var scanRoot = ""
+    @Published var hasScanned = false
 
-    /// Only touched on the main thread (button actions and the completion hop).
+    /// Filter state (FR-025..031).
+    @Published var createdWindow: CreatedWindow = .week
+    /// FR-008: metadata hidden by default, `Show all` reveals it.
+    @Published var showMetadataJunk = false
+    /// FR-031: list/search default to showing likely junk.
+    @Published var showLikelyJunk = true
+    @Published var kindFilter: KindFilter = .all
+    @Published var sizePreset: SizePreset = .all
+    @Published var sizeBasis: SizeBasis = .ondisk
+    /// 0 = any depth.
+    @Published var maxDepth = 0
+
     private var handle: OpaquePointer?
+    private var callbackContext: CallbackContext?
+    private var pending: [EntryRow] = []
+    private var lastComplete = false
+    /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
+    var confirmTrash: ((Int) -> Bool)?
+
+    var complete: Bool { lastComplete }
+
+    var filtered: [EntryRow] {
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let cutoff: UInt64? = createdWindow == .all
+            ? nil
+            : now - UInt64(createdWindow.rawValue) * 86_400_000_000_000
+        return rows.filter { row in
+            if let cutoff, row.createdStamp < cutoff { return false }
+            if row.junk == .metadata, !showMetadataJunk { return false }
+            if row.junk == .likely, !showLikelyJunk { return false }
+            switch kindFilter {
+            case .all: break
+            case .files: if row.isDir { return false }
+            case .folders: if !row.isDir { return false }
+            }
+            if maxDepth > 0, depth(of: row) > maxDepth { return false }
+            if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
+            return true
+        }.sorted { sizeBasis.value($0) > sizeBasis.value($1) }
+    }
+
+    var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }
+
+    private func depth(of row: EntryRow) -> Int {
+        let rel = EntryRow.relative(row.path, to: scanRoot)
+        return rel.split(separator: "/").count
+    }
+
+    // MARK: - Scan
 
     func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
-        entries = 0
-        files = 0
-        dirs = 0
-        logical = 0
-        ondisk = 0
-        durationMS = 0
+        if root.contains(".backupbundle") || root.contains("Backups.backupdb") {
+            status = "Time Machine destinations are not scanned in 1A (FR-052)"
+            onFinish?()
+            return
+        }
+        resetState()
+        scanRoot = root
+        hasScanned = true
         running = true
         status = "scanning \(root)"
 
-        let user = Unmanaged.passUnretained(self).toOpaque()
-        var opts = DiskOptions(
-            root: nil, threads: 8, prune_mounts: 1, db_path: nil,
-            container_id: nil, floor_bytes: 0, full_keep: 0, tail_cap: 0
-        )
+        let context = CallbackContext(model: self, root: root)
+        callbackContext = context
+        let user = Unmanaged.passUnretained(context).toOpaque()
         var scanHandle: OpaquePointer?
-        let result: Int32 = root.withCString { cstr in
-            opts.root = cstr
-            return diskscan_scan_start(&opts, batchTrampoline, user, &scanHandle)
-        }
+        let result = beginScan(root: root, user: user, handle: &scanHandle)
         guard result == 0, let scanHandle else {
             running = false
             status = "start failed rc=\(result)"
@@ -53,25 +105,75 @@ final class ScanModel: ObservableObject {
             var stats = DiskStats()
             let waitResult = diskscan_scan_wait(scanHandle, &stats)
             DispatchQueue.main.async {
-                // Free on main, before clearing the handle, so a Cancel
-                // click can never touch a freed pointer.
                 diskscan_scan_free(scanHandle)
                 self.handle = nil
                 self.running = false
-                if waitResult == 0 {
-                    self.entries = stats.entries
-                    self.files = stats.files
-                    self.dirs = stats.dirs
-                    self.logical = stats.logical_bytes
-                    self.ondisk = stats.ondisk_deduped
-                    self.durationMS = stats.duration_ms
-                    self.status = "done · complete=\(stats.complete) · cancelled=\(stats.cancelled)"
-                        + " · mount boundaries=\(stats.mount_boundaries)"
-                } else {
-                    self.status = "wait failed rc=\(waitResult)"
-                }
+                self.flushPending()
+                self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
             }
+        }
+    }
+
+    private func resetState() {
+        rows = []
+        pending = []
+        entries = 0
+        files = 0
+        dirs = 0
+        logical = 0
+        ondisk = 0
+        unreadable = 0
+        mountBoundaries = 0
+        durationMS = 0
+        persisted = 0
+        snapshotId = 0
+        lastComplete = false
+    }
+
+    private func beginScan(
+        root: String, user: UnsafeMutableRawPointer, handle: inout OpaquePointer?
+    ) -> Int32 {
+        var opts = DiskOptions(
+            root: nil, threads: 8, prune_mounts: 1, db_path: nil,
+            container_id: nil, floor_bytes: 10 << 20, full_keep: 2, tail_cap: 3
+        )
+        let container = Self.containerId(for: root)
+        let store = Self.storeURL.path
+        return root.withCString { rootC in
+            container.withCString { containerC in
+                store.withCString { storeC in
+                    opts.root = rootC
+                    opts.container_id = containerC
+                    opts.db_path = storeC
+                    return diskscan_scan_start(&opts, batchTrampoline, user, &handle)
+                }
+            }
+        }
+    }
+
+    private func finishScan(stats: DiskStats, waitResult: Int32) {
+        if waitResult == 0 {
+            entries = stats.entries
+            files = stats.files
+            dirs = stats.dirs
+            logical = stats.logical_bytes
+            ondisk = stats.ondisk_deduped
+            unreadable = stats.unreadable
+            mountBoundaries = stats.mount_boundaries
+            durationMS = stats.duration_ms
+            persisted = stats.persisted
+            snapshotId = stats.snapshot_id
+            lastComplete = stats.complete != 0
+            if stats.cancelled != 0 {
+                status = "cancelled"
+            } else if stats.complete != 0 {
+                status = "complete"
+            } else {
+                status = "partial"
+            }
+        } else {
+            status = "wait failed rc=\(waitResult)"
         }
     }
 
@@ -80,18 +182,45 @@ final class ScanModel: ObservableObject {
         _ = diskscan_scan_cancel(handle)
     }
 
-    /// Called on an engine worker thread; hop to main for UI updates.
-    fileprivate func batch(count: Int) {
+    /// Called on an engine worker thread with a batch of entries.
+    func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {
+        guard let entries else { return }
+        var batch: [EntryRow] = []
+        batch.reserveCapacity(count)
+        for index in 0 ..< count {
+            let record = entries[index]
+            guard let rawPath = record.path else { continue }
+            batch.append(
+                EntryRow(
+                    path: String(cString: rawPath),
+                    kind: record.kind,
+                    ondisk: record.size_ondisk,
+                    logical: record.size_logical,
+                    birth: record.birth_unix_ns,
+                    mtime: record.mtime_unix_ns,
+                    root: root
+                )
+            )
+        }
         DispatchQueue.main.async { [weak self] in
-            self?.entries += UInt64(count)
+            guard let self else { return }
+            self.pending.append(contentsOf: batch)
+            self.entries += UInt64(count)
+            if self.pending.count >= 4096 {
+                self.flushPending()
+            }
         }
     }
-}
 
-/// C function pointer trampoline: no captures allowed, so the model arrives
-/// through the opaque `user` pointer.
-private let batchTrampoline: DiskBatchCb = { _, count, user in
-    guard let user else { return 1 }
-    Unmanaged<ScanModel>.fromOpaque(user).takeUnretainedValue().batch(count: Int(count))
-    return 0
+    private func flushPending() {
+        guard !pending.isEmpty else { return }
+        rows.append(contentsOf: pending)
+        pending.removeAll(keepingCapacity: true)
+        if rows.count > Self.rowCap {
+            rows.sort { Self.sortValue($0) > Self.sortValue($1) }
+            rows.removeLast(rows.count - Self.rowCap)
+        }
+    }
+
+    private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
 }

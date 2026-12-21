@@ -1,59 +1,93 @@
 import DiskScan
 import SwiftUI
 
+/// Graphite Instrument scan-state surfaces (Phase 1A): the list row is the
+/// product, every number carries provenance, and metadata is neutral.
 struct ContentView: View {
-    @StateObject private var model = ScanModel()
-    @State private var folder = NSHomeDirectory()
+    @StateObject var model: ScanModel
+    @State var folder = NSHomeDirectory()
+    @State var selection = Set<String>()
+    @State var showExplain = false
+
+    init(model: ScanModel = ScanModel()) {
+        _model = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            controls
+            whatsNew
+            filters
+            provenance
+            if model.hasScanned && !model.running && !model.complete {
+                incompleteBanner
+            }
+            results
+            footer
+        }
+        .padding(14)
+        .frame(minWidth: 1080, minHeight: 700)
+        .alert(
+            "Trash",
+            isPresented: Binding(
+                get: { model.trashMessage != nil },
+                set: { if !$0 { model.trashMessage = nil } }
+            )
+        ) {
+            Button("OK") { model.trashMessage = nil }
+        } message: {
+            Text(model.trashMessage ?? "")
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("DiskDiff")
-                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .font(.system(size: 26, weight: .bold, design: .rounded))
             Text(String(cString: diskscan_version()))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                TextField("Folder to scan", text: $folder)
-                    .textFieldStyle(.roundedBorder)
-                Button("Choose…") { chooseFolder() }
-                Button(model.running ? "Cancel" : "Scan") {
-                    if model.running {
-                        model.cancel()
-                    } else {
-                        model.start(root: folder)
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                GridRow { Text("Entries"); Text("\(model.entries)").monospacedDigit() }
-                GridRow { Text("Files"); Text("\(model.files)").monospacedDigit() }
-                GridRow { Text("Folders"); Text("\(model.dirs)").monospacedDigit() }
-                GridRow { Text("Logical"); Text(ByteFormat.string(model.logical)).monospacedDigit() }
-                GridRow { Text("On disk"); Text(ByteFormat.string(model.ondisk)).monospacedDigit() }
-                GridRow { Text("Duration"); Text("\(model.durationMS) ms").monospacedDigit() }
-            }
-            .font(.system(size: 12, design: .monospaced))
-
-            Text(model.status)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-
             Spacer()
+            Button {
+                showExplain.toggle()
+            } label: {
+                Label("Explain", systemImage: "info.circle")
+            }
+            .popover(isPresented: $showExplain, arrowEdge: .bottom) {
+                explain
+            }
         }
-        .padding(20)
-        .frame(minWidth: 620, minHeight: 320)
     }
 
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            folder = url.path
+    private var controls: some View {
+        HStack(spacing: 8) {
+            TextField("Folder to scan", text: $folder)
+                .textFieldStyle(.roundedBorder)
+            Button("Choose…") { chooseFolder() }
+            Button(model.running ? "Cancel" : "Scan") {
+                if model.running {
+                    model.cancel()
+                } else {
+                    model.start(root: folder)
+                }
+            }
+            .keyboardShortcut(.defaultAction)
         }
+    }
+
+    private var whatsNew: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("What's new")
+                .font(.system(size: 15, weight: .semibold))
+            Text(createdPill)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+    }
+
+    private var createdPill: String {
+        "Created · \(model.createdWindow.label) ▾"
     }
 }

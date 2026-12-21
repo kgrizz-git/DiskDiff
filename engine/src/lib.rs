@@ -515,6 +515,42 @@ pub extern "C" fn diskscan_version() -> *const c_char {
         .as_ptr()
 }
 
+/// Junk classification for one path (FR-008/FR-031): 0 = none,
+/// 1 = metadata junk, 2 = likely junk. `kind` is the DiskEntry kind.
+///
+/// # Safety
+/// `path` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_junk_class(path: *const c_char, kind: c_int) -> c_int {
+    let Some(path) = cstr(path) else {
+        return 0;
+    };
+    let k = if kind == 1 { Kind::Dir } else { Kind::File };
+    match rules::junk_class(path, k) {
+        rules::JunkClass::Metadata => 1,
+        rules::JunkClass::LikelyJunk => 2,
+        rules::JunkClass::None => 0,
+    }
+}
+
+/// 1 if the item is never trashable or delete-suggestible (FR-039/FR-040/
+/// FR-043: VM/disk images, media libraries, in-flight files, sealed system
+/// paths, other users' homes), else 0. Conservative: 1 on bad input. Uses
+/// `$HOME` for the current-user check.
+///
+/// # Safety
+/// `path` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_int) -> c_int {
+    let Some(path) = cstr(path) else {
+        return 1;
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let k = if kind == 1 { Kind::Dir } else { Kind::File };
+    // Full-path layer (FR-043) plus the name-based classes (FR-039/040).
+    c_int::from(rules::trash_path_denylisted(path, k, &home))
+}
+
 /// Opaque handle to the local store for app-side actions (audit log,
 /// baseline acknowledgement, latest snapshot lookup).
 pub struct StoreHandle {

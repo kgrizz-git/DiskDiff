@@ -1,0 +1,166 @@
+import DiskScan
+import SwiftUI
+
+extension ContentView {
+    var results: some View {
+        Table(model.displayRows, selection: $selection) {
+            TableColumn("Name") { row in
+                HStack(spacing: 6) {
+                    Image(systemName: row.isDir ? "folder" : "doc")
+                        .foregroundStyle(.secondary)
+                    Text(row.name).lineLimit(1).truncationMode(.middle)
+                    if row.protected {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Protected from deletion")
+                    }
+                }
+            }
+            .width(min: 200)
+            TableColumn("On disk") { row in
+                Text(ByteFormat.string(row.ondisk))
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .frame(width: 112, alignment: .trailing)
+                    .monospacedDigit()
+            }
+            .width(120)
+            TableColumn("Logical") { row in
+                Text(ByteFormat.string(row.logical))
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 96, alignment: .trailing)
+                    .monospacedDigit()
+            }
+            .width(104)
+            TableColumn("Created") { row in
+                Text((row.approximateDate ? "~ " : "") + dateText(row.createdStamp))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .help(row.approximateDate ? "Birthtime unavailable: approximate (mtime)" : "")
+            }
+            .width(150)
+            TableColumn("Modified") { row in
+                Text(dateText(row.mtime))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .width(150)
+            TableColumn("Kind") { row in
+                Text(row.kindLabel)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .width(70)
+            TableColumn("Path") { row in
+                Text(row.path).lineLimit(1).truncationMode(.middle)
+            }
+            .width(min: 180)
+        }
+        .environment(\.defaultMinListRowHeight, 30)
+        .onDeleteCommand { model.trash(selection: selection) }
+    }
+
+    var footer: some View {
+        HStack(spacing: 14) {
+            Button(role: .destructive) {
+                model.trash(selection: selection)
+            } label: {
+                Label("Move to Trash…", systemImage: "trash")
+            }
+            .disabled(selection.isEmpty || model.running)
+
+            Button {
+                revealSelection()
+            } label: {
+                Label("Reveal", systemImage: "folder")
+            }
+            .disabled(selection.isEmpty)
+
+            Button {
+                copySelection()
+            } label: {
+                Label("Copy Path", systemImage: "doc.on.doc")
+            }
+            .disabled(selection.isEmpty)
+
+            Spacer()
+
+            ForEach(statLabels, id: \.0) { label, value in
+                Text("\(label) \(value)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    var statLabels: [(String, String)] {
+        [
+            ("entries", "\(model.entries)"),
+            ("files", "\(model.files)"),
+            ("folders", "\(model.dirs)"),
+            ("logical", ByteFormat.string(model.logical)),
+            ("on disk", ByteFormat.string(model.ondisk)),
+            ("time", "\(model.durationMS) ms")
+        ]
+    }
+
+    var explain: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("How these numbers are made").font(.headline)
+            Group {
+                Text("On-disk size: st_blocks × 512 on APFS/HFS+; bulk DATAALLOCSIZE on exFAT,")
+                Text("  where st_blocks is unreliable. Logical size is always available.")
+                Text("Aggregation floor: 10 MiB. Smaller files roll up per folder/month/kind;")
+                Text("  rollup rows cannot answer arbitrary per-file queries.")
+                Text("Retention: newest 2 full snapshots + a rollup-only tail capped at 3.")
+                Text("AppleDouble, .DS_Store, Spotlight and FSEvents data are metadata junk,")
+                Text("  hidden by default and revealed with the Metadata toggle.")
+                Text("Likely junk (caches, node_modules, build output) is shown in lists by")
+                Text("  default and hidden in aggregate views (FR-031).")
+                Text("Hardlinked inodes count once in the physical total; APFS clones")
+                Text("  dedupe by clone-ID. The du gate compares a per-path sum instead.")
+                Text("Dates marked ~ are approximate (mtime fallback, birthtime missing).")
+                Text("A scan is partial if any directory or entry was unreadable; mount")
+                Text("  points are skipped while APFS firmlinks stay in the same tree.")
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: 460)
+    }
+
+    func dateText(_ nanoseconds: UInt64) -> String {
+        guard nanoseconds > 0 else { return "unknown" }
+        return Date(timeIntervalSince1970: TimeInterval(nanoseconds) / 1_000_000_000)
+            .formatted(date: .abbreviated, time: .shortened)
+    }
+
+    func selectedPaths() -> [String] {
+        model.rows.filter { selection.contains($0.id) }.map(\.path)
+    }
+
+    func revealSelection() {
+        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    func copySelection() {
+        let paths = selectedPaths()
+        guard !paths.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            folder = url.path
+        }
+    }
+}

@@ -87,6 +87,12 @@ void diskscan_scan_free(ScanHandle *handle);
 
 const char *diskscan_version(void);
 
+/* Junk classification: 0 none, 1 metadata junk (FR-008), 2 likely junk
+ * (FR-031). kind is the DiskEntry kind. */
+int diskscan_junk_class(const char *path, int32_t kind);
+/* 1 if never trashable/delete-suggestible (FR-039/FR-040), else 0. */
+int diskscan_trash_denylisted(const char *path, int32_t kind);
+
 /* ---- Store handle (app-side actions) ---------------------------------- */
 
 /* Opaque local-database handle. */

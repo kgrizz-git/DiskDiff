@@ -2,3 +2,5 @@
 --maxwidth 110
 --swiftversion 5
 --exclude tmp, target, macos/DiskDiff.xcodeproj
+# SwiftLint owns trailing-comma policy (they disagree by default).
+--disable trailingCommas

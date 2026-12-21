@@ -1,0 +1,164 @@
+@testable import DiskDiff
+import SwiftUI
+import XCTest
+
+final class ViewTests: XCTestCase {
+    func testContentViewBuildsAndLaysOut() {
+        let host = NSHostingView(rootView: ContentView())
+        host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.frame.width, 0)
+    }
+
+    func testContentViewWithRowsAndPartialState() {
+        let model = ScanModel()
+        model.createdWindow = .all
+        model.showMetadataJunk = true
+        model.scanRoot = "/a"
+        model.hasScanned = true
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        model.rows = [
+            EntryRow(
+                path: "/a/big.bin", kind: 0, ondisk: 9_000_000_000, logical: 4_000_000_000,
+                birth: now, mtime: now, root: "/a"
+            ),
+            EntryRow(
+                path: "/a/Safari.app", kind: 1, ondisk: 3_000_000_000, logical: 3_000_000_000,
+                birth: 0, mtime: now, root: "/a"
+            ),
+            EntryRow(
+                path: "/a/._x", kind: 0, ondisk: 4096, logical: 4096,
+                birth: 0, mtime: 0, root: "/a"
+            )
+        ]
+        model.entries = 3
+        model.unreadable = 2
+        let host = NSHostingView(rootView: ContentView(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.frame.height, 0)
+    }
+}
+
+final class ScanModelFilterTests: XCTestCase {
+    private func row(
+        _ path: String, ondisk: UInt64, birth: UInt64 = 0, mtime: UInt64 = 0, kind: UInt8 = 0,
+        root: String = ""
+    ) -> EntryRow {
+        EntryRow(
+            path: path, kind: kind, ondisk: ondisk, logical: ondisk, birth: birth, mtime: mtime,
+            root: root
+        )
+    }
+
+    func testFiltersCompose() {
+        let model = ScanModel()
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let day: UInt64 = 86400 * 1_000_000_000
+        model.rows = [
+            row("/a/old.bin", ondisk: 500_000_000, mtime: now - 60 * day),
+            row("/a/new.bin", ondisk: 50_000_000, birth: now - day),
+            row("/a/folder", ondisk: 2_000_000_000, birth: now, kind: 1)
+        ]
+        model.createdWindow = .week
+        XCTAssertEqual(Set(model.filtered.map(\.name)), ["new.bin", "folder"])
+
+        model.createdWindow = .all
+        XCTAssertEqual(model.filtered.count, 3)
+
+        model.kindFilter = .files
+        XCTAssertEqual(model.filtered.count, 2)
+
+        model.kindFilter = .all
+        model.sizePreset = .gb1
+        XCTAssertEqual(model.filtered.map(\.name), ["folder"])
+
+        model.sizePreset = .all
+        model.sizeBasis = .logical
+        XCTAssertEqual(model.filtered.count, 3)
+    }
+
+    func testJunkIsRelativeToScanRoot() {
+        let caches = "/r/Library/Caches"
+        let inside = row("\(caches)/a/b.bin", ondisk: 1, root: caches)
+        XCTAssertEqual(inside.junk, .none)
+        let wider = row("\(caches)/a/b.bin", ondisk: 1, root: "/r")
+        XCTAssertEqual(wider.junk, .likely)
+
+        let model = ScanModel()
+        model.scanRoot = wider.path
+        model.createdWindow = .all
+        model.rows = [wider]
+        model.showLikelyJunk = false
+        XCTAssertTrue(model.filtered.isEmpty)
+        model.showLikelyJunk = true
+        XCTAssertEqual(model.filtered.count, 1)
+    }
+
+    func testMetadataAndApproximateFlags() {
+        let meta = row("/x/._y", ondisk: 1)
+        XCTAssertEqual(meta.junk, .metadata)
+        XCTAssertTrue(meta.approximateDate)
+        let dated = row("/x/y", ondisk: 1, birth: 123)
+        XCTAssertFalse(dated.approximateDate)
+        XCTAssertEqual(dated.createdStamp, 123)
+        XCTAssertTrue(row("/x/vm.qcow2", ondisk: 1).protected)
+        XCTAssertTrue(row("/System/x", ondisk: 1).protected)
+        XCTAssertFalse(row("/x/notes.txt", ondisk: 1).protected)
+    }
+
+    func testTrashFlowIsConfirmedAndAudited() throws {
+        let model = ScanModel()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTrash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("junk.zip")
+        try Data(repeating: 3, count: 2048).write(to: file)
+        model.scanRoot = dir.path
+        model.rows = [row(file.path, ondisk: 2048)]
+        model.confirmTrash = { _ in false }
+        model.trash(selection: [file.path])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) // declined
+
+        model.confirmTrash = { _ in true }
+        model.trash(selection: [file.path])
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(model.trashMessage, "Moved 1 item(s) to the Trash (audited).")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        model.trash(selection: []) // empty selection is a no-op
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testProtectedItemIsSkipped() throws {
+        let model = ScanModel()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffProtected-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vmImage = dir.appendingPathComponent("machine.qcow2")
+        try Data(repeating: 1, count: 1024).write(to: vmImage)
+        model.scanRoot = dir.path
+        model.rows = [row(vmImage.path, ondisk: 1024)]
+        model.confirmTrash = { _ in true }
+        model.trash(selection: [vmImage.path])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vmImage.path))
+        XCTAssertTrue(model.trashMessage?.contains("protected") ?? false)
+        XCTAssertFalse(model.rows.isEmpty)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testTopNIsBoundedAndSorted() {
+        let model = ScanModel()
+        model.createdWindow = .all
+        model.rows = (0 ..< 600).map { row("/f\($0)", ondisk: UInt64($0)) }
+        XCTAssertEqual(model.displayRows.count, ScanModel.displayCap)
+        XCTAssertEqual(model.displayRows.first?.ondisk, 599)
+    }
+
+    func testContainerKeyIncludesRoot() {
+        let home = NSHomeDirectory()
+        let base = ScanModel.containerId(for: home)
+        let sub = ScanModel.containerId(for: home + "/Library")
+        XCTAssertNotEqual(base, sub)
+        XCTAssertTrue(base.contains(home))
+    }
+}

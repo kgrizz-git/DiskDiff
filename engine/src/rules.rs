@@ -348,6 +348,43 @@ pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
     false
 }
 
+/// FR-043 action-layer protection on the full path: sealed system locations,
+/// other users' home directories, and everything `trash_denylisted` covers.
+pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    let p = if trimmed.is_empty() { "/" } else { trimmed };
+    if p == "/" {
+        return true;
+    }
+    let name = p.rsplit('/').next().unwrap_or(p);
+    if trash_denylisted(name, kind) {
+        return true;
+    }
+    const SEALED: [&str; 7] = [
+        "/System",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/Library",
+        "/private/etc",
+        "/private/var/db",
+    ];
+    if SEALED
+        .iter()
+        .any(|sealed| p == *sealed || p.starts_with(&format!("{sealed}/")))
+    {
+        return true;
+    }
+    let home = home.trim_end_matches('/');
+    if p.starts_with("/Users/")
+        && !home.is_empty()
+        && (p == home || !p.starts_with(&format!("{home}/")))
+    {
+        return true; // another user's data, or the home root itself
+    }
+    false
+}
+
 /// Extension without the dot; a dotfile with no other dot has none.
 pub fn extension_of(name: &str) -> Option<&str> {
     match name.rsplit_once('.') {
@@ -598,5 +635,34 @@ mod tests {
         assert!(trash_denylisted("~$report.docx", Kind::File));
         assert!(!trash_denylisted("notes.txt", Kind::File));
         assert!(!trash_denylisted("Caches", Kind::Dir));
+    }
+
+    #[test]
+    fn trash_path_layer_protects_system_and_other_users() {
+        let home = "/Users/me";
+        assert!(trash_path_denylisted("/", Kind::Dir, home));
+        assert!(trash_path_denylisted("/System/Library/x", Kind::File, home));
+        assert!(trash_path_denylisted("/usr/bin/true", Kind::File, home));
+        assert!(trash_path_denylisted(
+            "/Users/other/Documents/x.zip",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(home, Kind::Dir, home));
+        assert!(trash_path_denylisted(
+            "/Volumes/Extreme SSD/vm.qcow2/",
+            Kind::File,
+            home
+        ));
+        assert!(!trash_path_denylisted(
+            "/Users/me/Downloads/big.zip",
+            Kind::File,
+            home
+        ));
+        assert!(!trash_path_denylisted(
+            "/Volumes/Extreme SSD/old.dmg.bak",
+            Kind::File,
+            home
+        ));
     }
 }
