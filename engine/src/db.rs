@@ -520,6 +520,7 @@ impl Store {
             rollups: HashMap::new(),
             non_utf8: Vec::new(),
             complete_on_seal: false,
+            physical_ondisk: None,
             written: 0,
             rolled_up: 0,
         }
@@ -534,6 +535,7 @@ pub struct SnapshotWriter<'a> {
     rollups: HashMap<(String, String, MimeBucket), RollupAgg>,
     non_utf8: Vec<(String, String)>, // (hex raw, lossy display)
     complete_on_seal: bool,
+    physical_ondisk: Option<i64>,
     pub written: u64,
     pub rolled_up: u64,
 }
@@ -608,8 +610,8 @@ impl SnapshotWriter<'_> {
                         birth_approx,
                         bundle_root,
                         apple_double,
-                        0i64,
-                        0i64,
+                        i64::from(e.sparse),
+                        i64::from(e.dataless),
                         e.nlink as i64,
                         mime.as_str(),
                         Option::<String>::None,
@@ -628,6 +630,12 @@ impl SnapshotWriter<'_> {
     /// no unreadable directories) before sealing.
     pub fn mark_complete(&mut self) {
         self.complete_on_seal = true;
+    }
+
+    /// Physical total from the scan (hardlinks and clones counted once); the
+    /// stored snapshot total uses it instead of the per-path sum.
+    pub fn set_physical_ondisk(&mut self, bytes: u64) {
+        self.physical_ondisk = Some(bytes as i64);
     }
 
     /// Write rollups and issues, fill the snapshot totals, and cache

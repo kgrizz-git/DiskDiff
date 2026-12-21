@@ -122,8 +122,9 @@ extension ContentView {
         VStack(alignment: .leading, spacing: 6) {
             Text("How these numbers are made").font(.headline)
             Group {
-                Text("On-disk size: st_blocks × 512 on APFS/HFS+; bulk DATAALLOCSIZE on exFAT,")
-                Text("  where st_blocks is unreliable. Logical size is always available.")
+                Text("On-disk size: bulk DATAALLOCSIZE (falls back to st_blocks × 512);")
+                Text("  exFAT has no usable st_blocks. Logical size is always available.")
+                Text("Online-only (dataless) files count no local bytes.")
                 Text("Aggregation floor: 10 MiB. Smaller files roll up per folder/month/kind;")
                 Text("  rollup rows cannot answer arbitrary per-file queries.")
                 Text("Retention: newest 2 full snapshots + a rollup-only tail capped at 3.")

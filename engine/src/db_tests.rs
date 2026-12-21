@@ -15,6 +15,8 @@ fn entry(path: &str, kind: Kind, size: u64) -> Entry {
         birth_ns: 1_700_000_000_000_000_000,
         mtime_ns: 1_700_000_100_000_000_000,
         ctime_ns: 1_700_000_100_000_000_000,
+        dataless: false,
+        sparse: false,
     }
 }
 

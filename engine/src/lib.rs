@@ -4,6 +4,8 @@
 //! Scans run on their own thread behind an opaque handle so the UI can
 //! cancel and wait independently.
 
+#[cfg(target_os = "macos")]
+mod bulk;
 pub mod db;
 pub mod entry;
 mod mounts;
@@ -157,7 +159,11 @@ unsafe impl Send for Cb {}
 
 enum DbMsg {
     Batch(Vec<Entry>),
-    Finish { seal: bool, unreadable: i64 },
+    Finish {
+        seal: bool,
+        unreadable: i64,
+        physical_ondisk: u64,
+    },
 }
 
 struct PersistConfig {
@@ -335,21 +341,25 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
                     let mut seal = false;
                     let mut unreadable = 0i64;
+                    let mut physical = 0u64;
                     for msg in rx {
                         match msg {
                             DbMsg::Batch(v) => w.push_batch(&v)?,
                             DbMsg::Finish {
                                 seal: s,
                                 unreadable: u,
+                                physical_ondisk,
                             } => {
                                 seal = s;
                                 unreadable = u;
+                                physical = physical_ondisk;
                                 break;
                             }
                         }
                     }
                     if seal {
                         w.mark_complete();
+                        w.set_physical_ondisk(physical);
                         let summary = w.seal()?;
                         // Retention failure does not invalidate the sealed snapshot.
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
@@ -404,6 +414,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
             let _ = tx.send(DbMsg::Finish {
                 seal: stats.complete,
                 unreadable: stats.unreadable as i64,
+                physical_ondisk: stats.ondisk_deduped,
             });
         }
         stats

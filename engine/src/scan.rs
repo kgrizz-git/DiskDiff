@@ -3,11 +3,14 @@
 //! Bounded parallel directory work: workers pull directories from a shared
 //! queue, stream entries through one serialized emitter, and (optionally)
 //! stop at real mount points. APFS firmlinks are not mount points and are
-//! traversed. Hardlinked inodes are deduplicated for the physical total;
-//! clone-ID dedup joins in the identity pass.
+//! traversed. On macOS each directory is read with `getattrlistbulk` (falling
+//! back to `readdir`+`lstat` if bulk yields nothing); hardlinked inodes and
+//! APFS clone groups are deduplicated for the physical total.
 
 use std::collections::{HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -35,7 +38,7 @@ pub struct ScanStats {
     pub logical_bytes: u64,
     /// Sum over every path (comparable to `du`).
     pub ondisk_bytes: u64,
-    /// Physical footprint: hardlinked inodes counted once (clones join later).
+    /// Physical footprint: hardlinked inodes and clone groups counted once.
     pub ondisk_deduped: u64,
     pub hardlinks_deduped: u64,
     pub unreadable: u64,
@@ -63,13 +66,17 @@ struct Counters {
 }
 
 struct Queue {
-    paths: VecDeque<PathBuf>,
+    /// Each queued directory with its own device, so mount pruning compares a
+    /// child against its containing directory (firmlinks keep the same device;
+    /// mount points change it).
+    paths: VecDeque<(PathBuf, u64)>,
     pending: u64,
 }
 
 #[derive(Default)]
 struct Seen {
     hardlinks: HashSet<(u64, u64)>,
+    clones: HashSet<u64>,
 }
 
 struct Emitter<F: FnMut(&Entry)> {
@@ -121,103 +128,139 @@ impl Drop for DirGuard<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn worker<F: FnMut(&Entry) + Send>(
-    shared: &Shared,
-    counters: &Arc<Counters>,
-    emitter: &Arc<Mutex<Emitter<F>>>,
-    seen: &Arc<Mutex<Seen>>,
-    cancel: &Arc<AtomicBool>,
-    mounts: &Arc<HashSet<(u64, u64)>>,
+struct Worker<'a, F: FnMut(&Entry) + Send> {
+    shared: &'a Shared,
+    counters: &'a Arc<Counters>,
+    emitter: &'a Arc<Mutex<Emitter<F>>>,
+    seen: &'a Arc<Mutex<Seen>>,
+    cancel: &'a Arc<AtomicBool>,
+    mounts: &'a Arc<HashSet<(u64, u64)>>,
     prune_mounts: bool,
-) {
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return;
+}
+
+impl<F: FnMut(&Entry) + Send> Worker<'_, F> {
+    fn handle(&self, e: Entry, parent_dev: u64) {
+        let counters = self.counters;
+        counters.entries.fetch_add(1, Ordering::Relaxed);
+        counters
+            .logical
+            .fetch_add(e.size_logical, Ordering::Relaxed);
+        counters.ondisk.fetch_add(e.size_ondisk, Ordering::Relaxed);
+        match e.kind {
+            Kind::File => counters.files.fetch_add(1, Ordering::Relaxed),
+            Kind::Dir => counters.dirs.fetch_add(1, Ordering::Relaxed),
+            Kind::Symlink => counters.symlinks.fetch_add(1, Ordering::Relaxed),
+            Kind::Other => counters.other.fetch_add(1, Ordering::Relaxed),
+        };
+        let mut count_physically = true;
+        if e.kind == Kind::File {
+            let mut s = lock(self.seen);
+            if e.nlink > 1 && !s.hardlinks.insert((e.dev, e.ino)) {
+                count_physically = false;
+                counters.hardlinks_deduped.fetch_add(1, Ordering::Relaxed);
+            }
+            if e.clone_id != 0 && !s.clones.insert(e.clone_id) {
+                count_physically = false;
+            }
         }
-        let dir = {
-            let (lock, cvar) = &**shared;
-            let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                if let Some(p) = g.paths.pop_front() {
-                    break p;
-                }
-                if g.pending == 0 {
-                    cvar.notify_all();
-                    return;
-                }
-                g = cvar.wait(g).unwrap_or_else(|p| p.into_inner());
-            }
-        };
-        let _guard = DirGuard { shared };
-        let rd = match fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(_) => {
-                counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-        };
-        for dirent in rd {
-            if cancel.load(Ordering::Relaxed) {
+        if count_physically {
+            counters
+                .ondisk_deduped
+                .fetch_add(e.size_ondisk, Ordering::Relaxed);
+        }
+        {
+            let mut em = lock(self.emitter);
+            em.emit(&e);
+        }
+        if e.kind == Kind::Dir {
+            // A child on a different device than its directory is a mount
+            // point (APFS firmlinks report the same device and are walked).
+            // Also catch same-device mounts (bind mounts, volume aliases) by
+            // their mount-root identity.
+            if self.prune_mounts && (e.dev != parent_dev || self.mounts.contains(&(e.dev, e.ino))) {
+                counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            let child = match dirent {
-                Ok(d) => d.path(),
-                Err(_) => {
-                    counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-            };
-            // Never follow symlinks.
-            let md = match fs::symlink_metadata(&child) {
-                Ok(md) => md,
-                Err(_) => {
-                    counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-            };
-            let e = Entry::from_metadata(&child, &md);
-            counters.entries.fetch_add(1, Ordering::Relaxed);
-            counters
-                .logical
-                .fetch_add(e.size_logical, Ordering::Relaxed);
-            counters.ondisk.fetch_add(e.size_ondisk, Ordering::Relaxed);
-            match e.kind {
-                Kind::File => counters.files.fetch_add(1, Ordering::Relaxed),
-                Kind::Dir => counters.dirs.fetch_add(1, Ordering::Relaxed),
-                Kind::Symlink => counters.symlinks.fetch_add(1, Ordering::Relaxed),
-                Kind::Other => counters.other.fetch_add(1, Ordering::Relaxed),
-            };
-            let mut count_physically = true;
-            if e.kind == Kind::File && e.nlink > 1 {
-                let mut s = lock(seen);
-                if !s.hardlinks.insert((e.dev, e.ino)) {
-                    count_physically = false;
-                    counters.hardlinks_deduped.fetch_add(1, Ordering::Relaxed);
-                }
+            let path = PathBuf::from(OsStr::from_bytes(&e.path));
+            let (lock, cvar) = &**self.shared;
+            let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
+            q.paths.push_back((path, e.dev));
+            q.pending += 1;
+            cvar.notify_one();
+        }
+    }
+
+    fn run(&self) {
+        let mut bulk_buf: Vec<u8> = Vec::new();
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
             }
-            if count_physically {
-                counters
-                    .ondisk_deduped
-                    .fetch_add(e.size_ondisk, Ordering::Relaxed);
-            }
+            let (dir, dir_dev) = {
+                let (lock, cvar) = &**self.shared;
+                let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if self.cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(item) = q.paths.pop_front() {
+                        break item;
+                    }
+                    if q.pending == 0 {
+                        cvar.notify_all();
+                        return;
+                    }
+                    q = cvar.wait(q).unwrap_or_else(|p| p.into_inner());
+                }
+            };
+            let _guard = DirGuard {
+                shared: self.shared,
+            };
+
+            #[cfg(target_os = "macos")]
             {
-                let mut em = lock(emitter);
-                em.emit(&e);
+                let mut any = false;
+                let bulk = crate::bulk::read_dir(&dir, &mut bulk_buf, |e| {
+                    any = true;
+                    self.handle(e, dir_dev);
+                });
+                match bulk {
+                    Ok(_) => continue,
+                    Err((n, _)) if n == 0 && !any => {} // fall back below
+                    Err(_) => {
+                        self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
             }
-            if e.kind == Kind::Dir {
-                if prune_mounts && mounts.contains(&(e.dev, e.ino)) {
-                    counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
+
+            let rd = match fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(_) => {
+                    self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
-                let (lock, cvar) = &**shared;
-                let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
-                g.paths.push_back(child);
-                g.pending += 1;
-                cvar.notify_one();
+            };
+            for dirent in rd {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let child = match dirent {
+                    Ok(d) => d.path(),
+                    Err(_) => {
+                        self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                };
+                // Never follow symlinks.
+                let md = match fs::symlink_metadata(&child) {
+                    Ok(md) => md,
+                    Err(_) => {
+                        self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                };
+                self.handle(Entry::from_metadata(&child, &md), dir_dev);
             }
         }
     }
@@ -236,9 +279,12 @@ where
     } else {
         HashSet::new()
     });
+    let root_dev = fs::symlink_metadata(&opts.root)
+        .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+        .unwrap_or(0);
     let shared: Shared = Arc::new((
         Mutex::new(Queue {
-            paths: VecDeque::from([opts.root.clone()]),
+            paths: VecDeque::from([(opts.root.clone(), root_dev)]),
             pending: 1,
         }),
         Condvar::new(),
@@ -263,7 +309,16 @@ where
         let mounts = Arc::clone(&mounts);
         let prune = opts.prune_mounts;
         handles.push(std::thread::spawn(move || {
-            worker(&shared, &counters, &emitter, &seen, &cancel, &mounts, prune)
+            let worker = Worker {
+                shared: &shared,
+                counters: &counters,
+                emitter: &emitter,
+                seen: &seen,
+                cancel: &cancel,
+                mounts: &mounts,
+                prune_mounts: prune,
+            };
+            worker.run();
         }));
     }
     let mut panicked = false;

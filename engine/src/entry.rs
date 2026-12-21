@@ -65,6 +65,11 @@ pub struct Entry {
     pub birth_ns: u64,
     pub mtime_ns: u64,
     pub ctime_ns: u64,
+    /// Online-only placeholder (SF_DATALESS, FR-051): counts no local bytes.
+    pub dataless: bool,
+    /// Logical size exceeds allocated size (FR-011: show both, never a
+    /// misleading single total).
+    pub sparse: bool,
 }
 
 impl Entry {
@@ -81,6 +86,8 @@ impl Entry {
             birth_ns: system_time_ns(md.created().ok()),
             mtime_ns: system_time_ns(md.modified().ok()),
             ctime_ns: md.ctime().max(0) as u64 * 1_000_000_000,
+            dataless: false,
+            sparse: md.size() > md.blocks() * 512 && md.blocks() > 0,
         }
     }
 }
