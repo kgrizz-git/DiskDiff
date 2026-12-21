@@ -413,4 +413,24 @@ fn apple_double_is_flagged_and_excluded_from_count() {
         .unwrap();
     assert_eq!(ad, 1);
     assert_eq!(kind, "file");
+
+    #[test]
+    fn issues_round_trip() {
+        let mut store = Store::open_in_memory().unwrap();
+        let run = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
+        let issues = vec![
+            (
+                "/private/var/db/x".to_string(),
+                "Permission denied".to_string(),
+            ),
+            (
+                "/Users/me/Library/Mail".to_string(),
+                "Operation not permitted".to_string(),
+            ),
+        ];
+        assert_eq!(store.record_issues(run, &issues).unwrap(), 2);
+        let got = store.recent_issues(10).unwrap();
+        assert_eq!(got, issues);
+        assert!(store.recent_issues(1).unwrap().len() == 1);
+    }
 }

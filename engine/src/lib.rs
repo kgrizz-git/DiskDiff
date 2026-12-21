@@ -863,6 +863,10 @@ mod tests {
         );
         assert_eq!(unsafe { diskscan_scan_cancel(std::ptr::null_mut()) }, -1);
         assert_eq!(
+            unsafe { diskscan_recent_issues(std::ptr::null_mut(), std::ptr::null_mut(), 0) },
+            -1
+        );
+        assert_eq!(
             unsafe { diskscan_scan_wait(std::ptr::null_mut(), std::ptr::null_mut()) },
             -1
         );

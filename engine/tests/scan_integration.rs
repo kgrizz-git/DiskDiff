@@ -9,8 +9,9 @@ use std::sync::Arc;
 use diskscan::scan::{scan, ScanOptions};
 use diskscan::{
     diskscan_acknowledge_baseline, diskscan_latest_snapshot, diskscan_log_trash,
-    diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait,
-    diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions, DiskStats,
+    diskscan_recent_issues, diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start,
+    diskscan_scan_wait, diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions,
+    DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -81,6 +82,14 @@ fn unreadable_directory_is_reported_and_incomplete() {
     let stats = scan(&opts(&dir, 2), Arc::new(AtomicBool::new(false)), |_e| {});
     assert!(stats.unreadable > 0);
     assert!(!stats.complete);
+    assert!(
+        stats
+            .issues
+            .iter()
+            .any(|(path, _)| path.ends_with("locked")),
+        "unreadable path must be recorded: {:?}",
+        stats.issues
+    );
 
     let mut perms = fs::metadata(&locked).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
@@ -638,6 +647,11 @@ fn store_abi_logs_trash_and_acknowledges() {
         unsafe { diskscan_acknowledge_baseline(store, latest, notes.as_ptr()) },
         0
     );
+    let mut issue_buf = [0 as std::ffi::c_char; 256];
+    assert_eq!(
+        unsafe { diskscan_recent_issues(store, issue_buf.as_mut_ptr(), issue_buf.len()) },
+        0
+    );
     unsafe { diskscan_store_close(store) };
 
     let con = rusqlite::Connection::open(&db).unwrap();
@@ -693,5 +707,30 @@ fn store_abi_error_paths() {
         unsafe { diskscan_store_open(db_c.as_ptr(), std::ptr::null_mut()) },
         -1
     );
+    fs::remove_dir_all(&db_dir).unwrap();
+}
+
+#[test]
+fn c_abi_unreadable_scan_discards_snapshot() {
+    let dir = scratch("abi-unreadable-persist");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("hidden"), b"x").unwrap();
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o000);
+    fs::set_permissions(&locked, perms).unwrap();
+    let db_dir = scratch("abi-unreadable-persist-db");
+    let db = db_dir.join("index.sqlite3");
+    let stats = persisted_scan(&dir, &db, 0, 0);
+    assert_eq!(stats.persisted, 0, "partial scans are not sealed");
+    let con = rusqlite::Connection::open(&db).unwrap();
+    let snapshots: i64 = con
+        .query_row("select count(*) from snapshots", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(snapshots, 0);
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&locked, perms).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
 }
