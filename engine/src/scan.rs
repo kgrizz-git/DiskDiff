@@ -313,10 +313,6 @@ impl Worker<'_> {
                         any = true;
                         self.handle(e, dir_dev);
                     });
-                if skip_now() {
-                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                    record_issue(self.issues, &dir, "skipped by user".to_string());
-                }
                 match bulk {
                     Ok(out) => {
                         if out.malformed > 0 {
@@ -557,6 +553,38 @@ mod tests {
         assert!(stats.skipped_dirs >= 1);
         // keep, keep/a and the drop directory itself; nothing below drop.
         assert_eq!(stats.entries, 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn skipping_an_active_directory_counts_once() {
+        use std::sync::atomic::AtomicBool;
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tmp/engine-tests")
+            .join("skip-active");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..4000 {
+            fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+        }
+        let skip = Arc::new(Mutex::new(HashSet::new()));
+        let skip_in_cb = Arc::clone(&skip);
+        let root = dir.clone();
+        let mut seen = 0u64;
+        let opts = ScanOptions {
+            root: dir.clone(),
+            threads: 2,
+            prune_mounts: true,
+            slow_threshold_ms: 0,
+        };
+        let stats = scan_with_skip(&opts, Arc::new(AtomicBool::new(false)), skip, move |_e| {
+            seen += 1;
+            if seen == 1 {
+                skip_in_cb.lock().unwrap().insert(root.clone());
+            }
+        });
+        assert_eq!(stats.skipped_dirs, 1, "one skip, counted once");
+        assert!(stats.entries < 4000, "the rest of the directory is skipped");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
