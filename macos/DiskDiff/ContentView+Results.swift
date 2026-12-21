@@ -158,13 +158,17 @@ extension ContentView {
             .formatted(date: .abbreviated, time: .shortened)
     }
 
+    func selectedRows() -> [EntryRow] {
+        model.mergedRows.filter { selection.contains($0.id) }
+    }
+
     func selectedPaths() -> [String] {
-        model.rows.filter { selection.contains($0.id) }.map(\.path)
+        selectedRows().map(\.path)
     }
 
     func revealSelection() {
         // FR-041: operate on the selected path; never follow symlinks here.
-        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
+        let urls = selectedRows().map(\.fileURL)
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }

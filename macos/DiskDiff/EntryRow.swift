@@ -41,6 +41,12 @@ struct EntryRow: Identifiable, Equatable {
         }
     }
 
+    /// Non-nil only when the raw bytes are valid UTF-8 (the engine's C ABI
+    /// takes UTF-8 strings for path arguments).
+    var utf8PathString: String? {
+        String(bytes: pathBytes, encoding: .utf8)
+    }
+
     /// The real filesystem URL, built from the raw bytes.
     var fileURL: URL {
         Self.withCString(pathBytes) { chars in

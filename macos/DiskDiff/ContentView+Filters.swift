@@ -38,6 +38,12 @@ extension ContentView {
             .labelsHidden()
             .frame(maxWidth: 130)
 
+            Picker("Sort", selection: $model.sortOrder) {
+                ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 100)
+
             Picker("Depth", selection: $model.maxDepth) {
                 Text("Any depth").tag(0)
                 Text("Depth 2").tag(2)
@@ -63,7 +69,7 @@ extension ContentView {
             Spacer()
             Text(
                 "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
-                    + "\(model.rows.count) loaded (cap \(ScanModel.rowCap))"
+                    + "\(model.mergedRows.count) loaded (cap \(ScanModel.rowCap))"
             )
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)

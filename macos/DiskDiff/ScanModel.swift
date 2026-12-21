@@ -9,17 +9,18 @@ final class ScanModel: ObservableObject {
     static let displayCap = 500
 
     @Published var rows: [EntryRow] = [] {
-        didSet { rebuildMerged() }
+        didSet { mergedDirty = true }
     }
 
     /// The largest 20k by size plus the most recent 20k by date are kept, so
     /// the "What's new" window is not limited to large files.
     @Published var recentRows: [EntryRow] = [] {
-        didSet { rebuildMerged() }
+        didSet { mergedDirty = true }
     }
 
     @Published var sortOrder: SortOrder = .size
-    var mergedRows: [EntryRow] = []
+    private var mergedCache: [EntryRow] = []
+    private var mergedDirty = true
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
     @Published var dirs: UInt64 = 0
@@ -113,7 +114,7 @@ final class ScanModel: ObservableObject {
     private func resetState() {
         rows = []
         recentRows = []
-        mergedRows = []
+        mergedDirty = true
         pending = []
         entries = 0
         files = 0
@@ -202,21 +203,27 @@ final class ScanModel: ObservableObject {
     }
 
     /// Union of the size-capped and recency-capped collections, deduplicated
-    /// by the lossless id.
-    private func rebuildMerged() {
-        var seen = Set<String>()
-        var merged: [EntryRow] = []
-        merged.reserveCapacity(rows.count + recentRows.count)
-        for row in rows + recentRows where seen.insert(row.id).inserted {
-            merged.append(row)
+    /// by the lossless id. Rebuilt lazily so a flush does not sort twice.
+    var mergedRows: [EntryRow] {
+        if mergedDirty {
+            var seen = Set<String>()
+            var merged: [EntryRow] = []
+            merged.reserveCapacity(rows.count + recentRows.count)
+            for row in rows + recentRows where seen.insert(row.id).inserted {
+                merged.append(row)
+            }
+            mergedCache = merged
+            mergedDirty = false
         }
-        mergedRows = merged
+        return mergedCache
     }
 
     private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
     func skipSelection(_ selection: Set<String>) {
         guard running, let handle else { return }
-        for path in selection {
+        // Selection ids are lossless row ids, not paths.
+        for row in mergedRows where selection.contains(row.id) {
+            guard let path = row.utf8PathString else { continue }
             path.withCString { _ = diskscan_scan_skip(handle, $0) }
         }
     }

@@ -17,8 +17,9 @@ mod schema;
 mod store_abi;
 mod writer;
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -535,13 +536,16 @@ pub unsafe extern "C" fn diskscan_junk_class(path: *const c_char, kind: c_int) -
 /// `path` must be a valid C string.
 #[no_mangle]
 pub unsafe extern "C" fn diskscan_trash_denylisted(path: *const c_char, kind: c_int) -> c_int {
-    let Some(path) = cstr(path) else {
+    if path.is_null() {
         return 1;
-    };
+    }
+    // Raw bytes: filesystem paths are not always UTF-8.
+    let raw = CStr::from_ptr(path).to_bytes();
+    let p = PathBuf::from(OsStr::from_bytes(raw));
     let home = home_dir();
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
     // Resolve symlinks and relative components first; refuse if that fails.
-    let Ok(real) = std::fs::canonicalize(path) else {
+    let Ok(real) = std::fs::canonicalize(&p) else {
         return 1;
     };
     let real = real.to_string_lossy();

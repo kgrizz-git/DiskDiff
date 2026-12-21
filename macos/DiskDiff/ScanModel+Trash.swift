@@ -4,7 +4,7 @@ import SwiftUI
 
 extension ScanModel {
     func trash(selection: Set<String>) {
-        let victims = rows.filter { selection.contains($0.id) }
+        let victims = mergedRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
         // Re-check with real-path resolution right before the action; the row
         // flag is lexical only. One resolution per victim.
@@ -36,7 +36,7 @@ extension ScanModel {
             var resulting: NSURL?
             do {
                 try FileManager.default.trashItem(
-                    at: URL(fileURLWithPath: victim.path), resultingItemURL: &resulting
+                    at: victim.fileURL, resultingItemURL: &resulting
                 )
                 moved.insert(victim.id)
                 if !logTrash(victim, trashPath: resulting?.path ?? "") {
@@ -47,6 +47,7 @@ extension ScanModel {
             }
         }
         rows.removeAll { moved.contains($0.id) }
+        recentRows.removeAll { moved.contains($0.id) }
         if failures.isEmpty {
             trashMessage = "Moved \(moved.count) item(s) to the Trash (audited)."
         } else {
@@ -56,7 +57,9 @@ extension ScanModel {
     }
 
     static func reallyProtected(_ row: EntryRow) -> Bool {
-        row.path.withCString { diskscan_trash_denylisted($0, Int32(row.kind)) != 0 }
+        EntryRow.withCString(row.pathBytes) {
+            diskscan_trash_denylisted($0, Int32(row.kind)) != 0
+        }
     }
 
     struct TrashConfirmation {
