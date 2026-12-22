@@ -22,6 +22,15 @@ impl Store {
     /// example after a crash or forced quit). Active scans in any window or
     /// process stay untouched. Returns the number of snapshots removed.
     pub fn reclaim_abandoned(&mut self) -> StoreResult<usize> {
+        // Fast path: no incomplete snapshots means no write lock on store open.
+        let any: bool = self.conn.query_row(
+            "select exists(select 1 from snapshots where complete=0)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !any {
+            return Ok(0);
+        }
         let now = unix_now();
         let tx = self
             .conn

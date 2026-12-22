@@ -147,17 +147,23 @@ extension ScanModel {
             return []
         }
         var paths: [String] = []
+        var sawDestination = false
         for line in trimmed.split(separator: "\n") {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces)
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if key == "Name" || key == "URL" || key == "Mount Point" {
+                sawDestination = true
+            }
             if key == "Mount Point", !value.isEmpty {
                 paths.append(value)
             } else if key == "URL", let url = URL(string: value), url.isFileURL {
                 paths.append(url.path)
             }
         }
-        return paths.isEmpty ? nil : paths
+        // A recognized destination block with no local path (for example an
+        // unmounted network target) is a known list, not a parse failure.
+        return sawDestination ? paths : nil
     }
 
     /// Container key for retention. Until the app has the IOKit container

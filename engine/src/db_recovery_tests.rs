@@ -217,6 +217,14 @@ fn reclaim_cleans_rollups_cache_and_moves() {
     let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
     w.push_batch(&[entry("/small", 1)]).unwrap();
     drop(w);
+    // Rollups are only written at seal, so seed a real row for the cleanup.
+    store
+        .conn
+        .execute(
+            "insert into small_file_rollups values(?1,'/','2026-12','other',1,1,1,0,0)",
+            [snap],
+        )
+        .unwrap();
     store
         .conn
         .execute(
