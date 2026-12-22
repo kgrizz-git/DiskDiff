@@ -97,9 +97,17 @@ extension ScanModel {
         // Stderr is discarded: no second pipe to deadlock on.
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        // Drain before waiting: a full stdout pipe would deadlock the child.
+        // Bounded wait: a wedged tmutil must not hang the refresh. Reading
+        // after exit cannot deadlock (the child is gone).
+        let deadline = Date().addingTimeInterval(3)
+        while process.isRunning, Date() < deadline {
+            usleep(50000)
+        }
+        if process.isRunning {
+            process.terminate()
+            return nil
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         return parseTimeMachineDestinations(String(data: data, encoding: .utf8) ?? "")
     }

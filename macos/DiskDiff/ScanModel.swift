@@ -202,7 +202,8 @@ final class ScanModel: ObservableObject {
             snapshotId = stats.snapshot_id
             // An unsealed snapshot is not a complete result, whatever the
             // scan itself reported.
-            lastComplete = stats.complete != 0 && stats.persisted >= 0
+            // Persistence is always requested: an unsealed scan is not complete.
+            lastComplete = stats.complete != 0 && stats.persisted == 1
             if stats.persisted < 0 {
                 status = "store error: results were not saved"
             } else if stats.cancelled != 0 {
