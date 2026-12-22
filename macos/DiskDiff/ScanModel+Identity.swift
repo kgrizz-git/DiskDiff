@@ -143,7 +143,14 @@ extension ScanModel {
     static func parseTimeMachineDestinations(_ text: String) -> [String]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().contains("no destinations configured") {
+        let diagnostic = trimmed.lowercased()
+        let knownDiagnostics = [
+            "no destinations configured",
+            "no destinations configured.",
+            "tmutil: no destinations configured",
+            "tmutil: no destinations configured."
+        ]
+        if knownDiagnostics.contains(diagnostic) {
             return []
         }
         var paths: [String] = []

@@ -3,7 +3,7 @@
 use rusqlite::TransactionBehavior;
 
 use super::{Store, StoreError, StoreResult, SCHEMA_VERSION};
-use crate::schema::{SCHEMA_V1, SCHEMA_V2};
+use crate::schema::{SCHEMA_V1, SCHEMA_V2, SCHEMA_V3};
 
 impl Store {
     pub(super) fn migrate(&mut self) -> StoreResult<()> {
@@ -36,8 +36,13 @@ impl Store {
             if v == 0 {
                 body.push_str(SCHEMA_V1);
                 body.push('\n');
+                body.push_str(SCHEMA_V2);
+                body.push('\n');
+            } else if v == 1 {
+                body.push_str(SCHEMA_V2);
+                body.push('\n');
             }
-            body.push_str(SCHEMA_V2);
+            body.push_str(SCHEMA_V3);
             tx.execute_batch(&format!("{body}\nPRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
         tx.commit()?;

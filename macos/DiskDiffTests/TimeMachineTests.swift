@@ -25,8 +25,16 @@ final class TimeMachineTests: XCTestCase {
         URL           : smb://nas/tm
         """
         XCTAssertEqual(ScanModel.parseTimeMachineDestinations(unmounted), [])
+        let named = """
+        Name          : No destinations configured
+        Kind          : Local
+        URL           : file:///Volumes/TM/
+        Mount Point   : /Volumes/TM
+        """
+        XCTAssertEqual(ScanModel.parseTimeMachineDestinations(named), ["/Volumes/TM", "/Volumes/TM"])
         XCTAssertNil(ScanModel.parseTimeMachineDestinations(""))
         XCTAssertNil(ScanModel.parseTimeMachineDestinations("tmutil: unexpected failure\n"))
+        XCTAssertNil(ScanModel.parseTimeMachineDestinations("prefix: No destinations configured"))
     }
 
     func testTimeMachineDetection() {

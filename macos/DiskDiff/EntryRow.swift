@@ -47,6 +47,10 @@ struct EntryRow: Identifiable, Equatable {
         String(bytes: pathBytes, encoding: .utf8)
     }
 
+    /// Audit-log spelling: UTF-8 when possible, otherwise `hex:<lowercase hex
+    /// of the raw path bytes>` (explicit, lossless encoding).
+    var auditPath: String { utf8PathString ?? "hex:\(id)" }
+
     /// The real filesystem URL, built from the raw bytes.
     var fileURL: URL {
         Self.withCString(pathBytes) { chars in

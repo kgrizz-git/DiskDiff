@@ -131,8 +131,7 @@ extension ScanModel {
 
     @discardableResult
     func logTrash(_ row: EntryRow, trashPath: String, store: OpaquePointer) -> Bool {
-        // Lossless identity in the audit row: UTF-8 when possible, hex otherwise.
-        let auditPath = row.utf8PathString ?? "hex:\(row.id)"
+        let auditPath = row.auditPath
         let result: Int32 = auditPath.withCString { pathC in
             trashPath.withCString { trashC in
                 "user-confirmed".withCString { rule in

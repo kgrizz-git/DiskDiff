@@ -34,9 +34,11 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - **Visual design (D1):** implement per `BRAINSTORM-2026-12-12T1330-design-options-kimi.md` — Graphite Instrument. The shared product contract and the three "regardless of direction" decisions (provenance with every number, list row perfected first, ≥90% neutral surfaces) are normative for the presentation layer. **1A renders only the scan-state surfaces:** the 112 pt mono size column (fixed-width, right-aligned), the created-window pill (`Created · Last 7 days ▾`), `What's new` cold-start copy, the provenance line above the list (scan dates, size basis, completeness, exclusions, Explain — created-window provenance only; no baseline concepts), honest top-N status (`Top 500 of 1,024,441 matching entries`), `On disk` default with logical inspectable (FR-011), Hide-junk always visible with per-view default (FR-031), ≥4.5:1 contrast (targets ≥15:1 primary text), Reduce Transparency/Motion and Increase Contrast respected, 120–180 ms crossfade-only motion. **Deferred to Phase 2 — not 1B, which is still growth-free:** the 120 pt Δ / 108 pt rate / 88 pt responsibility columns, the historical `Since 5 Dec 2026 ▾` pill mode and its never-moving behavior (FR-032), the glyph+sign+text treatment for every delta, and the `What changed` card/copy — all owned by `plans/phase-2-growth-attribution.md`. Deviation needs a new dated DECISIONS.md entry. Copy style: plain language (`Created approximately`, never `snapshot differential`), per Graphite Option 1 §2.
 - **Design review checkpoint:** before 1A exit, the UI is re-reviewed against the design doc (tokens, type scale, density 30pt rows/52pt toolbar/34pt pill/220pt sidebar, motion 120–180ms crossfades, no count-ups) — the first of the per-phase D1 conformance reviews required by master plan rule 7. This is in addition to the spec gates, not a replacement for them.
 
-## Recorded follow-ups (1A, non-blocking)
+## Remaining required work and recorded follow-ups
 
-- Clone-aware folder cache: `entries` has no clone-ID column, so `rollup_cache` counts clone paths twice while the snapshot total deduplicates them (schema change).
+- **Required 1A work (blocking exit):** checkpoint/resume, scan-state D1 conformance, and the <60 s full-scan timing gate.
+- **1B/master-plan follow-ups:** the IOKit volume picker, baseline export/import, and the explained TM per-volume opt-in.
+- **Recorded non-blocking follow-ups:**
 - App folder rows show the streamed directory value (0 by rule); descendant totals exist in `rollup_cache` and are not surfaced yet.
 - Mount discovery still stats every mount path (can block on hung mounts); an empty `getmntinfo` backstop is mitigated by the `st_dev` check, and `ATTR_DIR_MOUNTSTATUS` could replace it.
 - The readdir fallback still has a check/read race for discovered children; the symlinked-root exemption is intentional.
@@ -44,7 +46,6 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Mount-pruned scans record `mount-points-skipped:N` but not the individual mount paths.
 - Non-UTF-8 raw issue rows are stored in `scan_issues` (`kind='non_utf8_path'`) but not exposed through the issue query ABI yet.
 - Trash confirmation folder byte totals read 0 B until descendant totals are surfaced (directory rows carry zero size by rule).
-- Checkpoint/resume, the IOKit volume picker, baseline export/import, D1 refinements, and the <60 s gate remain in the master plan / 1B scope.
 
 ## Exit
 

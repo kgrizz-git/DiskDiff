@@ -316,6 +316,12 @@ final class ScanModelFilterTests: XCTestCase {
         )
         XCTAssertNotEqual(first.id, second.id, "distinct raw names must not share an id")
         XCTAssertNotEqual(first.path, second.path, "display falls back to hex, not U+FFFD")
+        XCTAssertEqual(first.id, "2f78ff")
+        XCTAssertEqual(first.auditPath, "hex:2f78ff")
+        let utf8 = EntryRow(
+            pathBytes: Array("/a/b".utf8), kind: 0, ondisk: 1, logical: 1, birth: 0, mtime: 0, root: ""
+        )
+        XCTAssertEqual(utf8.auditPath, "/a/b")
         // Display is lexical; the action layer resolves and fails closed
         // for paths that cannot be resolved.
         XCTAssertTrue(ScanModel.reallyProtected(first))

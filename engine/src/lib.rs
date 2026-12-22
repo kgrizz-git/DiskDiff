@@ -255,6 +255,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     // the run row (its id may already have been exported).
                     let _ = store.discard_snapshot_keep_run(snap);
                     let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
+                    let _ = store.prune_partial_runs(20);
                 }
                 outcome
             });

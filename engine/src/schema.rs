@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -84,4 +84,10 @@ create table scan_run_seq(
 );
 insert into scan_run_seq(id, next_id)
   values(1, coalesce((select max(id) from scan_runs), 0) + 1);
+"#;
+
+/// v3: clone IDs on stored entry rows so the seal folder cache can dedupe
+/// APFS clones the same way the scanner and snapshot totals do.
+pub const SCHEMA_V3: &str = r#"
+alter table entries add column clone_id integer;
 "#;

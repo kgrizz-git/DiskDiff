@@ -185,10 +185,9 @@ fn live_other_process_owner_is_not_reclaimed() {
 }
 
 #[test]
-fn legacy_null_owner_waits_for_the_grace_window() {
+fn legacy_null_owner_is_preserved_until_ownership_known() {
     let mut store = Store::open_in_memory().unwrap();
-    let now = crate::util::unix_now();
-    let (run, snap) = start_incomplete(&mut store, "c1", now, "/legacy");
+    let (run, snap) = start_incomplete(&mut store, "c1", 1, "/legacy");
     store
         .conn
         .execute(
@@ -197,14 +196,19 @@ fn legacy_null_owner_waits_for_the_grace_window() {
         )
         .unwrap();
     assert_eq!(store.reclaim_abandoned().unwrap(), 0);
+    // Even an old NULL-owner snapshot is kept: age is not proof the scan died.
     store
         .conn
         .execute(
             "update snapshots set taken_at=?1 where id=?2",
-            rusqlite::params![now - 2 * 24 * 60 * 60, snap],
+            rusqlite::params![1i64, snap],
         )
         .unwrap();
-    assert_eq!(store.reclaim_abandoned().unwrap(), 1);
+    assert_eq!(store.reclaim_abandoned().unwrap(), 0);
+    assert_eq!(
+        count(&store, "select count(*) from snapshots where id=?1", snap),
+        1
+    );
 }
 
 #[test]
@@ -255,6 +259,26 @@ fn reclaim_cleans_rollups_cache_and_moves() {
     ] {
         assert_eq!(count(&store, sql, snap), 0, "{sql}");
     }
+}
+
+#[test]
+fn prune_partial_runs_keeps_newest_twenty_including_failed() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut ids = Vec::new();
+    for i in 0..22 {
+        ids.push(store.begin_scan_run("c1", "v", "[]", i).unwrap());
+    }
+    assert_eq!(store.prune_partial_runs(20).unwrap(), 2);
+    let newest: i64 = store
+        .conn
+        .query_row("select max(id) from scan_runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(newest, *ids.last().unwrap());
+    let left: i64 = store
+        .conn
+        .query_row("select count(*) from scan_runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 20);
 }
 
 #[test]

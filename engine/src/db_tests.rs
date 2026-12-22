@@ -196,7 +196,7 @@ fn folder_cache_is_descendant_inclusive() {
     assert_eq!(engine_version, "diskscan 0.1");
     assert_eq!(excludes, "[]");
     assert_eq!(computed_at, 100);
-    assert_eq!(schema_version, "2");
+    assert_eq!(schema_version, "3");
     // "/a" includes "/a/b"; "/" includes everything exactly once (the root
     // file must not be double counted).
     assert!(payload.contains("[\"/a\",52428800]"), "payload: {payload}");

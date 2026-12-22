@@ -86,6 +86,7 @@ pub struct SnapshotWriter<'a> {
     non_utf8: Vec<(String, String)>, // (hex raw, lossy display), capped
     non_utf8_total: i64,
     seen_small: std::collections::HashSet<(u64, u64)>,
+    seen_small_clones: std::collections::HashSet<(u64, u64)>,
     excludes: Option<String>,
     run_id: Option<i64>,
     finalization: Option<Finalization>,
@@ -111,6 +112,7 @@ impl<'a> SnapshotWriter<'a> {
             non_utf8: Vec::new(),
             non_utf8_total: 0,
             seen_small: std::collections::HashSet::new(),
+            seen_small_clones: std::collections::HashSet::new(),
             excludes: None,
             run_id: None,
             finalization: None,
@@ -165,9 +167,12 @@ impl<'a> SnapshotWriter<'a> {
                     (mtime_s.max(0) as u64, 1i64)
                 };
                 if is_small_file {
-                    // Hardlinked small files keep their alias accounting but
-                    // contribute bytes once.
-                    let count_bytes = e.nlink <= 1 || self.seen_small.insert((e.dev, e.ino));
+                    // Hardlinked and cloned small files keep their alias
+                    // accounting but contribute physical bytes once.
+                    let unique_inode = e.nlink <= 1 || self.seen_small.insert((e.dev, e.ino));
+                    let unique_clone =
+                        e.clone_id == 0 || self.seen_small_clones.insert((e.dev, e.clone_id));
+                    let count_bytes = unique_inode && unique_clone;
                     let key = (parent.to_string(), month_bucket(bucket_ts), mime);
                     let agg = self.rollups.entry(key).or_default();
                     agg.files += 1;
@@ -212,6 +217,7 @@ impl<'a> SnapshotWriter<'a> {
                         Option::<String>::None,
                         Option::<i64>::None,
                         Option::<String>::None,
+                        e.clone_id as i64,
                     ])?;
                     self.written += 1;
                 }
@@ -343,15 +349,16 @@ impl<'a> SnapshotWriter<'a> {
             params![self.snapshot_id],
             |r| r.get(0),
         )?;
-        // Without a physical total from the scan, dedupe hardlinked inodes
-        // here (rollups already dedupe).
+        // Without a physical total from the scan, dedupe hardlinks and clones
+        // here (rollups already dedupe both).
         let stored_ondisk = match self.physical_ondisk {
             Some(bytes) => bytes,
             None => {
                 let mut seen = std::collections::HashSet::new();
+                let mut seen_clones = std::collections::HashSet::new();
                 let mut sum = ron;
                 let mut stmt = tx.prepare_cached(
-                    "select dev, ino, nlink, size_ondisk from entries where snapshot_id=?1",
+                    "select dev, ino, nlink, size_ondisk, clone_id from entries where snapshot_id=?1",
                 )?;
                 let rows = stmt.query_map(params![self.snapshot_id], |r| {
                     Ok((
@@ -359,12 +366,18 @@ impl<'a> SnapshotWriter<'a> {
                         r.get::<_, i64>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
                     ))
                 })?;
                 for row in rows {
-                    let (dev, ino, nlink, bytes) = row?;
+                    let (dev, ino, nlink, bytes, clone_id) = row?;
                     if nlink > 1 && !seen.insert((dev, ino)) {
                         continue;
+                    }
+                    if let Some(clone_id) = clone_id.filter(|id| *id != 0) {
+                        if !seen_clones.insert((dev, clone_id)) {
+                            continue;
+                        }
                     }
                     sum += bytes;
                 }
@@ -392,11 +405,14 @@ impl<'a> SnapshotWriter<'a> {
         // folder's total added to every ancestor.
         let mut own: HashMap<String, i64> = HashMap::new();
         {
-            // Hardlinked inodes count once (clone-aware totals would need a
-            // clone-ID column in entries).
+            // Hardlinked inodes and APFS clone groups count once, matching the
+            // snapshot physical total.
             let mut seen: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+            let mut seen_clones: std::collections::HashSet<(i64, i64)> =
+                std::collections::HashSet::new();
             let mut stmt = tx.prepare_cached(
-                "select parent_path, dev, ino, nlink, size_ondisk from entries where snapshot_id=?1",
+                "select parent_path, dev, ino, nlink, size_ondisk, clone_id
+                 from entries where snapshot_id=?1",
             )?;
             let rows = stmt.query_map(params![self.snapshot_id], |r| {
                 Ok((
@@ -405,12 +421,18 @@ impl<'a> SnapshotWriter<'a> {
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             })?;
             for row in rows {
-                let (p, dev, ino, nlink, bytes) = row?;
+                let (p, dev, ino, nlink, bytes, clone_id) = row?;
                 if nlink > 1 && !seen.insert((dev, ino)) {
                     continue;
+                }
+                if let Some(clone_id) = clone_id.filter(|id| *id != 0) {
+                    if !seen_clones.insert((dev, clone_id)) {
+                        continue;
+                    }
                 }
                 *own.entry(p).or_default() += bytes;
             }
