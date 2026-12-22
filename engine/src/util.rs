@@ -36,3 +36,10 @@ pub(crate) unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
         CStr::from_ptr(p).to_str().ok()
     }
 }
+
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

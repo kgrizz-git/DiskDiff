@@ -20,7 +20,7 @@ mod writer;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 
-use util::{cstr, home_dir};
+use util::{cstr, home_dir, unix_now};
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -28,7 +28,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use db::{SealSummary, Store, StoreResult};
 
@@ -53,6 +52,7 @@ enum DbMsg {
         unreadable: i64,
         physical_ondisk: u64,
         mount_boundaries: u64,
+        slow_dirs: i64,
         issues: Vec<(String, String)>,
     },
 }
@@ -260,6 +260,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     let mut physical = 0u64;
                     let mut finish_issues: Vec<(String, String)> = Vec::new();
                     let mut finish_mounts = 0u64;
+                    let mut finish_slow = 0i64;
                     for msg in rx {
                         match msg {
                             DbMsg::Batch(v) => w.push_batch(&v)?,
@@ -268,12 +269,14 @@ pub unsafe extern "C" fn diskscan_scan_start(
                                 unreadable: u,
                                 physical_ondisk,
                                 mount_boundaries,
+                                slow_dirs,
                                 issues,
                             } => {
                                 seal = s;
                                 unreadable = u;
                                 physical = physical_ondisk;
                                 finish_mounts = mount_boundaries;
+                                finish_slow = slow_dirs;
                                 finish_issues = issues;
                                 break;
                             }
@@ -288,11 +291,15 @@ pub unsafe extern "C" fn diskscan_scan_start(
                             "[]".to_string()
                         };
                         w.set_excludes(&excludes, run);
+                        w.set_finalization(db::Finalization {
+                            unreadable,
+                            slow_dirs: finish_slow,
+                            finished_at: unix_now(),
+                            issues: finish_issues.clone(),
+                        });
                         let summary = w.seal()?;
                         // The snapshot is sealed: nothing after this may
-                        // discard it. Finalization is best effort.
-                        let _ = store.record_issues(run, &finish_issues);
-                        let _ = store.finish_scan_run(run, "complete", unreadable, unix_now());
+                        // discard it. Retention is best effort.
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
                         let _ = store.prune_partial_runs(20);
                         Ok((Some(summary), snap))
@@ -368,6 +375,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 unreadable: stats.unreadable as i64,
                 physical_ondisk: stats.ondisk_deduped,
                 mount_boundaries: stats.mount_boundaries,
+                slow_dirs: stats.slow_dirs as i64,
                 issues: stats.issues.clone(),
             });
         }
@@ -385,13 +393,6 @@ pub unsafe extern "C" fn diskscan_scan_start(
 }
 
 const ENGINE_VERSION: &str = "diskscan 0.1.0";
-
-pub(crate) fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
 
 /// Ask the scan to skip a subtree (FR-006). Paths are compared as prefixes;
 /// takes effect for directories not yet started. Returns 0, -1 on an invalid

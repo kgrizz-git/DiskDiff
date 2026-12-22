@@ -67,6 +67,16 @@ struct RollupAgg {
     newest_birth: i64,
     newest_mtime: i64,
 }
+/// Everything a sealed run must record, committed with the seal so a
+/// finalization write can never fail separately from the snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct Finalization {
+    pub unreadable: i64,
+    pub slow_dirs: i64,
+    pub finished_at: i64,
+    pub issues: Vec<(String, String)>,
+}
+
 pub struct SnapshotWriter<'a> {
     conn: &'a mut Connection,
     snapshot_id: i64,
@@ -78,6 +88,7 @@ pub struct SnapshotWriter<'a> {
     seen_small: std::collections::HashSet<(u64, u64)>,
     excludes: Option<String>,
     run_id: Option<i64>,
+    finalization: Option<Finalization>,
     complete_on_seal: bool,
     physical_ondisk: Option<i64>,
     pub written: u64,
@@ -102,6 +113,7 @@ impl<'a> SnapshotWriter<'a> {
             seen_small: std::collections::HashSet::new(),
             excludes: None,
             run_id: None,
+            finalization: None,
             complete_on_seal: false,
             physical_ondisk: None,
             written: 0,
@@ -157,8 +169,10 @@ impl<'a> SnapshotWriter<'a> {
                     let key = (parent.to_string(), month_bucket(bucket_ts), mime);
                     let agg = self.rollups.entry(key).or_default();
                     agg.files += 1;
+                    // Logical bytes always accumulate (they are not a
+                    // physical quantity); only allocated bytes dedupe.
+                    agg.logical += e.size_logical as i64;
                     if count_bytes {
-                        agg.logical += e.size_logical as i64;
                         agg.ondisk += e.size_ondisk as i64;
                     }
                     agg.newest_birth =
@@ -207,6 +221,11 @@ impl<'a> SnapshotWriter<'a> {
 
     /// Mark the snapshot complete (called only when the scan finished with
     /// no unreadable directories) before sealing.
+    /// Run finalization (status, counts, issue rows) to commit with the seal.
+    pub fn set_finalization(&mut self, finalization: Finalization) {
+        self.finalization = Some(finalization);
+    }
+
     /// Exclusion provenance to store with the snapshot and its cache row
     /// (for example the mount points the scan skipped).
     pub fn set_excludes(&mut self, excludes_json: &str, run_id: i64) {
@@ -246,6 +265,21 @@ impl<'a> SnapshotWriter<'a> {
                 tx.execute(
                     "update scan_runs set excludes_json=?2 where id=?1",
                     params![run_id, excludes],
+                )?;
+            }
+        }
+        if let Some(fin) = &self.finalization {
+            if let Some(run_id) = self.run_id {
+                {
+                    let mut stmt = tx.prepare_cached(INSERT_ISSUE)?;
+                    for (path, detail) in &fin.issues {
+                        stmt.execute(params![run_id, path, "scan", detail, 0])?;
+                    }
+                }
+                tx.execute(
+                    "update scan_runs set status='complete', finished_at=?2,
+                     unreadable_count=?3, slow_dir_count=?4 where id=?1",
+                    params![run_id, fin.finished_at, fin.unreadable, fin.slow_dirs],
                 )?;
             }
         }

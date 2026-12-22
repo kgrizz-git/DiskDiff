@@ -248,6 +248,9 @@ impl Worker<'_> {
                 self.mounts,
             ) {
                 counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
+                // Still stream the mount point itself: the counters above
+                // include it, so the streamed rows must too.
+                let _ = self.tx.send(e);
                 return;
             }
             let path = PathBuf::from(OsStr::from_bytes(&e.path));

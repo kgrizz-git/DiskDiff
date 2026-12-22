@@ -72,4 +72,13 @@ extension ScanModel {
     func selectionHasDirectory(_ selection: Set<String>) -> Bool {
         mergedRows.contains { selection.contains($0.id) && $0.isDir }
     }
+
+    func cancel() {
+        if let handle {
+            _ = diskscan_scan_cancel(handle)
+        } else {
+            // No handle yet (preflight): remember the request.
+            cancelRequested = true
+        }
+    }
 }

@@ -21,7 +21,9 @@ extension ScanModel {
             return
         }
         guard confirm(confirmation(for: allowed, protected: protectedItems.count)) else { return }
-        // Durable audit state first: never move a file we cannot log.
+        // The audit store must be reachable before anything moves; the row
+        // itself is written right after the move (the destination only
+        // exists then) and a failed write is reported.
         guard let store = openStore() else {
             trashMessage = "Trash cancelled: the audit database is unavailable."
             return
@@ -159,8 +161,9 @@ extension ScanModel {
         if request.protected > 0 { info += "\n\n\(request.protected) protected item(s) will be skipped." }
         info += "\n\nHigh-regret action: check the paths before confirming."
         alert.informativeText = info
-        alert.addButton(withTitle: "Move to Trash")
+        // Cancel is the default button: Return must not delete.
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.addButton(withTitle: "Move to Trash")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }

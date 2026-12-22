@@ -35,8 +35,9 @@ extension ScanModel {
         // APFS Time Machine volumes keep machine directories at the root with
         // no backup store: ask the system for the configured destinations.
         guard let destinations = timeMachineDestinationPaths() else {
-            // Unknown must not become an allow-list for a safety exclusion.
-            return "Time Machine status could not be verified"
+            // Unknown: refuse a volume root (the destination case) but do
+            // not hostage ordinary subtree scans on a subprocess failure.
+            return root == volume.path ? "Time Machine status could not be verified" : nil
         }
         if destinations.contains(volume.path) {
             return "Time Machine destination volume"

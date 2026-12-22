@@ -30,6 +30,8 @@ final class ScanModel: ObservableObject {
     @Published var mountBoundaries: UInt64 = 0
     @Published var durationMS: UInt64 = 0
     @Published var running = false
+    /// True only once the engine handle exists (preflight TM check done).
+    @Published var isScanning = false
     @Published var status = "idle"
     @Published var persisted: Int64 = 0
     @Published var snapshotId: UInt64 = 0
@@ -62,6 +64,7 @@ final class ScanModel: ObservableObject {
     private var callbackContext: CallbackContext?
     private var pending: [EntryRow] = []
     private var lastComplete = false
+    var cancelRequested = false
     private var publishedOnce = false
     /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
     var confirmTrash: ((Int) -> Bool)?
@@ -72,6 +75,7 @@ final class ScanModel: ObservableObject {
 
     func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
+        cancelRequested = false
         running = true
         status = "checking Time Machine destinations…"
         // tmutil can take a moment; never block the main thread on it.
@@ -92,6 +96,13 @@ final class ScanModel: ObservableObject {
     }
 
     private func beginScan(root: String, onFinish: (() -> Void)?) {
+        if cancelRequested {
+            cancelRequested = false
+            running = false
+            status = "cancelled"
+            onFinish?()
+            return
+        }
         resetState()
         scanRoot = root
         running = true
@@ -109,6 +120,7 @@ final class ScanModel: ObservableObject {
             return
         }
         handle = scanHandle
+        isScanning = true
         hasScanned = true
         scannedAt = Date()
 
@@ -119,6 +131,7 @@ final class ScanModel: ObservableObject {
                 diskscan_scan_free(scanHandle)
                 self.handle = nil
                 self.running = false
+                self.isScanning = false
                 self.flushPending()
                 self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
@@ -235,11 +248,6 @@ final class ScanModel: ObservableObject {
     }
 
     private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
-
-    func cancel() {
-        guard let handle else { return }
-        _ = diskscan_scan_cancel(handle)
-    }
 
     /// Called on an engine worker thread with a batch of entries.
     func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {

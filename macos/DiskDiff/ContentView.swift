@@ -51,7 +51,8 @@ struct ContentView: View {
 
     private var showsIncompleteBanner: Bool {
         model.hasScanned && !model.running
-            && (model.status == "partial" || model.status == "cancelled")
+            && (model.status == "partial" || model.status == "cancelled"
+                || model.status.hasPrefix("wait failed"))
     }
 
     private var header: some View {

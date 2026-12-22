@@ -16,7 +16,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub use crate::schema::SCHEMA_VERSION;
-pub use crate::writer::SnapshotWriter;
+pub use crate::writer::{Finalization, SnapshotWriter};
 
 #[derive(Debug)]
 pub enum StoreError {

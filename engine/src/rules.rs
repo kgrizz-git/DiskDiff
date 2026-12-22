@@ -210,7 +210,7 @@ pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
     // Case-insensitive: macOS volumes are case-insensitive by default and
     // canonicalize may keep the caller's case, so /system must count.
     let lower = p.to_ascii_lowercase();
-    const SEALED: [&str; 7] = [
+    const SEALED: [&str; 10] = [
         "/System",
         "/usr",
         "/bin",
@@ -218,6 +218,9 @@ pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
         "/Library",
         "/private/etc",
         "/private/var/db",
+        "/private/var/root",
+        "/dev",
+        "/cores",
     ];
     if SEALED.iter().any(|sealed| {
         let sealed = sealed.to_ascii_lowercase();
@@ -226,6 +229,9 @@ pub fn trash_path_denylisted(path: &str, kind: Kind, home: &str) -> bool {
         return true;
     }
     let home = home.trim_end_matches('/').to_ascii_lowercase();
+    if lower == "/users" {
+        return true; // the users root itself
+    }
     if lower.starts_with("/users/") && (lower == home || !lower.starts_with(&format!("{home}/"))) {
         return true; // another user's data, or the home root itself
     }
@@ -367,6 +373,9 @@ mod tests {
         // Case-insensitive volumes: different case must not bypass the check.
         assert!(trash_path_denylisted("/system/library/x", Kind::File, home));
         assert!(trash_path_denylisted("/users/other/x", Kind::File, home));
+        assert!(trash_path_denylisted("/Users", Kind::Dir, home));
+        assert!(trash_path_denylisted("/var/root/x", Kind::File, home));
+        assert!(trash_path_denylisted("/dev/disk0", Kind::File, home));
         // Fail closed when the home directory is unknown.
         assert!(trash_path_denylisted("/Users/me/x", Kind::File, ""));
     }

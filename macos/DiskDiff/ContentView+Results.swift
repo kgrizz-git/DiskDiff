@@ -74,7 +74,7 @@ extension ContentView {
             } label: {
                 Label("Skip", systemImage: "forward")
             }
-            .disabled(selection.isEmpty || !model.running || !model.selectionHasDirectory(selection))
+            .disabled(selection.isEmpty || !model.isScanning || !model.selectionHasDirectory(selection))
 
             Button {
                 revealSelection()

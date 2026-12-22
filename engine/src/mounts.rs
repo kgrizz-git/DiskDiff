@@ -27,7 +27,7 @@ extern "C" {
 pub fn mount_roots() -> HashSet<(u64, u64)> {
     let mut roots = HashSet::new();
     let mut buf: *mut libc::statfs = std::ptr::null_mut();
-    let n = unsafe { getmntinfo_r_np(&mut buf, libc::MNT_WAIT) };
+    let n = unsafe { getmntinfo_r_np(&mut buf, libc::MNT_NOWAIT) };
     if n <= 0 || buf.is_null() {
         return roots;
     }
