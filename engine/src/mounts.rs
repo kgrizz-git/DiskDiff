@@ -13,6 +13,11 @@ use std::os::unix::fs::MetadataExt;
 
 extern "C" {
     /// Reentrant getmntinfo: the caller owns the returned buffer.
+    /// On Intel macOS the inode64 variant is the real symbol.
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "x86_64"),
+        link_name = "getmntinfo_r_np$INODE64"
+    )]
     fn getmntinfo_r_np(mntbufp: *mut *mut libc::statfs, flags: libc::c_int) -> libc::c_int;
 }
 

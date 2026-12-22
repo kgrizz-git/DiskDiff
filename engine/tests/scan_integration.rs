@@ -139,3 +139,16 @@ fn panicking_callback_does_not_hang() {
     assert!(!stats.complete);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn symlinked_root_is_followed() {
+    let dir = scratch("symlink-root");
+    fs::create_dir_all(dir.join("real/sub")).unwrap();
+    fs::write(dir.join("real/sub/f"), b"x").unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(dir.join("real"), &link).unwrap();
+    let stats = scan(&opts(&link, 2), Arc::new(AtomicBool::new(false)), |_e| {});
+    assert!(stats.entries >= 2, "{stats:?}");
+    assert!(stats.complete);
+    fs::remove_dir_all(&dir).unwrap();
+}

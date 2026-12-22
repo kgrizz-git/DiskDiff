@@ -193,6 +193,7 @@ struct Worker<'a> {
     skip: &'a Arc<Mutex<HashSet<PathBuf>>>,
     slow_threshold_ms: u64,
     prune_mounts: bool,
+    root: PathBuf,
 }
 
 impl Worker<'_> {
@@ -314,11 +315,20 @@ impl Worker<'_> {
                         .iter()
                         .any(|skipped| dir.starts_with(skipped))
                 };
-                let bulk =
-                    crate::bulk::read_dir(&dir, &mut bulk_buf, self.cancel, &skip_now, |e| {
+                // The selected root may itself be a symlink (supported); only
+                // discovered children are opened without following.
+                let no_follow = dir != self.root;
+                let bulk = crate::bulk::read_dir(
+                    &dir,
+                    &mut bulk_buf,
+                    self.cancel,
+                    &skip_now,
+                    no_follow,
+                    |e| {
                         any = true;
                         self.handle(e, dir_dev);
-                    });
+                    },
+                );
                 match bulk {
                     Ok(out) => {
                         if out.malformed > 0 {
@@ -349,9 +359,10 @@ impl Worker<'_> {
             // A queued directory can be replaced before we get to it; never
             // follow a symlink planted in its place (the bulk path opens with
             // O_NOFOLLOW).
-            if !fs::symlink_metadata(&dir)
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
+            if dir != self.root
+                && !fs::symlink_metadata(&dir)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
             {
                 self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
                 record_issue(self.issues, &dir, "not a directory when opened".to_string());
@@ -457,6 +468,7 @@ where
         .run(rx)
     });
     let nthreads = opts.threads.clamp(1, 64);
+    let root_path = opts.root.clone();
     let mut handles = Vec::with_capacity(nthreads);
     for _ in 0..nthreads {
         let shared = Arc::clone(&shared);
@@ -468,6 +480,7 @@ where
         let issues = Arc::clone(&issues);
         let skip = Arc::clone(&skip);
         let prune = opts.prune_mounts;
+        let root = root_path.clone();
         let slow_threshold_ms = if opts.slow_threshold_ms == 0 {
             1000
         } else {
@@ -485,6 +498,7 @@ where
                 skip: &skip,
                 slow_threshold_ms,
                 prune_mounts: prune,
+                root,
             };
             worker.run();
         }));

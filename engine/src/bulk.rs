@@ -276,15 +276,17 @@ pub fn read_dir<F: FnMut(Entry)>(
     buf: &mut Vec<u8>,
     cancel: &AtomicBool,
     stop: &dyn Fn() -> bool,
+    no_follow: bool,
     mut f: F,
 ) -> Result<BulkOutcome, (BulkOutcome, std::io::Error)> {
     use std::sync::atomic::Ordering;
     // O_NOFOLLOW: a queued directory replaced by a symlink must not redirect
     // the enumeration. O_DIRECTORY: it must still be a directory.
     use std::os::unix::fs::OpenOptionsExt;
+    let flags = if no_follow { libc::O_NOFOLLOW } else { 0 } | libc::O_DIRECTORY;
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .custom_flags(flags)
         .open(dir)
         .map_err(|e| (BulkOutcome::default(), e))?;
     let fd = file.as_raw_fd();
@@ -361,7 +363,10 @@ mod tests {
     fn collect(dir: &Path) -> (Vec<Entry>, BulkOutcome) {
         let mut got = Vec::new();
         let cancel = AtomicBool::new(false);
-        let out = read_dir(dir, &mut Vec::new(), &cancel, &|| false, |e| got.push(e)).unwrap();
+        let out = read_dir(dir, &mut Vec::new(), &cancel, &|| false, true, |e| {
+            got.push(e)
+        })
+        .unwrap();
         (got, out)
     }
 
@@ -454,7 +459,10 @@ mod tests {
         }
         let cancel = AtomicBool::new(true);
         let mut count = 0;
-        let out = read_dir(&dir, &mut Vec::new(), &cancel, &|| false, |_| count += 1).unwrap();
+        let out = read_dir(&dir, &mut Vec::new(), &cancel, &|| false, true, |_| {
+            count += 1
+        })
+        .unwrap();
         assert_eq!(count, 0);
         assert_eq!(out.entries, 0);
         fs::remove_dir_all(&dir).unwrap();
