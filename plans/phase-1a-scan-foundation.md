@@ -1,6 +1,6 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
-Last reviewed: 2026-12-20
+Last reviewed: 2026-12-22
 
 **Status:** in progress (2026-12-20) — chunk 1 landed on `phase-1a-impl`: Rust engine workspace, threaded C ABI, CLI head, SwiftUI shell, and the quality gates (Rust 85% / Swift 75% floors). Remaining 1A scope is listed below.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
@@ -12,7 +12,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Scope
 
-- Container selection: TM destination volumes are hard-excluded from the picker in 1A (no override UI yet — a P1 safety requirement must not wait for 1B); 1B adds the explained per-volume opt-in (FR-052). 1A otherwise scans internal + user-picked attached volumes.
+- Container selection: TM destination volumes are hard-excluded from scans in 1A via fail-closed scan preflight (configured destinations, backup markers, and unknown status are refused; the picker itself is not filtered yet — DECISIONS.md 2026-12-22); 1B adds the visible picker section and per-volume opt-in (FR-052). 1A otherwise scans internal + user-picked attached volumes.
 - Bounded parallel full scans with progress/cancel/resume/partial results and slow-subtree controls (FR-004–FR-007). **P0 evidence (2026-12-19):** bulk metadata (`getattrlistbulk`) is the required primitive on APFS and exFAT (2.05M entries/s on fskit exFAT vs 1,261/s for per-entry `readdir`+`stat`); the walk must stop at `st_dev` mount boundaries (an unbounded walk crossed `/System/Volumes/Data/Volumes` into external drives); per-entry `symlink_metadata` measured 87 s at 16 threads on the 13M-entry internal volume, so the credible path to the <60 s gate is bulk metadata (projected — a full-volume APFS bulk run was not measured).
 - Identity-based accounting before display totals: hardlinks dedupe by `(dev, ino)`, APFS clones by clone-ID (`ATTR_CMNEXT_CLONEID`/`CLONE_REFCNT`, requested in `forkattr` with `FSOPT_ATTR_CMN_EXTENDED`), and firmlink paths are one identity (P0.2: 3.13M entries with `nlink > 1` on the internal volume; P0.4: `du` double-counts a 100 MB clone as 200 MB). exFAT `st_blocks` is unreliable, so on-disk size there comes from bulk `ATTR_FILE_DATAALLOCSIZE` (P0.1).
   - **`du`-gate basis for clones (decision 2026-12-19):** the AC4 `du` comparison uses a per-path on-disk sum (each clone path counted, as `du` does), while the displayed default total dedupes clones by clone-ID (physical footprint). Both come from the same scan; the 5% tolerance is unchanged. Hardlinks are deduped in both bases (`du` counts a hardlinked inode once). The 50-folder acceptance sample explicitly includes a clone-bearing fixture folder. The report records both totals for it, and the **deduped total must equal the fixture's expected physical footprint (≈100 MB for the P0.4 fixture)** as a named pass/fail check. The whole-volume `df` reconciliation (2%) uses the deduped total (the basis `df` reports); the folder-level `du` gate (5%) uses the per-path sum.

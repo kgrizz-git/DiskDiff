@@ -1,3 +1,4 @@
+import AppKit
 import DiskScan
 import Foundation
 import SwiftUI
@@ -52,9 +53,14 @@ extension ScanModel {
     func confirmation(for allowed: [EntryRow], protected: Int) -> TrashConfirmation {
         let bytes = allowed.reduce(UInt64(0)) { $0 + $1.ondisk }
         let logicalBytes = allowed.reduce(UInt64(0)) { $0 + $1.logical }
+        let rootURL = URL(fileURLWithPath: scanRoot)
+        var volume = scanRoot
+        if let volumeURL = (try? rootURL.resourceValues(forKeys: [.volumeURLKey]))?.volume {
+            volume = volumeURL.path
+        }
         return TrashConfirmation(
             count: allowed.count, bytes: bytes, logicalBytes: logicalBytes,
-            protected: protected, sample: allowed.prefix(3).map(\.path), volume: scanRoot
+            protected: protected, paths: allowed.map(\.path), volume: volume
         )
     }
 
@@ -144,7 +150,7 @@ extension ScanModel {
         let bytes: UInt64
         let logicalBytes: UInt64
         let protected: Int
-        let sample: [String]
+        let paths: [String]
         let volume: String
     }
 
@@ -156,11 +162,24 @@ extension ScanModel {
         alert.messageText = "Move \(request.count) item\(request.count == 1 ? "" : "s") to the Trash?"
         var info = "Volume: \(request.volume)\nOn disk: \(ByteFormat.string(request.bytes))"
             + " · Logical: \(ByteFormat.string(request.logicalBytes))\n\n"
-            + request.sample.joined(separator: "\n")
-        if request.count > request.sample.count { info += "\n…" }
+        if request.paths.count <= 10 {
+            info += request.paths.joined(separator: "\n")
+        } else {
+            info += "\(request.paths.count) paths are listed below."
+        }
         if request.protected > 0 { info += "\n\n\(request.protected) protected item(s) will be skipped." }
         info += "\n\nHigh-regret action: check the paths before confirming."
         alert.informativeText = info
+        if request.paths.count > 10 {
+            let height = 180.0
+            let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: height))
+            text.isEditable = false
+            text.string = request.paths.joined(separator: "\n")
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: height))
+            scroll.hasVerticalScroller = true
+            scroll.documentView = text
+            alert.accessoryView = scroll
+        }
         // Cancel is the default button: Return must not delete.
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Move to Trash")

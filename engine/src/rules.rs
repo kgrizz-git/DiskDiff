@@ -114,6 +114,10 @@ pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
         return true;
     }
     let lower = name.to_ascii_lowercase();
+    // Time Machine backup stores (FR-052): never delete-suggestible.
+    if lower.ends_with(".backupbundle") || lower == "backups.backupdb" {
+        return true;
+    }
     // In-flight downloads and live documents (FR-040).
     if [".crdownload", ".partial", ".download", ".qb", ".parts"]
         .iter()
@@ -319,6 +323,8 @@ mod tests {
         assert!(trash_denylisted("file.partial", Kind::File));
         assert!(trash_denylisted(".~lock.report.docx", Kind::File));
         assert!(trash_denylisted("~$report.docx", Kind::File));
+        assert!(trash_denylisted("Backups.backupdb", Kind::Dir));
+        assert!(trash_denylisted("Mac.backupbundle", Kind::Dir));
         assert!(!trash_denylisted("notes.txt", Kind::File));
         assert!(!trash_denylisted("Caches", Kind::Dir));
     }
@@ -376,6 +382,16 @@ mod tests {
         assert!(trash_path_denylisted("/Users", Kind::Dir, home));
         assert!(trash_path_denylisted("/var/root/x", Kind::File, home));
         assert!(trash_path_denylisted("/dev/disk0", Kind::File, home));
+        assert!(trash_path_denylisted(
+            "/Volumes/TM/Backups.backupdb/Mac/2026-12-22/file",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/Volumes/TM/Mac.backupbundle/band/file",
+            Kind::File,
+            home
+        ));
         // Fail closed when the home directory is unknown.
         assert!(trash_path_denylisted("/Users/me/x", Kind::File, ""));
     }

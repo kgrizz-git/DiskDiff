@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 
 use crate::db::{
     month_bucket, MimeBucket, SealSummary, StoreError, StoreResult, INSERT_ENTRY, INSERT_ISSUE,
@@ -125,7 +125,9 @@ impl<'a> SnapshotWriter<'a> {
     /// directory rows carry zero sizes (descendant sums are computed by the
     /// consumer, SPEC §3.1).
     pub fn push_batch(&mut self, entries: &[Entry]) -> StoreResult<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
             for e in entries {
@@ -255,7 +257,9 @@ impl<'a> SnapshotWriter<'a> {
         if complete != 1 && !self.complete_on_seal {
             return Err(StoreError::IncompleteSnapshot(self.snapshot_id));
         }
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(excludes) = &self.excludes {
             tx.execute(
                 "update snapshots set excludes_json=?2 where id=?1",

@@ -394,6 +394,21 @@ mod tests {
                 fs::symlink_metadata(Path::new(std::str::from_utf8(&e.path).unwrap())).unwrap();
             assert_eq!(e.dev, md.dev(), "dev for {:?}", e.path);
             assert_eq!(e.ino, md.ino(), "ino for {:?}", e.path);
+            let mtime = md.mtime() as u64 * 1_000_000_000 + md.mtime_nsec() as u64;
+            let ctime = md.ctime() as u64 * 1_000_000_000 + md.ctime_nsec() as u64;
+            assert_eq!(e.mtime_ns, mtime, "mtime for {:?}", e.path);
+            assert_eq!(e.ctime_ns, ctime, "ctime for {:?}", e.path);
+            let born = md
+                .created()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            assert_eq!(
+                e.birth_ns,
+                born.as_nanos() as u64,
+                "birthtime for {:?}",
+                e.path
+            );
             if e.kind != Kind::Dir {
                 // Directory sizes come from descendants (SPEC 3.1).
                 assert_eq!(e.size_logical, md.size(), "size for {:?}", e.path);

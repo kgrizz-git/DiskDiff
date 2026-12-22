@@ -13,7 +13,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 pub use crate::schema::SCHEMA_VERSION;
 use crate::util::current_process_identity;
@@ -59,8 +59,6 @@ impl From<rusqlite::Error> for StoreError {
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
-
-use crate::schema::{SCHEMA_V1, SCHEMA_V2};
 
 pub(crate) const INSERT_ENTRY: &str = "insert or ignore into entries values(
   ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)";
@@ -207,31 +205,6 @@ impl Store {
         Ok(store)
     }
 
-    fn migrate(&self) -> StoreResult<()> {
-        let v: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if v > SCHEMA_VERSION {
-            return Err(StoreError::FutureSchema {
-                found: v,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        if v < SCHEMA_VERSION {
-            // One transaction: a crash cannot leave a half-migrated schema.
-            let mut body = String::new();
-            if v == 0 {
-                body.push_str(SCHEMA_V1);
-                body.push('\n');
-            }
-            body.push_str(SCHEMA_V2);
-            let script =
-                format!("BEGIN;\n{body}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;");
-            self.conn.execute_batch(&script)?;
-        }
-        Ok(())
-    }
-
     /// Insert a scan run row and return its id. Ids come from a persistent
     /// sequence, so a deleted run id is never reused by a later scan.
     pub fn begin_scan_run(
@@ -245,7 +218,9 @@ impl Store {
             Some((pid, started)) => (Some(pid), Some(started)),
             None => (None, None),
         };
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id: i64 = tx.query_row("select next_id from scan_run_seq where id=1", [], |r| {
             r.get(0)
         })?;
@@ -358,7 +333,9 @@ impl Store {
         run_id: i64,
         issues: &[(String, String)],
     ) -> StoreResult<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare_cached(INSERT_ISSUE)?;
             for (path, detail) in issues {
@@ -435,7 +412,9 @@ impl Store {
             let rows = stmt.query_map([], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut out = RetentionSummary::default();
         for container in &containers {
             let ids: Vec<i64> = {
@@ -512,7 +491,9 @@ impl Store {
     }
 
     fn discard_inner(&mut self, snapshot_id: i64, keep_run: bool) -> StoreResult<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "delete from entries where snapshot_id=?1",
             params![snapshot_id],
@@ -548,7 +529,9 @@ impl Store {
     /// Bound partial runs (no snapshot, kept for their issues): newest
     /// `keep` per container, older ones and their issues removed.
     pub fn prune_partial_runs(&mut self, keep: usize) -> StoreResult<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = tx.execute(
             "delete from scan_runs where id in (
                select id from (
@@ -586,3 +569,6 @@ mod recovery_tests;
 
 #[path = "db_recovery.rs"]
 mod recovery;
+
+#[path = "db_migrate.rs"]
+mod migrate;

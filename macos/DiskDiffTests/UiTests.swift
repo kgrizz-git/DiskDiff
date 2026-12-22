@@ -260,31 +260,6 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertTrue(base.contains(home))
     }
 
-    func testTimeMachineDestinationParsing() {
-        let local = """
-        ======================================================
-        Name          : Backup
-        Kind          : Local
-        URL           : file:///Volumes/Backup/
-        Mount Point   : /Volumes/Backup
-        """
-        XCTAssertEqual(ScanModel.parseTimeMachineDestinations(local), ["/Volumes/Backup", "/Volumes/Backup"])
-        let network = """
-        Name          : NAS
-        Kind          : Network
-        URL           : smb://nas/tm
-        Mount Point   : /Volumes/tm
-        """
-        XCTAssertEqual(ScanModel.parseTimeMachineDestinations(network), ["/Volumes/tm"])
-        XCTAssertEqual(ScanModel.parseTimeMachineDestinations("No destinations configured."), [])
-    }
-
-    func testTimeMachineDetection() {
-        XCTAssertNotNil(ScanModel.timeMachineReason(for: "/Volumes/Backup/Backups.backupdb/Mac"))
-        XCTAssertNotNil(ScanModel.timeMachineReason(for: "/Volumes/X/Mac.backupbundle"))
-        XCTAssertNil(ScanModel.timeMachineReason(for: NSHomeDirectory()))
-    }
-
     func testModifiedWindowFilter() {
         let model = ScanModel()
         let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)

@@ -158,6 +158,98 @@ fn reopening_the_store_reclaims_abandoned_snapshots() {
 }
 
 #[test]
+fn live_other_process_owner_is_not_reclaimed() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .unwrap();
+    let child_pid = i32::try_from(child.id()).unwrap();
+    let (_, started) = crate::util::process_identity(child_pid).expect("live child identity");
+    let mut store = Store::open_in_memory().unwrap();
+    let (run, snap) = start_incomplete(&mut store, "c1", 1, "/child");
+    store
+        .conn
+        .execute(
+            "update scan_runs set owner_pid=?1, owner_started=?2 where id=?3",
+            rusqlite::params![i64::from(child_pid), started, run],
+        )
+        .unwrap();
+    assert_eq!(store.reclaim_abandoned().unwrap(), 0);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(store.reclaim_abandoned().unwrap(), 1);
+    assert_eq!(
+        count(&store, "select count(*) from snapshots where id=?1", snap),
+        0
+    );
+}
+
+#[test]
+fn legacy_null_owner_waits_for_the_grace_window() {
+    let mut store = Store::open_in_memory().unwrap();
+    let now = crate::util::unix_now();
+    let (run, snap) = start_incomplete(&mut store, "c1", now, "/legacy");
+    store
+        .conn
+        .execute(
+            "update scan_runs set owner_pid=null, owner_started=null where id=?1",
+            [run],
+        )
+        .unwrap();
+    assert_eq!(store.reclaim_abandoned().unwrap(), 0);
+    store
+        .conn
+        .execute(
+            "update snapshots set taken_at=?1 where id=?2",
+            rusqlite::params![now - 2 * 24 * 60 * 60, snap],
+        )
+        .unwrap();
+    assert_eq!(store.reclaim_abandoned().unwrap(), 1);
+}
+
+#[test]
+fn reclaim_cleans_rollups_cache_and_moves() {
+    let mut store = Store::open_in_memory().unwrap();
+    let run = store.begin_scan_run("c1", "v", "[]", 1).unwrap();
+    let snap = store
+        .insert_snapshot(run, "c1", 1, false, "v", "[]")
+        .unwrap();
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[entry("/small", 1)]).unwrap();
+    drop(w);
+    store
+        .conn
+        .execute(
+            "insert into moves values(?1,?1,'/a','/b',1,2,3,4,1.0,'v','2')",
+            [snap],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "insert into rollup_cache values(?1,?1,'v','2','[]',0,'{}')",
+            [snap],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "update scan_runs set owner_pid=2000000000, owner_started=1 where id=?1",
+            [run],
+        )
+        .unwrap();
+    assert_eq!(store.reclaim_abandoned().unwrap(), 1);
+    for sql in [
+        "select count(*) from small_file_rollups where snapshot_id=?1",
+        "select count(*) from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+        "select count(*) from moves where baseline_snapshot_id=?1 or current_snapshot_id=?1",
+        "select count(*) from snapshots where id=?1",
+    ] {
+        assert_eq!(count(&store, sql, snap), 0, "{sql}");
+    }
+}
+
+#[test]
 fn deleted_scan_run_ids_are_never_reused() {
     let mut store = Store::open_in_memory().unwrap();
     let first = store.begin_scan_run("c1", "v", "[]", 0).unwrap();

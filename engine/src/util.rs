@@ -45,7 +45,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 #[cfg(target_os = "macos")]
-fn process_identity(pid: i32) -> Option<(i64, i64)> {
+pub(crate) fn process_identity(pid: i32) -> Option<(i64, i64)> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let got = unsafe {
@@ -69,7 +69,7 @@ fn process_identity(pid: i32) -> Option<(i64, i64)> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn process_identity(pid: i32) -> Option<(i64, i64)> {
+pub(crate) fn process_identity(pid: i32) -> Option<(i64, i64)> {
     if unsafe { libc::kill(pid, 0) } == 0 {
         Some((i64::from(pid), 0))
     } else {
@@ -83,13 +83,37 @@ pub(crate) fn current_process_identity() -> Option<(i64, i64)> {
     process_identity(pid)
 }
 
-/// True while the recorded owning process is still the same live process.
-pub(crate) fn owner_is_alive(pid: Option<i64>, started: Option<i64>) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnerLiveness {
+    Alive,
+    Dead,
+    /// Legacy/NULL owner, or the OS could not answer; never treat as dead
+    /// without a grace check.
+    Unknown,
+}
+
+/// Tri-state owner check: only `Dead` is certain (ESRCH or a reused PID with
+/// a different start time). `Unknown` must not trigger immediate reclamation.
+pub(crate) fn owner_liveness(pid: Option<i64>, started: Option<i64>) -> OwnerLiveness {
     let (Some(pid), Some(started)) = (pid, started) else {
-        return false;
+        return OwnerLiveness::Unknown;
     };
     let Ok(pid) = i32::try_from(pid) else {
-        return false;
+        return OwnerLiveness::Unknown;
     };
-    process_identity(pid) == Some((i64::from(pid), started))
+    let kill = unsafe { libc::kill(pid, 0) };
+    if kill != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return OwnerLiveness::Dead;
+    }
+    match process_identity(pid) {
+        Some((actual_pid, actual_start)) if actual_pid == i64::from(pid) => {
+            if actual_start == started {
+                OwnerLiveness::Alive
+            } else {
+                OwnerLiveness::Dead
+            }
+        }
+        Some(_) => OwnerLiveness::Dead,
+        None => OwnerLiveness::Unknown,
+    }
 }

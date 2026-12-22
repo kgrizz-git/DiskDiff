@@ -126,6 +126,8 @@ const _: () = {
     assert!(std::mem::offset_of!(DiskStats, duration_ms) == 96);
     assert!(std::mem::offset_of!(DiskStats, persisted) == 120);
     assert!(std::mem::offset_of!(DiskStats, snapshot_id) == 128);
+    assert!(std::mem::offset_of!(DiskStats, slow_dirs) == 136);
+    assert!(std::mem::offset_of!(DiskStats, skipped_dirs) == 144);
     assert!(std::mem::offset_of!(DiskStats, run_id) == 152);
 };
 

@@ -24,10 +24,17 @@ extension ScanModel {
         }
         let url = URL(fileURLWithPath: root)
         guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else {
-            return nil
+            return "Time Machine volume could not be verified"
         }
-        let normalized = normalizedPath(volume.path)
-        let destinations = timeMachineDestinationPaths()
+        return timeMachineVolumeReason(
+            volumePath: volume.path, destinations: timeMachineDestinationPaths()
+        )
+    }
+
+    static func timeMachineVolumeReason(
+        volumePath: String, destinations: [String]?
+    ) -> String? {
+        let normalized = normalizedPath(volumePath)
         let matchesDestination = destinations?.contains(where: {
             normalizedPath($0) == normalized
         }) ?? false
@@ -39,15 +46,16 @@ extension ScanModel {
         }
         // Marker checks still apply when tmutil knows other destinations (or
         // status is unknown).
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: volume.path)) ?? []
-        let hasMarker = entries.contains("Backups.backupdb")
-            || entries.contains(where: { $0.hasSuffix(".backupbundle") })
-        if hasMarker {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: volumePath) else {
+            return "Time Machine status could not be verified"
+        }
+        let hasBackupDb = entries.contains("Backups.backupdb")
+        let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
+        if hasBackupDb || hasBackupBundle {
             return "Time Machine destination volume"
         }
-        // Unknown status: a volume root is refused rather than treated as
-        // a normal scan.
-        if destinations == nil, normalized == normalizedPath(root) {
+        // Unknown status is refused at any depth, not only at the volume root.
+        if destinations == nil {
             return "Time Machine status could not be verified"
         }
         return nil
@@ -108,28 +116,38 @@ extension ScanModel {
         // Stderr is discarded: no second pipe to deadlock on.
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        // Bounded wait (monotonic): a wedged tmutil must not hang the
-        // refresh, and a wall-clock step cannot extend it. Reading after
-        // exit cannot deadlock (the child is gone).
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
-        while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
-            usleep(50000)
-        }
-        if process.isRunning {
+        guard waitUntilExit(process, timeout: 3) else {
             process.terminate()
             return nil
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else { return nil }
-        return parseTimeMachineDestinations(String(data: data, encoding: .utf8) ?? "")
+        guard process.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return parseTimeMachineDestinations(text)
+    }
+
+    /// Poll a child process against a monotonic deadline (wall-clock steps
+    /// must not extend the bound). Returns whether it exited in time.
+    static func waitUntilExit(_ process: Process, timeout: TimeInterval) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
+            usleep(50000)
+        }
+        return !process.isRunning
     }
 
     /// `tmutil destinationinfo` prints "Label : value" lines with padded
-    /// labels, so the key is trimmed, not substring-matched. Mount Point is
-    /// the identity of a mounted destination; a file URL is a fallback.
-    static func parseTimeMachineDestinations(_ text: String) -> [String] {
+    /// labels, so the key is trimmed, not substring-matched. Returns `nil` for
+    /// empty or unrecognized output (unknown status, never an empty allow-list);
+    /// only the explicit "no destinations" message means a known empty list.
+    static func parseTimeMachineDestinations(_ text: String) -> [String]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().contains("no destinations configured") {
+            return []
+        }
         var paths: [String] = []
-        for line in text.split(separator: "\n") {
+        for line in trimmed.split(separator: "\n") {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces)
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
@@ -139,7 +157,7 @@ extension ScanModel {
                 paths.append(url.path)
             }
         }
-        return paths
+        return paths.isEmpty ? nil : paths
     }
 
     /// Container key for retention. Until the app has the IOKit container
