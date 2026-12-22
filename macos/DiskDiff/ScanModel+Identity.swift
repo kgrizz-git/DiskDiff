@@ -33,21 +33,47 @@ extension ScanModel {
             return "Time Machine destination volume"
         }
         // APFS Time Machine volumes keep machine directories at the root with
-        // no backup store: ask the system for the configured destinations.
+        // no backup store: compare against the configured destinations
+        // (cached at launch, so the preflight never blocks on a subprocess).
+        let normalized = normalizedPath(volume.path)
         guard let destinations = timeMachineDestinationPaths() else {
             // Unknown: refuse a volume root (the destination case) but do
-            // not hostage ordinary subtree scans on a subprocess failure.
-            return root == volume.path ? "Time Machine status could not be verified" : nil
+            // not hostage ordinary subtree scans.
+            return normalized == normalizedPath(root)
+                ? "Time Machine status could not be verified"
+                : nil
         }
-        if destinations.contains(volume.path) {
+        if destinations.contains(where: { normalizedPath($0) == normalized }) {
             return "Time Machine destination volume"
         }
         return nil
     }
 
+    /// Standardized, symlink-resolved, case-folded path for comparison.
+    static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+            .path
+            .lowercased()
+    }
+
     /// Mount paths of the configured Time Machine destinations.
     /// nil means "unknown" (tmutil missing or failed), never "no destination".
+    /// Cached Time Machine destinations, refreshed at launch so the scan
+    /// preflight never blocks (or hangs) on a subprocess.
+    static var cachedTimeMachineDestinations: [String]?
+
+    static func refreshTimeMachineDestinations() {
+        guard cachedTimeMachineDestinations == nil else { return }
+        cachedTimeMachineDestinations = queryTimeMachineDestinations() ?? []
+    }
+
     static func timeMachineDestinationPaths() -> [String]? {
+        cachedTimeMachineDestinations
+    }
+
+    static func queryTimeMachineDestinations() -> [String]? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         process.arguments = ["destinationinfo"]
