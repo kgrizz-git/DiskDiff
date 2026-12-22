@@ -111,7 +111,10 @@ impl Entry {
             mtime_ns: system_time_ns(md.modified().ok()),
             ctime_ns: md.ctime().max(0) as u64 * 1_000_000_000,
             dataless,
-            sparse: !dataless && stat_flags(md) & UF_COMPRESSED == 0 && md.size() > ondisk,
+            sparse: !dataless
+                && !is_dir
+                && stat_flags(md) & UF_COMPRESSED == 0
+                && md.size() > ondisk,
             mount_point: false,
         }
     }

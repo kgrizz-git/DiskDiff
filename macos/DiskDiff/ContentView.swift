@@ -37,7 +37,7 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: model.entries)
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .alert(
-            "Trash",
+            "Notice",
             isPresented: Binding(
                 get: { model.trashMessage != nil },
                 set: { if !$0 { model.trashMessage = nil } }

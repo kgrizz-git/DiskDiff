@@ -73,7 +73,9 @@ pub struct SnapshotWriter<'a> {
     container_id: String,
     floor_bytes: u64,
     rollups: HashMap<(String, String, MimeBucket), RollupAgg>,
-    non_utf8: Vec<(String, String)>, // (hex raw, lossy display)
+    non_utf8: Vec<(String, String)>, // (hex raw, lossy display), capped
+    seen_small: std::collections::HashSet<(u64, u64)>,
+    excludes: Option<String>,
     complete_on_seal: bool,
     physical_ondisk: Option<i64>,
     pub written: u64,
@@ -94,6 +96,8 @@ impl<'a> SnapshotWriter<'a> {
             floor_bytes,
             rollups: HashMap::new(),
             non_utf8: Vec::new(),
+            seen_small: std::collections::HashSet::new(),
+            excludes: None,
             complete_on_seal: false,
             physical_ondisk: None,
             written: 0,
@@ -116,7 +120,8 @@ impl<'a> SnapshotWriter<'a> {
                 let (parent_raw, name_raw) = split_raw(&e.path);
                 let parent = encode_path(parent_raw);
                 let name = encode_component(name_raw);
-                if std::str::from_utf8(&e.path).is_err() {
+                if std::str::from_utf8(&e.path).is_err() && self.non_utf8.len() < 1000 {
+                    // Bounded: a crafted volume must not grow this without limit.
                     self.non_utf8
                         .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
                 }
@@ -139,6 +144,11 @@ impl<'a> SnapshotWriter<'a> {
                     (mtime_s.max(0) as u64, 1i64)
                 };
                 if is_small_file {
+                    // Hardlinked small files count once (their bytes are in
+                    // the physical snapshot total either way).
+                    if e.nlink > 1 && !self.seen_small.insert((e.dev, e.ino)) {
+                        continue;
+                    }
                     let key = (parent.to_string(), month_bucket(bucket_ts), mime);
                     let agg = self.rollups.entry(key).or_default();
                     agg.files += 1;
@@ -190,6 +200,12 @@ impl<'a> SnapshotWriter<'a> {
 
     /// Mark the snapshot complete (called only when the scan finished with
     /// no unreadable directories) before sealing.
+    /// Exclusion provenance to store with the snapshot and its cache row
+    /// (for example the mount points the scan skipped).
+    pub fn set_excludes(&mut self, excludes_json: &str) {
+        self.excludes = Some(excludes_json.to_string());
+    }
+
     pub fn mark_complete(&mut self) {
         self.complete_on_seal = true;
     }
@@ -213,6 +229,12 @@ impl<'a> SnapshotWriter<'a> {
             return Err(StoreError::IncompleteSnapshot(self.snapshot_id));
         }
         let tx = self.conn.transaction()?;
+        if let Some(excludes) = &self.excludes {
+            tx.execute(
+                "update snapshots set excludes_json=?2 where id=?1",
+                params![self.snapshot_id, excludes],
+            )?;
+        }
         if self.complete_on_seal {
             // Same transaction as the seal: a failure cannot leave a
             // "complete" snapshot with no totals.
@@ -354,7 +376,7 @@ impl<'a> SnapshotWriter<'a> {
                 self.snapshot_id,
                 engine_version,
                 SCHEMA_VERSION.to_string(),
-                excludes_json,
+                self.excludes.clone().unwrap_or(excludes_json),
                 taken_at,
                 payload
             ],

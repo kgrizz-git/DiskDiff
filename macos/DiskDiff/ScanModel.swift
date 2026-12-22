@@ -235,17 +235,6 @@ final class ScanModel: ObservableObject {
     }
 
     private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
-    func skipSelection(_ selection: Set<String>) {
-        guard running, let handle else { return }
-        var failed = false
-        // Selection ids are lossless row ids; the ABI takes raw path bytes.
-        for row in mergedRows where selection.contains(row.id) {
-            EntryRow.withCString(row.pathBytes) { path in
-                if diskscan_scan_skip(handle, path) != 0 { failed = true }
-            }
-        }
-        if failed { status = "Skip failed for some paths" }
-    }
 
     func cancel() {
         guard let handle else { return }

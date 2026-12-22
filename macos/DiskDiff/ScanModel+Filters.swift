@@ -1,3 +1,4 @@
+import DiskScan
 import Foundation
 
 extension ScanModel {
@@ -45,5 +46,30 @@ extension ScanModel {
     private func depth(of row: EntryRow) -> Int {
         let rel = EntryRow.relative(row.pathBytes, to: Array(scanRoot.utf8))
         return rel.split(separator: UInt8(ascii: "/")).count
+    }
+
+    func skipSelection(_ selection: Set<String>) {
+        guard running, let handle else { return }
+        var failed = false
+        var skipped = 0
+        // Only directories can be skipped; the ABI takes raw path bytes.
+        for row in mergedRows where selection.contains(row.id) && row.isDir {
+            EntryRow.withCString(row.pathBytes) { path in
+                if diskscan_scan_skip(handle, path) == 0 {
+                    skipped += 1
+                } else {
+                    failed = true
+                }
+            }
+        }
+        if failed {
+            trashMessage = "Some selected folders could not be skipped."
+        } else if skipped == 0 {
+            trashMessage = "Skip applies to folders: select a folder while scanning."
+        }
+    }
+
+    func selectionHasDirectory(_ selection: Set<String>) -> Bool {
+        mergedRows.contains { selection.contains($0.id) && $0.isDir }
     }
 }

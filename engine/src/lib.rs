@@ -282,16 +282,17 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     if seal {
                         w.mark_complete();
                         w.set_physical_ondisk(physical);
+                        let excludes = if finish_mounts > 0 {
+                            format!("[\"mount-points-skipped:{finish_mounts}\"]")
+                        } else {
+                            "[]".to_string()
+                        };
+                        w.set_excludes(&excludes);
                         let summary = w.seal()?;
+                        let _ = store.set_run_excludes(run, &excludes);
                         // The snapshot is sealed: nothing after this may
                         // discard it. Finalization is best effort.
                         let _ = store.record_issues(run, &finish_issues);
-                        if finish_mounts > 0 {
-                            let _ = store.set_snapshot_excludes(
-                                snap,
-                                &format!("[\"mount-points-skipped:{finish_mounts}\"]"),
-                            );
-                        }
                         let _ = store.finish_scan_run(run, "complete", unreadable, unix_now());
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
                         let _ = store.prune_partial_runs(20);
@@ -394,7 +395,8 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// Ask the scan to skip a subtree (FR-006). Paths are compared as prefixes;
-/// takes effect for directories not yet started. Returns 0, or -1 on bad args.
+/// takes effect for directories not yet started. Returns 0, -1 on an invalid
+/// or missing path, -2 if it is not a directory.
 ///
 /// # Safety
 /// `handle` must be valid; `path` must be a valid C string.
@@ -409,6 +411,13 @@ pub unsafe extern "C" fn diskscan_scan_skip(handle: *mut ScanHandle, path: *cons
     let p = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
     if !p.is_absolute() {
         return -1;
+    }
+    // Only directories can be skipped; a file request would appear to
+    // succeed without any effect.
+    match std::fs::metadata(&p) {
+        Ok(md) if md.is_dir() => {}
+        Ok(_) => return -2,
+        Err(_) => return -1,
     }
     (*handle)
         .skip

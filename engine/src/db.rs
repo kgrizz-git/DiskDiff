@@ -318,6 +318,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Record what a run deliberately excluded (mount points, ...).
+    pub fn set_run_excludes(&mut self, run_id: i64, excludes_json: &str) -> StoreResult<()> {
+        self.conn.execute(
+            "update scan_runs set excludes_json=?2 where id=?1",
+            params![run_id, excludes_json],
+        )?;
+        Ok(())
+    }
+
     /// Record what a snapshot deliberately excluded (mount points, ...).
     pub fn set_snapshot_excludes(
         &mut self,

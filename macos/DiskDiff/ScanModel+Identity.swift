@@ -46,11 +46,16 @@ extension ScanModel {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         process.arguments = ["destinationinfo"]
         let pipe = Pipe()
+        let errPipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = errPipe
         guard (try? process.run()) != nil else { return [] }
-        process.waitUntilExit()
+        // Drain before waiting: a full pipe would deadlock the child. A
+        // non-zero exit means "unknown", never "no destination".
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return [] }
         return parseTimeMachineDestinations(String(data: data, encoding: .utf8) ?? "")
     }
 
