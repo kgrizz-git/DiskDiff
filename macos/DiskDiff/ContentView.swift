@@ -50,10 +50,11 @@ struct ContentView: View {
     }
 
     private var showsIncompleteBanner: Bool {
-        model.hasScanned && !model.running
-            && (model.status == "partial" || model.status == "cancelled"
-                || model.status.hasPrefix("wait failed")
-                || model.status.hasPrefix("store error"))
+        guard model.hasScanned, !model.running else { return false }
+        return model.status == "partial" || model.status == "cancelled"
+            || model.status.hasPrefix("wait failed")
+            || model.status.hasPrefix("store error")
+            || model.unreadable > 0 || model.skippedDirs > 0
     }
 
     private var header: some View {

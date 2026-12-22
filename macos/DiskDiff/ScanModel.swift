@@ -35,6 +35,7 @@ final class ScanModel: ObservableObject {
     @Published var status = "idle"
     @Published var persisted: Int64 = 0
     @Published var snapshotId: UInt64 = 0
+    @Published var runId: Int64 = 0
     @Published var trashMessage: String?
     @Published var issueSamples: [String] = []
     @Published var slowSamples: [String] = []
@@ -78,8 +79,10 @@ final class ScanModel: ObservableObject {
         cancelRequested = false
         running = true
         status = "checking Time Machine destinations…"
-        // tmutil can take a moment; never block the main thread on it.
+        // Refresh destinations off the main thread, then preflight. Force a
+        // fresh query so a destination configured after launch is still seen.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            Self.refreshTimeMachineDestinations(force: true)
             let reason = Self.timeMachineReason(for: root)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -98,6 +101,9 @@ final class ScanModel: ObservableObject {
     private func beginScan(root: String, onFinish: (() -> Void)?) {
         if cancelRequested {
             cancelRequested = false
+            // Do not present a previous scan's completed results as this
+            // cancelled request's partial results.
+            resetState()
             running = false
             status = "cancelled"
             onFinish?()
@@ -159,31 +165,11 @@ final class ScanModel: ObservableObject {
         durationMS = 0
         persisted = 0
         snapshotId = 0
+        runId = 0
         lastComplete = false
         publishedOnce = false
         hasScanned = false
         scannedAt = nil
-    }
-
-    private func beginScan(
-        root: String, user: UnsafeMutableRawPointer, handle: inout OpaquePointer?
-    ) -> Int32 {
-        var opts = DiskOptions(
-            root: nil, threads: 8, prune_mounts: 1, db_path: nil,
-            container_id: nil, floor_bytes: 10 << 20, full_keep: 2, tail_cap: 3
-        )
-        let container = Self.containerId(for: root)
-        let store = Self.storeURL.path
-        return root.withCString { rootC in
-            container.withCString { containerC in
-                store.withCString { storeC in
-                    opts.root = rootC
-                    opts.container_id = containerC
-                    opts.db_path = storeC
-                    return diskscan_scan_start(&opts, batchTrampoline, user, &handle)
-                }
-            }
-        }
     }
 
     private func finishScan(stats: DiskStats, waitResult: Int32) {
@@ -200,6 +186,7 @@ final class ScanModel: ObservableObject {
             durationMS = stats.duration_ms
             persisted = stats.persisted
             snapshotId = stats.snapshot_id
+            runId = stats.run_id
             // An unsealed snapshot is not a complete result, whatever the
             // scan itself reported.
             // Persistence is always requested: an unsealed scan is not complete.

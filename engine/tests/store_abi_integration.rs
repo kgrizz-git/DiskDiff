@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use diskscan::{
     diskscan_acknowledge_baseline, diskscan_latest_snapshot, diskscan_log_trash,
-    diskscan_recent_issues, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait,
-    diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions, DiskStats,
+    diskscan_recent_issues, diskscan_run_issues, diskscan_scan_free, diskscan_scan_start,
+    diskscan_scan_wait, diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions,
+    DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -80,6 +81,8 @@ fn store_abi_logs_trash_and_acknowledges() {
     let db = db_dir.join("index.sqlite3");
     let stats = persisted_scan(&dir, &db, 2, 3);
     assert_eq!(stats.persisted, 1);
+    assert!(stats.run_id > 0);
+    assert!(stats.snapshot_id > 0);
 
     let db_c = CString::new(db.to_str().unwrap()).unwrap();
     let mut store = std::ptr::null_mut();
@@ -114,6 +117,16 @@ fn store_abi_logs_trash_and_acknowledges() {
     assert_eq!(
         unsafe { diskscan_recent_issues(store, issue_buf.as_mut_ptr(), issue_buf.len()) },
         0
+    );
+    assert_eq!(
+        unsafe {
+            diskscan_run_issues(store, stats.run_id, issue_buf.as_mut_ptr(), issue_buf.len())
+        },
+        0
+    );
+    assert_eq!(
+        unsafe { diskscan_run_issues(store, 0, issue_buf.as_mut_ptr(), issue_buf.len()) },
+        -1
     );
     unsafe { diskscan_store_close(store) };
 

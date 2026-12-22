@@ -51,6 +51,7 @@ typedef struct {
     uint64_t snapshot_id;
     uint64_t slow_dirs;    /* directories over the slow threshold */
     uint64_t skipped_dirs; /* subtrees skipped by the user (scan incomplete) */
+    int64_t run_id;        /* scan run row (0 if none was created) */
 } DiskStats;
 
 typedef struct {
@@ -127,6 +128,10 @@ int diskscan_acknowledge_baseline(StoreHandle *handle, int64_t snapshot_id,
  * "path<TAB>detail" lines (only complete lines that fit). Returns the number
  * of lines written, or -1. */
 int diskscan_recent_issues(StoreHandle *handle, char *buf, size_t cap);
+/* Copy a specific scan run's issues (kind='scan') into buf in the same
+ * format. Returns the number of lines written, or -1. */
+int diskscan_run_issues(StoreHandle *handle, int64_t run_id, char *buf,
+                        size_t cap);
 /* Newest complete snapshot id. 0 ok, -1 bad args, -3 error, -6 none. */
 int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 
@@ -138,7 +143,7 @@ int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 #endif
 #if defined(__LP64__) || defined(_LP64)
 DISKSCAN_STATIC_ASSERT(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
-DISKSCAN_STATIC_ASSERT(sizeof(DiskStats) == 152, "DiskStats layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskStats) == 160, "DiskStats layout drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
@@ -148,6 +153,7 @@ DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, persisted) == 120, "DiskStats.persist
 DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, snapshot_id) == 128, "DiskStats.snapshot offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, slow_dirs) == 136, "DiskStats.slow offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, skipped_dirs) == 144, "DiskStats.skipped offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, run_id) == 152, "DiskStats.run_id offset drift");
 #endif
 
 #ifdef __cplusplus

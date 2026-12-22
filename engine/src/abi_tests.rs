@@ -23,6 +23,10 @@ fn bad_pointers_return_errors() {
         -1
     );
     assert_eq!(
+        unsafe { diskscan_run_issues(std::ptr::null_mut(), 1, std::ptr::null_mut(), 0) },
+        -1
+    );
+    assert_eq!(
         unsafe { diskscan_scan_wait(std::ptr::null_mut(), std::ptr::null_mut()) },
         -1
     );

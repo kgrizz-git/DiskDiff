@@ -47,6 +47,8 @@ pub struct DiskStats {
     pub snapshot_id: u64,
     pub slow_dirs: u64,
     pub skipped_dirs: u64,
+    /// Scan run row for the issues/finalization recorded by this scan.
+    pub run_id: i64,
 }
 
 impl From<ScanStats> for DiskStats {
@@ -72,6 +74,7 @@ impl From<ScanStats> for DiskStats {
             snapshot_id: 0,
             slow_dirs: s.slow_dirs,
             skipped_dirs: s.skipped_dirs,
+            run_id: 0,
         }
     }
 }
@@ -115,7 +118,7 @@ impl Default for DiskOptions {
 // _Static_asserts.
 const _: () = {
     assert!(std::mem::size_of::<DiskEntry>() == 80);
-    assert!(std::mem::size_of::<DiskStats>() == 152);
+    assert!(std::mem::size_of::<DiskStats>() == 160);
     assert!(std::mem::size_of::<DiskOptions>() == 48);
     assert!(std::mem::offset_of!(DiskEntry, dev) == 16);
     assert!(std::mem::offset_of!(DiskEntry, birth_unix_ns) == 64);
@@ -123,6 +126,7 @@ const _: () = {
     assert!(std::mem::offset_of!(DiskStats, duration_ms) == 96);
     assert!(std::mem::offset_of!(DiskStats, persisted) == 120);
     assert!(std::mem::offset_of!(DiskStats, snapshot_id) == 128);
+    assert!(std::mem::offset_of!(DiskStats, run_id) == 152);
 };
 
 /// Streamed batch callback. It may be invoked from any scan worker thread

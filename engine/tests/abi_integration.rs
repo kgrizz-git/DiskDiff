@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use diskscan::{
-    diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, DiskEntry,
-    DiskOptions, DiskStats,
+    diskscan_run_issues, diskscan_scan_cancel, diskscan_scan_free, diskscan_scan_start,
+    diskscan_scan_wait, diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions,
+    DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -516,6 +517,7 @@ fn c_abi_unreadable_scan_discards_snapshot() {
     let db = db_dir.join("index.sqlite3");
     let stats = persisted_scan(&dir, &db, 0, 0);
     assert_eq!(stats.persisted, 0, "partial scans are not sealed");
+    assert!(stats.run_id > 0);
     let con = rusqlite::Connection::open(&db).unwrap();
     let snapshots: i64 = con
         .query_row("select count(*) from snapshots", [], |r| r.get(0))
@@ -525,6 +527,21 @@ fn c_abi_unreadable_scan_discards_snapshot() {
         .query_row("select count(*) from scan_issues", [], |r| r.get(0))
         .unwrap();
     assert!(issues > 0, "unreadable paths must be persisted");
+    // Run-scoped ABI query returns this run's issues only.
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let mut store = std::ptr::null_mut();
+    assert_eq!(unsafe { diskscan_store_open(db_c.as_ptr(), &mut store) }, 0);
+    let mut buf = [0 as std::ffi::c_char; 1024];
+    let lines = unsafe { diskscan_run_issues(store, stats.run_id, buf.as_mut_ptr(), buf.len()) };
+    assert!(
+        lines > 0,
+        "the completed run's issues are readable by run id"
+    );
+    assert_eq!(
+        unsafe { diskscan_run_issues(store, stats.run_id + 1, buf.as_mut_ptr(), buf.len(),) },
+        0
+    );
+    unsafe { diskscan_store_close(store) };
     let mut perms = fs::metadata(&locked).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     fs::set_permissions(&locked, perms).unwrap();

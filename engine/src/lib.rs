@@ -74,6 +74,7 @@ type DbJoin = JoinHandle<DbOutcome>;
 struct PersistOutcome {
     persisted: i64,
     snapshot_id: u64,
+    run_id: i64,
 }
 
 pub struct ScanHandle {
@@ -81,7 +82,7 @@ pub struct ScanHandle {
     skip: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     scan_join: Mutex<Option<JoinHandle<ScanStats>>>,
     db_join: Mutex<Option<DbJoin>>,
-    persist: Mutex<PersistOutcome>,
+    persist: Arc<Mutex<PersistOutcome>>,
 }
 
 /// Start a scan on its own thread. The callback streams batches until the
@@ -150,13 +151,20 @@ pub unsafe extern "C" fn diskscan_scan_start(
         })
     };
 
+    let persist_slot = Arc::new(Mutex::new(PersistOutcome::default()));
     let (db_tx, db_join) = match persist {
         Some(cfg) => {
             let (tx, rx) = sync_channel::<DbMsg>(64);
+            let persist_db = Arc::clone(&persist_slot);
             let join: DbJoin = std::thread::spawn(move || -> DbOutcome {
                 let mut store = Store::open(&cfg.db_path)?;
                 let now = unix_now();
                 let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
+                // Publish the run id before any batch is written so wait can
+                // hand the app a run-scoped remediation query even on error.
+                if let Ok(mut out) = persist_db.lock() {
+                    out.run_id = run;
+                }
                 let snap = match store.insert_snapshot(
                     run,
                     &cfg.container_id,
@@ -314,7 +322,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
         skip,
         scan_join: Mutex::new(Some(join)),
         db_join: Mutex::new(db_join),
-        persist: Mutex::new(PersistOutcome::default()),
+        persist: persist_slot,
     });
     *out = Box::into_raw(handle);
     0
@@ -407,6 +415,7 @@ pub unsafe extern "C" fn diskscan_scan_wait(
             if let Ok(p) = (*handle).persist.lock() {
                 ds.persisted = p.persisted;
                 ds.snapshot_id = p.snapshot_id;
+                ds.run_id = p.run_id;
             }
             *out_stats = ds;
             0

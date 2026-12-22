@@ -40,6 +40,29 @@ final class ViewTests: XCTestCase {
         XCTAssertGreaterThan(host.frame.height, 0)
     }
 
+    func testIncompleteBannerTextForWaitFailureAndStoreError() {
+        let wait = ScanModel()
+        wait.hasScanned = true
+        wait.status = "wait failed rc=-3"
+        let waitText = ContentView.incompleteText(for: wait)
+        XCTAssertTrue(waitText.contains("final statistics are unavailable"))
+
+        let store = ScanModel()
+        store.hasScanned = true
+        store.status = "store error: results were not saved"
+        store.unreadable = 2
+        store.skippedDirs = 1
+        let storeText = ContentView.incompleteText(for: store)
+        XCTAssertTrue(storeText.contains("results were not saved"))
+        XCTAssertTrue(storeText.contains("2 paths were unreadable"))
+        XCTAssertTrue(storeText.contains("1 subtree(s) were skipped"))
+
+        let clean = ScanModel()
+        clean.hasScanned = true
+        clean.status = "store error: results were not saved"
+        XCTAssertTrue(ContentView.incompleteText(for: clean).contains("cannot become a baseline"))
+    }
+
     func testContentViewWithRowsAndPartialState() {
         let model = ScanModel()
         model.createdWindow = .all

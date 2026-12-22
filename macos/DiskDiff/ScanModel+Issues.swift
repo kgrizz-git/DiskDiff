@@ -7,12 +7,12 @@ extension ScanModel {
         issueSamples = []
         slowSamples = []
         skippedSamples = []
-        guard unreadable > 0 || slowDirs > 0 || skippedDirs > 0 else { return }
+        guard unreadable > 0 || slowDirs > 0 || skippedDirs > 0, runId > 0 else { return }
         var store: OpaquePointer?
         guard diskscan_store_open(Self.storeURL.path, &store) == 0, let store else { return }
         defer { diskscan_store_close(store) }
         var buffer = [CChar](repeating: 0, count: 8192)
-        let count = diskscan_recent_issues(store, &buffer, buffer.count)
+        let count = diskscan_run_issues(store, runId, &buffer, buffer.count)
         guard count > 0 else {
             issueSamples = []
             return

@@ -158,13 +158,38 @@ extension ContentView {
         if let url { NSWorkspace.shared.open(url) }
     }
 
-    var incompleteText: String {
+    var incompleteText: String { Self.incompleteText(for: model) }
+
+    static func incompleteText(for model: ScanModel) -> String {
+        if model.status.hasPrefix("wait failed") {
+            return "Scan failed: final statistics are unavailable; results are incomplete"
+                + " and cannot become a baseline."
+        }
         if model.status.hasPrefix("cancelled") {
             return "Scan cancelled: results are partial and cannot become a baseline."
+        }
+        if model.status.hasPrefix("store error") {
+            let detail: String
+            if model.unreadable > 0 && model.skippedDirs > 0 {
+                detail = "\(model.unreadable) paths were unreadable and"
+                    + " \(model.skippedDirs) subtree(s) were skipped by you."
+            } else if model.unreadable > 0 {
+                detail = "\(model.unreadable) paths were unreadable (permissions or vanished);"
+                    + " grant Full Disk Access in System Settings → Privacy & Security to include"
+                    + " protected directories."
+            } else if model.skippedDirs > 0 {
+                detail = "\(model.skippedDirs) subtree(s) were skipped by you."
+            } else {
+                detail = "the scan cannot become a baseline."
+            }
+            return "Store error: results were not saved. \(detail)"
         }
         if model.skippedDirs > 0 && model.unreadable == 0 {
             return "Partial scan: \(model.skippedDirs) subtree(s) skipped by you."
                 + " The snapshot is not complete and cannot become a baseline."
+        }
+        if model.unreadable == 0 && model.skippedDirs == 0 {
+            return "Partial scan: results are incomplete and cannot become a baseline."
         }
         return "Partial scan: \(model.unreadable) paths were unreadable (permissions or vanished)."
             + " Grant Full Disk Access in System Settings → Privacy & Security to include protected"

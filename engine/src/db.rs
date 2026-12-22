@@ -336,16 +336,33 @@ impl Store {
         Ok(issues.len())
     }
 
-    /// Issues of the newest scan run (for the remediation UI).
-    pub fn recent_issues(&self, limit: usize) -> StoreResult<Vec<(String, String)>> {
+    /// Issues (unreadable, slow, skipped) recorded for one scan run.
+    pub fn issues_for_run(&self, run_id: i64, limit: usize) -> StoreResult<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare_cached(
             "select path, detail from scan_issues
-             where run_id = (select id from scan_runs order by id desc limit 1)
-               and kind = 'scan'
-             order by path limit ?1",
+             where run_id = ?1 and kind = 'scan'
+             order by path limit ?2",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![run_id, limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Issues of the newest scan run (when no run id is available).
+    pub fn recent_issues(&self, limit: usize) -> StoreResult<Vec<(String, String)>> {
+        let run: Option<i64> = self
+            .conn
+            .query_row(
+                "select id from scan_runs order by id desc limit 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match run {
+            Some(run) => self.issues_for_run(run, limit),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub fn latest_snapshot_id(&self) -> StoreResult<Option<i64>> {
@@ -387,22 +404,22 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut out = RetentionSummary::default();
         for container in &containers {
-            let ids: Vec<(i64, i64)> = {
+            let ids: Vec<i64> = {
                 let mut stmt = tx.prepare(
-                    "select s.id, s.complete from snapshots s
+                    "select s.id from snapshots s
                      left join baselines b on b.snapshot_id = s.id
-                     where b.id is null and s.container_id = ?1
+                     where b.id is null and s.complete = 1 and s.container_id = ?1
                      order by s.taken_at desc, s.id desc",
                 )?;
-                let rows = stmt.query_map(params![container], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                rows.collect::<Result<Vec<(i64, i64)>, _>>()?
+                let rows = stmt.query_map(params![container], |r| r.get(0))?;
+                rows.collect::<Result<Vec<i64>, _>>()?
             };
             let mut full_slots = 0usize;
             let mut tail_slots = 0usize;
-            for (id, complete) in &ids {
-                // Only complete snapshots take full-entry slots; anything else
-                // (incomplete scans, older history) lives in the tail.
-                if *complete == 1 && full_slots < full_keep {
+            for id in &ids {
+                // Only sealed snapshots are retention candidates: another
+                // scan may still be appending batches to an incomplete one.
+                if full_slots < full_keep {
                     full_slots += 1;
                     out.kept_full += 1;
                     continue;

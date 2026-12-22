@@ -498,3 +498,99 @@ fn recent_issues_only_returns_walker_issues() {
         "bookkeeping rows are not remediation samples"
     );
 }
+
+#[test]
+fn issues_are_scoped_to_the_requested_run() {
+    let mut store = Store::open_in_memory().unwrap();
+    let a = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
+    store
+        .record_issues(a, &[("/a".to_string(), "Permission denied".to_string())])
+        .unwrap();
+    let b = store.begin_scan_run("c1", "v", "[]", 1).unwrap();
+    assert_eq!(
+        store.issues_for_run(a, 10).unwrap(),
+        vec![("/a".to_string(), "Permission denied".to_string())]
+    );
+    assert!(store.issues_for_run(b, 10).unwrap().is_empty());
+    store
+        .record_issues(b, &[("/b".to_string(), "skipped by user".to_string())])
+        .unwrap();
+    assert_eq!(store.issues_for_run(a, 1).unwrap().len(), 1);
+    assert_eq!(
+        store.issues_for_run(b, 10).unwrap(),
+        vec![("/b".to_string(), "skipped by user".to_string())]
+    );
+    assert!(store
+        .recent_issues(10)
+        .unwrap()
+        .iter()
+        .all(|(p, _)| p == "/b"));
+}
+
+#[test]
+fn retention_skips_incomplete_snapshots() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut complete = Vec::new();
+    for i in 0..2 {
+        let run = store.begin_scan_run("c1", "v", "[]", i).unwrap();
+        let snap = store
+            .insert_snapshot(run, "c1", i, true, "v", "[]")
+            .unwrap();
+        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+        w.push_batch(&[entry(&format!("/f{i}"), Kind::File, 20 << 20)])
+            .unwrap();
+        w.seal().unwrap();
+        complete.push(snap);
+    }
+    // An in-flight scan: its snapshot is incomplete while batches are
+    // committed, and retention must not touch it.
+    let active_run = store.begin_scan_run("c1", "v", "[]", 10).unwrap();
+    let active = store
+        .insert_snapshot(active_run, "c1", 10, false, "v", "[]")
+        .unwrap();
+    let mut w = store.start_snapshot_writer(active, "c1", 10 << 20);
+    w.push_batch(&[entry("/active/a", Kind::File, 20 << 20)])
+        .unwrap();
+    drop(w);
+
+    let r = store.apply_retention(1, 0).unwrap();
+    assert_eq!(r.removed, 1);
+    assert_eq!(r.kept_full, 1);
+    assert_eq!(r.kept_tail, 0);
+
+    let exists: i64 = store
+        .conn
+        .query_row(
+            "select count(*) from snapshots where id=?1",
+            [active],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(exists, 1);
+    let active_entries: i64 = store
+        .conn
+        .query_row(
+            "select count(*) from entries where snapshot_id=?1",
+            [active],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(active_entries, 1);
+    let old_removed: i64 = store
+        .conn
+        .query_row(
+            "select count(*) from snapshots where id=?1",
+            [complete[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_removed, 0);
+
+    // The scan can continue writing and seal with both batches intact.
+    let mut w = store.start_snapshot_writer(active, "c1", 10 << 20);
+    w.push_batch(&[entry("/active/b", Kind::File, 20 << 20)])
+        .unwrap();
+    w.mark_complete();
+    let sealed = w.seal().unwrap();
+    assert_eq!(sealed.entry_rows, 2);
+}

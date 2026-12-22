@@ -59,10 +59,11 @@ extension ScanModel {
 
     /// Mount paths of the configured Time Machine destinations.
     /// nil means "unknown" (tmutil missing or failed), never "no destination".
-    /// Cached Time Machine destinations, refreshed at launch so the scan
-    /// preflight never blocks (or hangs) on a subprocess. Guarded: the
-    /// detached refresh and a scan preflight run on different queues.
+    /// Cached Time Machine destinations so the scan preflight never blocks
+    /// (or hangs) on a subprocess. Guarded: the detached refresh and a scan
+    /// preflight run on different queues.
     private static let destinationLock = NSLock()
+    private static let refreshLock = NSLock()
     private static var storedTimeMachineDestinations: [String]?
 
     static var cachedTimeMachineDestinations: [String]? {
@@ -78,9 +79,14 @@ extension ScanModel {
         }
     }
 
-    static func refreshTimeMachineDestinations() {
-        guard cachedTimeMachineDestinations == nil else { return }
-        // A failed query stays unknown (nil): never an empty allow-list.
+    /// Query `tmutil` off the caller's path and publish the result. `force`
+    /// re-queries so a destination configured after launch is noticed; a
+    /// failed query stays unknown (nil), never an empty allow-list.
+    static func refreshTimeMachineDestinations(force: Bool = false) {
+        if !force, cachedTimeMachineDestinations != nil { return }
+        refreshLock.lock()
+        defer { refreshLock.unlock() }
+        if !force, cachedTimeMachineDestinations != nil { return }
         cachedTimeMachineDestinations = queryTimeMachineDestinations()
     }
 
@@ -138,6 +144,28 @@ extension ScanModel {
         let volume = (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
             ?? "unknown-volume"
         return "\(volume)#\(root)"
+    }
+
+    /// Start the engine scan with the app's single store and container key.
+    func beginScan(
+        root: String, user: UnsafeMutableRawPointer, handle: inout OpaquePointer?
+    ) -> Int32 {
+        var opts = DiskOptions(
+            root: nil, threads: 8, prune_mounts: 1, db_path: nil,
+            container_id: nil, floor_bytes: 10 << 20, full_keep: 2, tail_cap: 3
+        )
+        let container = Self.containerId(for: root)
+        let store = Self.storeURL.path
+        return root.withCString { rootC in
+            container.withCString { containerC in
+                store.withCString { storeC in
+                    opts.root = rootC
+                    opts.container_id = containerC
+                    opts.db_path = storeC
+                    return diskscan_scan_start(&opts, batchTrampoline, user, &handle)
+                }
+            }
+        }
     }
 }
 

@@ -126,6 +126,50 @@ pub unsafe extern "C" fn diskscan_acknowledge_baseline(
     }
 }
 
+fn format_issues(issues: &[(String, String)], buf: *mut c_char, cap: usize) -> c_int {
+    // Up to ten samples per category, so one noisy category cannot starve
+    // the others in the buffer.
+    let mut per_kind: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut chosen = Vec::new();
+    for (path, detail) in issues {
+        let kind = if detail.starts_with("slow directory") {
+            "slow"
+        } else if detail.starts_with("skipped") {
+            "skipped"
+        } else {
+            "unreadable"
+        };
+        let count = per_kind.entry(kind).or_insert(0);
+        if *count < 10 {
+            *count += 1;
+            chosen.push((path, detail));
+        }
+    }
+    // Only complete lines are written; the return value is the number of
+    // lines that fit. Tabs/newlines in names are escaped so the format holds.
+    let mut text = String::new();
+    let mut written = 0i32;
+    for (path, detail) in &chosen {
+        let line = format!(
+            "{}\t{}\n",
+            path.replace('\t', "\\t").replace('\n', "\\n"),
+            detail.replace('\t', "\\t").replace('\n', "\\n")
+        );
+        if text.len() + line.len() >= cap {
+            break;
+        }
+        text.push_str(&line);
+        written += 1;
+    }
+    let bytes = text.as_bytes();
+    // Callers validated `buf` for `cap` bytes and `line.len() < cap`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    written
+}
+
 /// Copy the newest run's scan issues into `buf` as NUL-terminated
 /// "path<TAB>detail" lines (only complete lines that fit). Returns the number
 /// of lines written, or -1.
@@ -146,44 +190,30 @@ pub unsafe extern "C" fn diskscan_recent_issues(
         Ok(v) => v,
         Err(_) => return -1,
     };
-    // Up to ten samples per category, so one noisy category cannot starve
-    // the others in the buffer.
-    let mut per_kind: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    let mut chosen = Vec::new();
-    for (path, detail) in &issues {
-        let kind = if detail.starts_with("slow directory") {
-            "slow"
-        } else if detail.starts_with("skipped") {
-            "skipped"
-        } else {
-            "unreadable"
-        };
-        let count = per_kind.entry(kind).or_insert(0);
-        if *count < 10 {
-            *count += 1;
-            chosen.push((path.clone(), detail.clone()));
-        }
+    format_issues(&issues, buf, cap)
+}
+
+/// Copy one scan run's issues (kind='scan') into `buf` in the same format.
+/// Returns the number of lines written, or -1.
+///
+/// # Safety
+/// `handle` must be valid; `buf` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_run_issues(
+    handle: *mut StoreHandle,
+    run_id: i64,
+    buf: *mut c_char,
+    cap: usize,
+) -> c_int {
+    if handle.is_null() || buf.is_null() || cap == 0 || run_id <= 0 {
+        return -1;
     }
-    // Only complete lines are written; the return value is the number of
-    // lines that fit. Tabs/newlines in names are escaped so the format holds.
-    let mut text = String::new();
-    let mut written = 0i32;
-    for (path, detail) in &chosen {
-        let line = format!(
-            "{}\t{}\n",
-            path.replace('\t', "\\t").replace('\n', "\\n"),
-            detail.replace('\t', "\\t").replace('\n', "\\n")
-        );
-        if text.len() + line.len() >= cap {
-            break;
-        }
-        text.push_str(&line);
-        written += 1;
-    }
-    let bytes = text.as_bytes();
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len());
-    *buf.add(bytes.len()) = 0;
-    written
+    let store = (*handle).store.lock().unwrap_or_else(|p| p.into_inner());
+    let issues = match store.issues_for_run(run_id, 5000) {
+        Ok(v) => v,
+        Err(_) => return -1,
+    };
+    format_issues(&issues, buf, cap)
 }
 
 /// Newest complete snapshot id. Returns 0 on success, -1 bad args, -3 error,
