@@ -34,7 +34,10 @@ fn encode_component(raw: &[u8]) -> String {
                 h ^= *b as u64;
                 h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
-            format!("{lossy}\u{200B}[{h:016x}]")
+            // Escape the marker in the lossy part too, so an invalid name can
+            // never equal a valid name that was escaped by doubling.
+            let escaped = lossy.replace('\u{200B}', "\u{200B}\u{200B}");
+            format!("{escaped}\u{200B}[{h:016x}]")
         }
     }
 }
@@ -379,4 +382,24 @@ fn escape_json_into(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_and_valid_names_do_not_collide() {
+        let raw = b"abc\xff\xe2\x80\x8b";
+        let encoded = encode_component(raw);
+        // A valid name crafted from the lossy display plus the marker/hash.
+        let suffix_at = encoded.rfind('\u{200B}').unwrap();
+        let valid_name = format!("abc\u{FFFD}{}", &encoded[suffix_at..]);
+        assert_ne!(encoded, encode_component(valid_name.as_bytes()));
+    }
+
+    #[test]
+    fn ordinary_names_are_unchanged() {
+        assert_eq!(encode_component(b"Report.pdf"), "Report.pdf");
+    }
 }

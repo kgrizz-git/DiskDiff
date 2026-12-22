@@ -94,7 +94,10 @@ fn stat_flags(_md: &Metadata) -> u32 {
 impl Entry {
     pub fn from_metadata(path: &Path, md: &Metadata) -> Entry {
         let dataless = stat_flags(md) & SF_DATALESS != 0;
-        let ondisk = md.blocks() * 512;
+        // Folder sizes come from descendants (SPEC 3.1): a directory's own
+        // st_size/st_blocks are never reported.
+        let is_dir = md.is_dir();
+        let ondisk = if is_dir { 0 } else { md.blocks() * 512 };
         Entry {
             path: path_bytes(path).to_vec(),
             dev: md.dev(),
@@ -102,7 +105,7 @@ impl Entry {
             clone_id: 0,
             kind: Kind::of(md),
             nlink: md.nlink(),
-            size_logical: md.size(),
+            size_logical: if is_dir { 0 } else { md.size() },
             size_ondisk: if dataless { 0 } else { ondisk },
             birth_ns: system_time_ns(md.created().ok()),
             mtime_ns: system_time_ns(md.modified().ok()),

@@ -242,6 +242,11 @@ fn parse_record(dir: &Path, rec: &[u8]) -> Option<Entry> {
     };
     let path = dir.join(OsStr::from_bytes(&name));
     let dataless = flags & SF_DATALESS != 0;
+    let (logical, ondisk) = if kind == Kind::Dir {
+        (0, 0) // descendant sums, never directory metadata (SPEC 3.1)
+    } else {
+        (logical, ondisk)
+    };
     Some(Entry {
         path: path_bytes(&path).to_vec(),
         dev,

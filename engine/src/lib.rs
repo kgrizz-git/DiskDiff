@@ -279,11 +279,10 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         w.mark_complete();
                         w.set_physical_ondisk(physical);
                         let summary = w.seal()?;
-                        // Finalization first: retention must not remove history
-                        // when a later write fails.
-                        store.record_issues(run, &finish_issues)?;
-                        store.finish_scan_run(run, "complete", unreadable, unix_now())?;
-                        // Neither is fatal to the sealed snapshot.
+                        // The snapshot is sealed: nothing after this may
+                        // discard it. Finalization is best effort.
+                        let _ = store.record_issues(run, &finish_issues);
+                        let _ = store.finish_scan_run(run, "complete", unreadable, unix_now());
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
                         let _ = store.prune_partial_runs(20);
                         Ok((Some(summary), snap))
