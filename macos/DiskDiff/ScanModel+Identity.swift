@@ -26,27 +26,26 @@ extension ScanModel {
         guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else {
             return nil
         }
+        let normalized = normalizedPath(volume.path)
+        if let destinations = timeMachineDestinationPaths() {
+            // APFS Time Machine volumes keep machine directories at the root
+            // with no backup store: compare against the configured
+            // destinations (queried once at launch, off the main thread).
+            return destinations.contains(where: { normalizedPath($0) == normalized })
+                ? "Time Machine destination volume"
+                : nil
+        }
+        // Unknown: only the on-disk markers can help, and a volume root is
+        // refused rather than treated as a normal scan.
         let entries = (try? FileManager.default.contentsOfDirectory(atPath: volume.path)) ?? []
         let hasBackupDb = entries.contains("Backups.backupdb")
         let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
         if hasBackupDb || hasBackupBundle {
             return "Time Machine destination volume"
         }
-        // APFS Time Machine volumes keep machine directories at the root with
-        // no backup store: compare against the configured destinations
-        // (cached at launch, so the preflight never blocks on a subprocess).
-        let normalized = normalizedPath(volume.path)
-        guard let destinations = timeMachineDestinationPaths() else {
-            // Unknown: refuse a volume root (the destination case) but do
-            // not hostage ordinary subtree scans.
-            return normalized == normalizedPath(root)
-                ? "Time Machine status could not be verified"
-                : nil
-        }
-        if destinations.contains(where: { normalizedPath($0) == normalized }) {
-            return "Time Machine destination volume"
-        }
-        return nil
+        return normalized == normalizedPath(root)
+            ? "Time Machine status could not be verified"
+            : nil
     }
 
     /// Standardized, symlink-resolved, case-folded path for comparison.
@@ -66,7 +65,8 @@ extension ScanModel {
 
     static func refreshTimeMachineDestinations() {
         guard cachedTimeMachineDestinations == nil else { return }
-        cachedTimeMachineDestinations = queryTimeMachineDestinations() ?? []
+        // A failed query stays unknown (nil): never an empty allow-list.
+        cachedTimeMachineDestinations = queryTimeMachineDestinations()
     }
 
     static func timeMachineDestinationPaths() -> [String]? {

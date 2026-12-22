@@ -5,7 +5,12 @@ struct DiskDiffApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .task { ScanModel.refreshTimeMachineDestinations() }
+                .task {
+                    // Never block launch on a subprocess.
+                    await Task.detached(priority: .utility) {
+                        ScanModel.refreshTimeMachineDestinations()
+                    }.value
+                }
         }
     }
 }
