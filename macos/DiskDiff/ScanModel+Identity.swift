@@ -60,8 +60,23 @@ extension ScanModel {
     /// Mount paths of the configured Time Machine destinations.
     /// nil means "unknown" (tmutil missing or failed), never "no destination".
     /// Cached Time Machine destinations, refreshed at launch so the scan
-    /// preflight never blocks (or hangs) on a subprocess.
-    static var cachedTimeMachineDestinations: [String]?
+    /// preflight never blocks (or hangs) on a subprocess. Guarded: the
+    /// detached refresh and a scan preflight run on different queues.
+    private static let destinationLock = NSLock()
+    private static var storedTimeMachineDestinations: [String]?
+
+    static var cachedTimeMachineDestinations: [String]? {
+        get {
+            destinationLock.lock()
+            defer { destinationLock.unlock() }
+            return storedTimeMachineDestinations
+        }
+        set {
+            destinationLock.lock()
+            defer { destinationLock.unlock() }
+            storedTimeMachineDestinations = newValue
+        }
+    }
 
     static func refreshTimeMachineDestinations() {
         guard cachedTimeMachineDestinations == nil else { return }
