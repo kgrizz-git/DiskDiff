@@ -34,28 +34,31 @@ extension ScanModel {
         }
         // APFS Time Machine volumes keep machine directories at the root with
         // no backup store: ask the system for the configured destinations.
-        if timeMachineDestinationPaths().contains(volume.path) {
+        guard let destinations = timeMachineDestinationPaths() else {
+            // Unknown must not become an allow-list for a safety exclusion.
+            return "Time Machine status could not be verified"
+        }
+        if destinations.contains(volume.path) {
             return "Time Machine destination volume"
         }
         return nil
     }
 
     /// Mount paths of the configured Time Machine destinations.
-    static func timeMachineDestinationPaths() -> [String] {
+    /// nil means "unknown" (tmutil missing or failed), never "no destination".
+    static func timeMachineDestinationPaths() -> [String]? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         process.arguments = ["destinationinfo"]
         let pipe = Pipe()
-        let errPipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = errPipe
-        guard (try? process.run()) != nil else { return [] }
-        // Drain before waiting: a full pipe would deadlock the child. A
-        // non-zero exit means "unknown", never "no destination".
+        // Stderr is discarded: no second pipe to deadlock on.
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        // Drain before waiting: a full stdout pipe would deadlock the child.
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        _ = errPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return [] }
+        guard process.terminationStatus == 0 else { return nil }
         return parseTimeMachineDestinations(String(data: data, encoding: .utf8) ?? "")
     }
 

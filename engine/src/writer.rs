@@ -74,8 +74,10 @@ pub struct SnapshotWriter<'a> {
     floor_bytes: u64,
     rollups: HashMap<(String, String, MimeBucket), RollupAgg>,
     non_utf8: Vec<(String, String)>, // (hex raw, lossy display), capped
+    non_utf8_total: i64,
     seen_small: std::collections::HashSet<(u64, u64)>,
     excludes: Option<String>,
+    run_id: Option<i64>,
     complete_on_seal: bool,
     physical_ondisk: Option<i64>,
     pub written: u64,
@@ -96,8 +98,10 @@ impl<'a> SnapshotWriter<'a> {
             floor_bytes,
             rollups: HashMap::new(),
             non_utf8: Vec::new(),
+            non_utf8_total: 0,
             seen_small: std::collections::HashSet::new(),
             excludes: None,
+            run_id: None,
             complete_on_seal: false,
             physical_ondisk: None,
             written: 0,
@@ -120,10 +124,13 @@ impl<'a> SnapshotWriter<'a> {
                 let (parent_raw, name_raw) = split_raw(&e.path);
                 let parent = encode_path(parent_raw);
                 let name = encode_component(name_raw);
-                if std::str::from_utf8(&e.path).is_err() && self.non_utf8.len() < 1000 {
-                    // Bounded: a crafted volume must not grow this without limit.
-                    self.non_utf8
-                        .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
+                if std::str::from_utf8(&e.path).is_err() {
+                    self.non_utf8_total += 1;
+                    if self.non_utf8.len() < 1000 {
+                        // Bounded rows, exact count.
+                        self.non_utf8
+                            .push((hex(&e.path), String::from_utf8_lossy(&e.path).into_owned()));
+                    }
                 }
                 let mime = MimeBucket::of(&String::from_utf8_lossy(name_raw));
                 let apple_double = i64::from(e.kind == Kind::File && name_raw.starts_with(b"._"));
@@ -144,16 +151,16 @@ impl<'a> SnapshotWriter<'a> {
                     (mtime_s.max(0) as u64, 1i64)
                 };
                 if is_small_file {
-                    // Hardlinked small files count once (their bytes are in
-                    // the physical snapshot total either way).
-                    if e.nlink > 1 && !self.seen_small.insert((e.dev, e.ino)) {
-                        continue;
-                    }
+                    // Hardlinked small files keep their alias accounting but
+                    // contribute bytes once.
+                    let count_bytes = e.nlink <= 1 || self.seen_small.insert((e.dev, e.ino));
                     let key = (parent.to_string(), month_bucket(bucket_ts), mime);
                     let agg = self.rollups.entry(key).or_default();
                     agg.files += 1;
-                    agg.logical += e.size_logical as i64;
-                    agg.ondisk += e.size_ondisk as i64;
+                    if count_bytes {
+                        agg.logical += e.size_logical as i64;
+                        agg.ondisk += e.size_ondisk as i64;
+                    }
                     agg.newest_birth =
                         agg.newest_birth
                             .max(if birth_approx == 0 { birth_s } else { 0 });
@@ -202,8 +209,9 @@ impl<'a> SnapshotWriter<'a> {
     /// no unreadable directories) before sealing.
     /// Exclusion provenance to store with the snapshot and its cache row
     /// (for example the mount points the scan skipped).
-    pub fn set_excludes(&mut self, excludes_json: &str) {
+    pub fn set_excludes(&mut self, excludes_json: &str, run_id: i64) {
         self.excludes = Some(excludes_json.to_string());
+        self.run_id = Some(run_id);
     }
 
     pub fn mark_complete(&mut self) {
@@ -234,6 +242,12 @@ impl<'a> SnapshotWriter<'a> {
                 "update snapshots set excludes_json=?2 where id=?1",
                 params![self.snapshot_id, excludes],
             )?;
+            if let Some(run_id) = self.run_id {
+                tx.execute(
+                    "update scan_runs set excludes_json=?2 where id=?1",
+                    params![run_id, excludes],
+                )?;
+            }
         }
         if self.complete_on_seal {
             // Same transaction as the seal: a failure cannot leave a
@@ -298,7 +312,7 @@ impl<'a> SnapshotWriter<'a> {
             discovered: n + rn - apple_double,
             total_logical: lo + rlo,
             total_ondisk: stored_ondisk,
-            non_utf8_paths: self.non_utf8.len() as i64,
+            non_utf8_paths: self.non_utf8_total,
         };
         tx.execute(
             "update snapshots set entry_count=?2, total_logical=?3, total_ondisk=?4 where id=?1",

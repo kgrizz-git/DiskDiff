@@ -287,9 +287,8 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         } else {
                             "[]".to_string()
                         };
-                        w.set_excludes(&excludes);
+                        w.set_excludes(&excludes, run);
                         let summary = w.seal()?;
-                        let _ = store.set_run_excludes(run, &excludes);
                         // The snapshot is sealed: nothing after this may
                         // discard it. Finalization is best effort.
                         let _ = store.record_issues(run, &finish_issues);
@@ -414,7 +413,8 @@ pub unsafe extern "C" fn diskscan_scan_skip(handle: *mut ScanHandle, path: *cons
     }
     // Only directories can be skipped; a file request would appear to
     // succeed without any effect.
-    match std::fs::metadata(&p) {
+    // symlink_metadata: the walker never descends through a symlinked child.
+    match std::fs::symlink_metadata(&p) {
         Ok(md) if md.is_dir() => {}
         Ok(_) => return -2,
         Err(_) => return -1,
