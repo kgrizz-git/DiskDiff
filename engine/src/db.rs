@@ -244,11 +244,12 @@ impl Store {
         run_id: i64,
         status: &str,
         unreadable: i64,
+        slow_dirs: i64,
         finished_at: i64,
     ) -> StoreResult<()> {
         self.conn.execute(
-            "update scan_runs set status=?2, unreadable_count=?3, finished_at=?4 where id=?1",
-            params![run_id, status, unreadable, finished_at],
+            "update scan_runs set status=?2, unreadable_count=?3, slow_dir_count=?4, finished_at=?5 where id=?1",
+            params![run_id, status, unreadable, slow_dirs, finished_at],
         )?;
         Ok(())
     }
@@ -316,28 +317,6 @@ impl Store {
             params![at, path, trash_path, bytes, rule, restore_status],
         )?;
         Ok(self.conn.last_insert_rowid())
-    }
-
-    /// Record what a run deliberately excluded (mount points, ...).
-    pub fn set_run_excludes(&mut self, run_id: i64, excludes_json: &str) -> StoreResult<()> {
-        self.conn.execute(
-            "update scan_runs set excludes_json=?2 where id=?1",
-            params![run_id, excludes_json],
-        )?;
-        Ok(())
-    }
-
-    /// Record what a snapshot deliberately excluded (mount points, ...).
-    pub fn set_snapshot_excludes(
-        &mut self,
-        snapshot_id: i64,
-        excludes_json: &str,
-    ) -> StoreResult<()> {
-        self.conn.execute(
-            "update snapshots set excludes_json=?2 where id=?1",
-            params![snapshot_id, excludes_json],
-        )?;
-        Ok(())
     }
 
     /// Persist unreadable-path issues for a run.

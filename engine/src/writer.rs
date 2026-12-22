@@ -222,15 +222,15 @@ impl<'a> SnapshotWriter<'a> {
     /// Mark the snapshot complete (called only when the scan finished with
     /// no unreadable directories) before sealing.
     /// Run finalization (status, counts, issue rows) to commit with the seal.
-    pub fn set_finalization(&mut self, finalization: Finalization) {
+    pub fn set_finalization(&mut self, run_id: i64, finalization: Finalization) {
+        self.run_id = Some(run_id);
         self.finalization = Some(finalization);
     }
 
     /// Exclusion provenance to store with the snapshot and its cache row
     /// (for example the mount points the scan skipped).
-    pub fn set_excludes(&mut self, excludes_json: &str, run_id: i64) {
+    pub fn set_excludes(&mut self, excludes_json: &str) {
         self.excludes = Some(excludes_json.to_string());
-        self.run_id = Some(run_id);
     }
 
     pub fn mark_complete(&mut self) {
@@ -321,7 +321,7 @@ impl<'a> SnapshotWriter<'a> {
                 ])?;
             }
         }
-        let (n, lo, on): (i64, i64, i64) = tx.query_row(
+        let (n, lo, _on): (i64, i64, i64) = tx.query_row(
             "select count(*), coalesce(sum(size_logical),0), coalesce(sum(size_ondisk),0) from entries where snapshot_id=?1",
             params![self.snapshot_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -339,7 +339,34 @@ impl<'a> SnapshotWriter<'a> {
             params![self.snapshot_id],
             |r| r.get(0),
         )?;
-        let stored_ondisk = self.physical_ondisk.unwrap_or(on + ron);
+        // Without a physical total from the scan, dedupe hardlinked inodes
+        // here (rollups already dedupe).
+        let stored_ondisk = match self.physical_ondisk {
+            Some(bytes) => bytes,
+            None => {
+                let mut seen = std::collections::HashSet::new();
+                let mut sum = ron;
+                let mut stmt = tx.prepare_cached(
+                    "select dev, ino, nlink, size_ondisk from entries where snapshot_id=?1",
+                )?;
+                let rows = stmt.query_map(params![self.snapshot_id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (dev, ino, nlink, bytes) = row?;
+                    if nlink > 1 && !seen.insert((dev, ino)) {
+                        continue;
+                    }
+                    sum += bytes;
+                }
+                sum
+            }
+        };
         let summary = SealSummary {
             entry_rows: n,
             rollup_rows,

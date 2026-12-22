@@ -458,3 +458,43 @@ fn issues_round_trip() {
     assert_eq!(got, expected);
     assert!(store.recent_issues(1).unwrap().len() == 1);
 }
+
+#[test]
+fn seal_dedupes_hardlinked_large_files_without_physical_total() {
+    let (mut store, snap) = setup("c1", 1);
+    let mut first = entry("/a/big", Kind::File, 20 << 20);
+    first.dev = 1;
+    first.ino = 7;
+    first.nlink = 2;
+    let mut second = entry("/b/big", Kind::File, 20 << 20);
+    second.dev = 1;
+    second.ino = 7;
+    second.nlink = 2;
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[first, second]).unwrap();
+    let sealed = w.seal().unwrap();
+    assert_eq!(sealed.entry_rows, 2, "both paths stay listed");
+    assert_eq!(sealed.total_ondisk, 20 << 20, "the inode counts once");
+}
+
+#[test]
+fn recent_issues_only_returns_walker_issues() {
+    let mut store = Store::open_in_memory().unwrap();
+    let run = store.begin_scan_run("c1", "v", "[]", 0).unwrap();
+    store
+        .record_issues(run, &[("/x".to_string(), "Permission denied".to_string())])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "insert into scan_issues values(?1,'/y','non_utf8_path','display',1)",
+            [run],
+        )
+        .unwrap();
+    let got = store.recent_issues(10).unwrap();
+    assert_eq!(
+        got,
+        vec![("/x".to_string(), "Permission denied".to_string())],
+        "bookkeeping rows are not remediation samples"
+    );
+}

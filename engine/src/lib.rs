@@ -5,6 +5,7 @@
 //! cancel and wait independently.
 
 mod abi_types;
+mod batch;
 #[cfg(target_os = "macos")]
 mod bulk;
 pub mod db;
@@ -20,12 +21,13 @@ mod writer;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 
+use batch::{deliver, Batch};
 use util::{cstr, home_dir, unix_now};
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -37,7 +39,7 @@ pub use scan::{ScanOptions, ScanStats};
 pub use store_abi::*;
 
 #[derive(Clone, Copy)]
-struct Cb {
+pub(crate) struct Cb {
     f: DiskBatchCb,
     user: *mut c_void,
 }
@@ -45,7 +47,7 @@ struct Cb {
 // caller owns their lifetime until `diskscan_scan_wait` returns.
 unsafe impl Send for Cb {}
 
-enum DbMsg {
+pub(crate) enum DbMsg {
     Batch(Vec<Entry>),
     Finish {
         seal: bool,
@@ -63,89 +65,6 @@ struct PersistConfig {
     floor_bytes: u64,
     full_keep: usize,
     tail_cap: usize,
-}
-
-struct Batch {
-    cb: Cb,
-    cancel: Arc<AtomicBool>,
-    paths: Vec<CString>,
-    entries: Vec<DiskEntry>,
-    rust_entries: Vec<Entry>,
-    db_tx: Option<SyncSender<DbMsg>>,
-}
-// DiskEntry holds raw path pointers, but they point into `paths` and are only
-// used on the callback thread; the batch itself moves under a mutex.
-unsafe impl Send for Batch {}
-
-impl Batch {
-    const MAX: usize = 512;
-    fn push(&mut self, e: &Entry) {
-        let Ok(path) = CString::new(e.path.clone()) else {
-            return; // interior NUL cannot come from the OS
-        };
-        self.entries.push(DiskEntry {
-            path: path.as_ptr(),
-            path_len: path.as_bytes().len() as u32,
-            kind: e.kind as u8,
-            dev: e.dev,
-            ino: e.ino,
-            clone_id: e.clone_id,
-            nlink: e.nlink,
-            size_logical: e.size_logical,
-            size_ondisk: e.size_ondisk,
-            birth_unix_ns: e.birth_ns,
-            mtime_unix_ns: e.mtime_ns,
-        });
-        self.paths.push(path);
-        if self.db_tx.is_some() {
-            self.rust_entries.push(e.clone());
-        }
-    }
-
-    fn full(&self) -> bool {
-        self.entries.len() >= Self::MAX
-    }
-
-    /// Remove the pending batch, if any, so the callback can run without
-    /// holding the mutex.
-    fn take(&mut self) -> Option<InFlight> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        Some(InFlight {
-            entries: std::mem::take(&mut self.entries),
-            paths: std::mem::take(&mut self.paths),
-            rust_entries: std::mem::take(&mut self.rust_entries),
-        })
-    }
-}
-
-struct InFlight {
-    entries: Vec<DiskEntry>,
-    // Owns the memory the entry path pointers point into.
-    paths: Vec<CString>,
-    rust_entries: Vec<Entry>,
-}
-
-/// Invoke the foreign callback (and hand the batch to the DB thread) with no
-/// engine mutex held.
-fn deliver(flight: InFlight, cb: Cb, db_tx: Option<SyncSender<DbMsg>>, cancel: &AtomicBool) {
-    let InFlight {
-        entries,
-        paths,
-        rust_entries,
-    } = flight;
-    let r = (cb.f)(entries.as_ptr(), entries.len(), cb.user);
-    if let Some(tx) = db_tx {
-        // Bounded channel: backpressure here is intended.
-        let _ = tx.send(DbMsg::Batch(rust_entries));
-    }
-    // The callback is done; its path pointers can go now.
-    drop(paths);
-    drop(entries);
-    if r != 0 {
-        cancel.store(true, Ordering::Relaxed);
-    }
 }
 
 type DbOutcome = StoreResult<(Option<SealSummary>, i64)>;
@@ -248,7 +167,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 ) {
                     Ok(snap) => snap,
                     Err(e) => {
-                        let _ = store.finish_scan_run(run, "failed", 0, unix_now());
+                        let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
                         return Err(e);
                     }
                 };
@@ -290,13 +209,16 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         } else {
                             "[]".to_string()
                         };
-                        w.set_excludes(&excludes, run);
-                        w.set_finalization(db::Finalization {
-                            unreadable,
-                            slow_dirs: finish_slow,
-                            finished_at: unix_now(),
-                            issues: finish_issues.clone(),
-                        });
+                        w.set_excludes(&excludes);
+                        w.set_finalization(
+                            run,
+                            db::Finalization {
+                                unreadable,
+                                slow_dirs: finish_slow,
+                                finished_at: unix_now(),
+                                issues: finish_issues.clone(),
+                            },
+                        );
                         let summary = w.seal()?;
                         // The snapshot is sealed: nothing after this may
                         // discard it. Retention is best effort.
@@ -309,7 +231,13 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         // can show why the scan was partial.
                         store.discard_snapshot_keep_run(snap)?;
                         store.record_issues(run, &finish_issues)?;
-                        store.finish_scan_run(run, "partial", unreadable, unix_now())?;
+                        store.finish_scan_run(
+                            run,
+                            "partial",
+                            unreadable,
+                            finish_slow,
+                            unix_now(),
+                        )?;
                         let _ = store.prune_partial_runs(20);
                         Ok((None, 0))
                     }
@@ -317,7 +245,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 if outcome.is_err() {
                     // Never leave a half-written snapshot behind.
                     let _ = store.discard_snapshot(snap);
-                    let _ = store.finish_scan_run(run, "failed", 0, unix_now());
+                    let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
                 }
                 outcome
             });
