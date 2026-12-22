@@ -27,25 +27,30 @@ extension ScanModel {
             return nil
         }
         let normalized = normalizedPath(volume.path)
-        if let destinations = timeMachineDestinationPaths() {
+        let destinations = timeMachineDestinationPaths()
+        let matchesDestination = destinations?.contains(where: {
+            normalizedPath($0) == normalized
+        }) ?? false
+        if matchesDestination {
             // APFS Time Machine volumes keep machine directories at the root
-            // with no backup store: compare against the configured
-            // destinations (queried once at launch, off the main thread).
-            return destinations.contains(where: { normalizedPath($0) == normalized })
-                ? "Time Machine destination volume"
-                : nil
-        }
-        // Unknown: only the on-disk markers can help, and a volume root is
-        // refused rather than treated as a normal scan.
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: volume.path)) ?? []
-        let hasBackupDb = entries.contains("Backups.backupdb")
-        let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
-        if hasBackupDb || hasBackupBundle {
+            // with no backup store: match the configured destinations
+            // (queried off the main thread).
             return "Time Machine destination volume"
         }
-        return normalized == normalizedPath(root)
-            ? "Time Machine status could not be verified"
-            : nil
+        // Marker checks still apply when tmutil knows other destinations (or
+        // status is unknown).
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: volume.path)) ?? []
+        let hasMarker = entries.contains("Backups.backupdb")
+            || entries.contains(where: { $0.hasSuffix(".backupbundle") })
+        if hasMarker {
+            return "Time Machine destination volume"
+        }
+        // Unknown status: a volume root is refused rather than treated as
+        // a normal scan.
+        if destinations == nil, normalized == normalizedPath(root) {
+            return "Time Machine status could not be verified"
+        }
+        return nil
     }
 
     /// Standardized, symlink-resolved, case-folded path for comparison.
@@ -103,10 +108,11 @@ extension ScanModel {
         // Stderr is discarded: no second pipe to deadlock on.
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        // Bounded wait: a wedged tmutil must not hang the refresh. Reading
-        // after exit cannot deadlock (the child is gone).
-        let deadline = Date().addingTimeInterval(3)
-        while process.isRunning, Date() < deadline {
+        // Bounded wait (monotonic): a wedged tmutil must not hang the
+        // refresh, and a wall-clock step cannot extend it. Reading after
+        // exit cannot deadlock (the child is gone).
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
             usleep(50000)
         }
         if process.isRunning {

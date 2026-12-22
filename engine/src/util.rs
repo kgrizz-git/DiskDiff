@@ -43,3 +43,53 @@ pub(crate) fn unix_now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+
+#[cfg(target_os = "macos")]
+fn process_identity(pid: i32) -> Option<(i64, i64)> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr() as *mut libc::c_void,
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid as u32 {
+        return None;
+    }
+    let started = (info.pbi_start_tvsec as i64) * 1_000_000 + info.pbi_start_tvusec as i64;
+    Some((i64::from(pid), started))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_identity(pid: i32) -> Option<(i64, i64)> {
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        Some((i64::from(pid), 0))
+    } else {
+        None
+    }
+}
+
+/// PID plus process start time (microseconds) for the current process.
+pub(crate) fn current_process_identity() -> Option<(i64, i64)> {
+    let pid = i32::try_from(std::process::id()).ok()?;
+    process_identity(pid)
+}
+
+/// True while the recorded owning process is still the same live process.
+pub(crate) fn owner_is_alive(pid: Option<i64>, started: Option<i64>) -> bool {
+    let (Some(pid), Some(started)) = (pid, started) else {
+        return false;
+    };
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    process_identity(pid) == Some((i64::from(pid), started))
+}

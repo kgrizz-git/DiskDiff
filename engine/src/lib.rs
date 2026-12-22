@@ -251,8 +251,9 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     }
                 })();
                 if outcome.is_err() {
-                    // Never leave a half-written snapshot behind.
-                    let _ = store.discard_snapshot(snap);
+                    // Never leave a half-written snapshot behind, but keep
+                    // the run row (its id may already have been exported).
+                    let _ = store.discard_snapshot_keep_run(snap);
                     let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
                 }
                 outcome

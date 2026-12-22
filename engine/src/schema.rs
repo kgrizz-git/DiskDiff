@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -71,4 +71,17 @@ create index entries_parent on entries(snapshot_id, parent_path);
 create index entries_identity on entries(snapshot_id, container_id, dev, ino);
 create index entries_filter on entries(snapshot_id, mime_bucket, size_ondisk);
 create index entries_birth on entries(snapshot_id, birth);
+"#;
+
+/// v2: non-reusable scan run ids and process ownership for abandoned-snapshot
+/// recovery. Additive so existing v1 databases migrate in place.
+pub const SCHEMA_V2: &str = r#"
+alter table scan_runs add column owner_pid integer;
+alter table scan_runs add column owner_started integer;
+create table scan_run_seq(
+  id integer primary key check(id = 1),
+  next_id integer not null
+);
+insert into scan_run_seq(id, next_id)
+  values(1, coalesce((select max(id) from scan_runs), 0) + 1);
 "#;

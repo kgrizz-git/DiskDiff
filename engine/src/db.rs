@@ -16,6 +16,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub use crate::schema::SCHEMA_VERSION;
+use crate::util::current_process_identity;
 pub use crate::writer::{Finalization, SnapshotWriter};
 
 #[derive(Debug)]
@@ -59,7 +60,7 @@ impl From<rusqlite::Error> for StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-use crate::schema::SCHEMA_V1;
+use crate::schema::{SCHEMA_V1, SCHEMA_V2};
 
 pub(crate) const INSERT_ENTRY: &str = "insert or ignore into entries values(
   ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)";
@@ -199,8 +200,10 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "synchronous", "normal")?;
         conn.pragma_update(None, "foreign_keys", "on")?;
-        let store = Store { conn };
+        let mut store = Store { conn };
         store.migrate()?;
+        // Recover snapshots left incomplete by a crashed/force-quit process.
+        store.reclaim_abandoned()?;
         Ok(store)
     }
 
@@ -216,14 +219,21 @@ impl Store {
         }
         if v < SCHEMA_VERSION {
             // One transaction: a crash cannot leave a half-migrated schema.
+            let mut body = String::new();
+            if v == 0 {
+                body.push_str(SCHEMA_V1);
+                body.push('\n');
+            }
+            body.push_str(SCHEMA_V2);
             let script =
-                format!("BEGIN;\n{SCHEMA_V1}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;");
+                format!("BEGIN;\n{body}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;");
             self.conn.execute_batch(&script)?;
         }
         Ok(())
     }
 
-    /// Insert a scan run row and return its id.
+    /// Insert a scan run row and return its id. Ids come from a persistent
+    /// sequence, so a deleted run id is never reused by a later scan.
     pub fn begin_scan_run(
         &mut self,
         container_id: &str,
@@ -231,12 +241,35 @@ impl Store {
         excludes_json: &str,
         started_at: i64,
     ) -> StoreResult<i64> {
-        self.conn.execute(
-            "insert into scan_runs(container_id, started_at, status, engine_version, excludes_json, unreadable_count, slow_dir_count, resume_json)
-             values(?1, ?2, 'running', ?3, ?4, 0, 0, null)",
-            params![container_id, started_at, engine_version, excludes_json],
+        let (pid, started) = match current_process_identity() {
+            Some((pid, started)) => (Some(pid), Some(started)),
+            None => (None, None),
+        };
+        let tx = self.conn.transaction()?;
+        let id: i64 = tx.query_row("select next_id from scan_run_seq where id=1", [], |r| {
+            r.get(0)
+        })?;
+        tx.execute(
+            "update scan_run_seq set next_id=?1 where id=1",
+            params![id + 1],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        tx.execute(
+            "insert into scan_runs(id, container_id, started_at, status, engine_version,
+             excludes_json, unreadable_count, slow_dir_count, resume_json,
+             owner_pid, owner_started)
+             values(?1, ?2, ?3, 'running', ?4, ?5, 0, 0, null, ?6, ?7)",
+            params![
+                id,
+                container_id,
+                started_at,
+                engine_version,
+                excludes_json,
+                pid,
+                started
+            ],
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn finish_scan_run(
@@ -394,6 +427,7 @@ impl Store {
         full_keep: usize,
         tail_cap: usize,
     ) -> StoreResult<RetentionSummary> {
+        self.reclaim_abandoned()?;
         let containers: Vec<String> = {
             let mut stmt = self
                 .conn
@@ -545,3 +579,10 @@ impl Store {
 #[cfg(test)]
 #[path = "db_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "db_recovery_tests.rs"]
+mod recovery_tests;
+
+#[path = "db_recovery.rs"]
+mod recovery;
