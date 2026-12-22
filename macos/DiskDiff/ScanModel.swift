@@ -72,12 +72,26 @@ final class ScanModel: ObservableObject {
 
     func start(root: String, onFinish: (() -> Void)? = nil) {
         guard !running else { return }
-        if let reason = Self.timeMachineReason(for: root) {
-            resetState()
-            status = "Not scanned: \(reason) (FR-052)"
-            onFinish?()
-            return
+        running = true
+        status = "checking Time Machine destinations…"
+        // tmutil can take a moment; never block the main thread on it.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let reason = Self.timeMachineReason(for: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let reason {
+                    self.running = false
+                    self.resetState()
+                    self.status = "Not scanned: \(reason) (FR-052)"
+                    onFinish?()
+                    return
+                }
+                self.beginScan(root: root, onFinish: onFinish)
+            }
         }
+    }
+
+    private func beginScan(root: String, onFinish: (() -> Void)?) {
         resetState()
         scanRoot = root
         running = true
@@ -223,11 +237,14 @@ final class ScanModel: ObservableObject {
     private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
     func skipSelection(_ selection: Set<String>) {
         guard running, let handle else { return }
-        // Selection ids are lossless row ids, not paths.
+        var failed = false
+        // Selection ids are lossless row ids; the ABI takes raw path bytes.
         for row in mergedRows where selection.contains(row.id) {
-            guard let path = row.utf8PathString else { continue }
-            path.withCString { _ = diskscan_scan_skip(handle, $0) }
+            EntryRow.withCString(row.pathBytes) { path in
+                if diskscan_scan_skip(handle, path) != 0 { failed = true }
+            }
         }
+        if failed { status = "Skip failed for some paths" }
     }
 
     func cancel() {

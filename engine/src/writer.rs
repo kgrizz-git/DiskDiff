@@ -291,12 +291,32 @@ impl<'a> SnapshotWriter<'a> {
         // folder's total added to every ancestor.
         let mut own: HashMap<String, i64> = HashMap::new();
         {
+            // Hardlinked inodes count once (clone-aware totals would need a
+            // clone-ID column in entries).
+            let mut seen: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
             let mut stmt = tx.prepare_cached(
-                "select parent_path, sum(bytes) from (
-                   select parent_path, size_ondisk bytes from entries where snapshot_id=?1
-                   union all
-                   select parent_path, total_ondisk bytes from small_file_rollups where snapshot_id=?1
-                 ) group by parent_path",
+                "select parent_path, dev, ino, nlink, size_ondisk from entries where snapshot_id=?1",
+            )?;
+            let rows = stmt.query_map(params![self.snapshot_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (p, dev, ino, nlink, bytes) = row?;
+                if nlink > 1 && !seen.insert((dev, ino)) {
+                    continue;
+                }
+                *own.entry(p).or_default() += bytes;
+            }
+        }
+        {
+            let mut stmt = tx.prepare_cached(
+                "select parent_path, sum(total_ondisk) from small_file_rollups where snapshot_id=?1 group by parent_path",
             )?;
             let rows = stmt.query_map(params![self.snapshot_id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))

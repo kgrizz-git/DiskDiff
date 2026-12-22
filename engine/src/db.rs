@@ -157,8 +157,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// (hex) for later Reveal/Copy/Trash.
 ///
 /// Encoding is per component and joined with `/`, so
-/// `path == parent_path + "/" + name` always holds and the folder-cache
-/// ancestor walk stays coherent.
+/// `path == parent_path + "/" + name` holds **except for top-level entries**,
+/// where `parent_path == "/"` and `path == "/" + name` (joining would give
+/// `//name`). The folder-cache walk treats `/` as a special case.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SealSummary {
@@ -317,6 +318,19 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Record what a snapshot deliberately excluded (mount points, ...).
+    pub fn set_snapshot_excludes(
+        &mut self,
+        snapshot_id: i64,
+        excludes_json: &str,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "update snapshots set excludes_json=?2 where id=?1",
+            params![snapshot_id, excludes_json],
+        )?;
+        Ok(())
+    }
+
     /// Persist unreadable-path issues for a run.
     pub fn record_issues(
         &mut self,
@@ -339,6 +353,7 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "select path, detail from scan_issues
              where run_id = (select id from scan_runs order by id desc limit 1)
+               and kind = 'scan'
              order by path limit ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;

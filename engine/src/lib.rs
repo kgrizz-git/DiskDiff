@@ -52,6 +52,7 @@ enum DbMsg {
         seal: bool,
         unreadable: i64,
         physical_ondisk: u64,
+        mount_boundaries: u64,
         issues: Vec<(String, String)>,
     },
 }
@@ -258,6 +259,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     let mut unreadable = 0i64;
                     let mut physical = 0u64;
                     let mut finish_issues: Vec<(String, String)> = Vec::new();
+                    let mut finish_mounts = 0u64;
                     for msg in rx {
                         match msg {
                             DbMsg::Batch(v) => w.push_batch(&v)?,
@@ -265,11 +267,13 @@ pub unsafe extern "C" fn diskscan_scan_start(
                                 seal: s,
                                 unreadable: u,
                                 physical_ondisk,
+                                mount_boundaries,
                                 issues,
                             } => {
                                 seal = s;
                                 unreadable = u;
                                 physical = physical_ondisk;
+                                finish_mounts = mount_boundaries;
                                 finish_issues = issues;
                                 break;
                             }
@@ -282,6 +286,12 @@ pub unsafe extern "C" fn diskscan_scan_start(
                         // The snapshot is sealed: nothing after this may
                         // discard it. Finalization is best effort.
                         let _ = store.record_issues(run, &finish_issues);
+                        if finish_mounts > 0 {
+                            let _ = store.set_snapshot_excludes(
+                                snap,
+                                &format!("[\"mount-points-skipped:{finish_mounts}\"]"),
+                            );
+                        }
                         let _ = store.finish_scan_run(run, "complete", unreadable, unix_now());
                         let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
                         let _ = store.prune_partial_runs(20);
@@ -357,6 +367,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 seal: stats.complete,
                 unreadable: stats.unreadable as i64,
                 physical_ondisk: stats.ondisk_deduped,
+                mount_boundaries: stats.mount_boundaries,
                 issues: stats.issues.clone(),
             });
         }
@@ -507,12 +518,14 @@ pub unsafe extern "C" fn diskscan_trash_denylisted_lexical(
     path: *const c_char,
     kind: c_int,
 ) -> c_int {
-    let Some(path) = cstr(path) else {
+    if path.is_null() {
         return 1;
-    };
+    }
+    // Classification only: raw bytes are shown lossily, never trusted.
+    let display = String::from_utf8_lossy(CStr::from_ptr(path).to_bytes());
     let home = home_dir();
     let k = if kind == 1 { Kind::Dir } else { Kind::File };
-    c_int::from(rules::trash_path_denylisted(path, k, home))
+    c_int::from(rules::trash_path_denylisted(&display, k, home))
 }
 
 /// Junk classification for one path (FR-008/FR-031): 0 = none,

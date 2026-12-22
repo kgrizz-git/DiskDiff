@@ -282,7 +282,9 @@ final class ScanModelFilterTests: XCTestCase {
         model.hasScanned = true
         model.scannedAt = Date()
         model.rows = [row("/x", ondisk: 1)]
-        model.start(root: "/Volumes/Backup/Backups.backupdb")
+        let done = expectation(description: "refused")
+        model.start(root: "/Volumes/Backup/Backups.backupdb") { done.fulfill() }
+        wait(for: [done], timeout: 10)
         XCTAssertFalse(model.hasScanned)
         XCTAssertNil(model.scannedAt)
         XCTAssertTrue(model.rows.isEmpty)
@@ -316,7 +318,9 @@ final class ScanModelFilterTests: XCTestCase {
         )
         XCTAssertNotEqual(first.id, second.id, "distinct raw names must not share an id")
         XCTAssertNotEqual(first.path, second.path, "display falls back to hex, not U+FFFD")
-        XCTAssertTrue(first.protected, "invalid UTF-8 paths fail closed in the action layer")
+        // Display is lexical; the action layer resolves and fails closed
+        // for paths that cannot be resolved.
+        XCTAssertTrue(ScanModel.reallyProtected(first))
     }
 
     func testRecentRowsSurviveTheSizeCap() {

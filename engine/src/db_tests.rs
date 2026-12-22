@@ -34,6 +34,26 @@ fn setup(container: &str, taken_at: i64) -> (Store, i64) {
 }
 
 #[test]
+fn top_level_parent_invariant() {
+    let (mut store, snap) = setup("c1", 1);
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[entry("/a", Kind::File, 20 << 20)]).unwrap();
+    w.seal().unwrap();
+    let (path, parent, name): (String, String, String) = store
+        .conn
+        .query_row("select path, parent_path, name from entries", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        (path.as_str(), parent.as_str(), name.as_str()),
+        ("/a", "/", "a")
+    );
+    // The documented special case, not "//a".
+    assert_eq!(format!("/{name}"), "/a");
+}
+
+#[test]
 fn month_buckets() {
     assert_eq!(month_bucket(0), "1970-01");
     assert_eq!(month_bucket(1_700_000_000), "2023-11");
