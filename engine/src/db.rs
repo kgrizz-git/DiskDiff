@@ -61,7 +61,7 @@ impl From<rusqlite::Error> for StoreError {
 pub type StoreResult<T> = Result<T, StoreError>;
 
 pub(crate) const INSERT_ENTRY: &str = "insert or ignore into entries values(
-  ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)";
+  ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)";
 
 pub(crate) const INSERT_ROLLUP: &str = "insert or replace into small_file_rollups
   values(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
@@ -576,3 +576,6 @@ mod recovery;
 
 #[path = "db_migrate.rs"]
 mod migrate;
+
+#[path = "db_trash.rs"]
+mod trash;

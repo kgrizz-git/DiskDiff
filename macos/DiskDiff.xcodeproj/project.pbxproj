@@ -11,6 +11,7 @@
 		0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */; };
 		1BCEB293BCC571BBBA0CEF7D /* ScanModel+Issues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 084A1239B9BA24426FBFBC1E /* ScanModel+Issues.swift */; };
 		2BFFFC3C0049E7BF887737AD /* GraphiteTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43CFC0655E763CA50319A7A /* GraphiteTheme.swift */; };
+		2EF9F14067CC175E40E4F414 /* ScanModel+Query.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9013E9E583F76A7358D9F7C /* ScanModel+Query.swift */; };
 		3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EA6DF86442749E605C2F0F3 /* ScanModel.swift */; };
 		3C2108AFE43FFDFA60021853 /* UiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 715931EB04DED0203C062384 /* UiTests.swift */; };
 		50AB8BF226FCD486B10AE55A /* DiskDiffApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */; };
@@ -22,6 +23,7 @@
 		A0B2F3827DA58CB1D463D562 /* ContentView+Filters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D44E00A566233A235BAD4A9 /* ContentView+Filters.swift */; };
 		C4DD93AED65A32171F1FC70E /* ScanModel+Filters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 737AF0FD87D1CB1A7320FF24 /* ScanModel+Filters.swift */; };
 		C543928FA1C0C7ED2C7DF466 /* EntryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E46AECA7A26A09C2CF07BFA /* EntryRow.swift */; };
+		CE780D9A1120522D1E936DC3 /* TrashProtectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 975158078510426EF17DCFE9 /* TrashProtectionTests.swift */; };
 		E0591F2D26170C81B9923AE4 /* ContentView+Results.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5808088FB00FC6E85D1F8644 /* ContentView+Results.swift */; };
 /* End PBXBuildFile section */
 
@@ -48,10 +50,12 @@
 		715931EB04DED0203C062384 /* UiTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UiTests.swift; sourceTree = "<group>"; };
 		737AF0FD87D1CB1A7320FF24 /* ScanModel+Filters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScanModel+Filters.swift"; sourceTree = "<group>"; };
 		8E2DC5F41D2F362CB1310BB8 /* DiskDiffApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskDiffApp.swift; sourceTree = "<group>"; };
+		975158078510426EF17DCFE9 /* TrashProtectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashProtectionTests.swift; sourceTree = "<group>"; };
 		978B23BE311C739B9B785B8A /* DiskDiff.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DiskDiff.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B43CFC0655E763CA50319A7A /* GraphiteTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphiteTheme.swift; sourceTree = "<group>"; };
 		CB4DC888087D9E0AF906777F /* ScanModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanModelTests.swift; sourceTree = "<group>"; };
 		D37C84029FBB02490AABC672 /* ScanModel+Trash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScanModel+Trash.swift"; sourceTree = "<group>"; };
+		D9013E9E583F76A7358D9F7C /* ScanModel+Query.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScanModel+Query.swift"; sourceTree = "<group>"; };
 		D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineTests.swift; sourceTree = "<group>"; };
 		F7A5BE6B6F8768E56C0AC1CB /* ByteFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ByteFormat.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -80,6 +84,7 @@
 				737AF0FD87D1CB1A7320FF24 /* ScanModel+Filters.swift */,
 				6CD2FE705D143E8E7255E49A /* ScanModel+Identity.swift */,
 				084A1239B9BA24426FBFBC1E /* ScanModel+Issues.swift */,
+				D9013E9E583F76A7358D9F7C /* ScanModel+Query.swift */,
 				D37C84029FBB02490AABC672 /* ScanModel+Trash.swift */,
 			);
 			path = DiskDiff;
@@ -100,6 +105,7 @@
 				D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */,
 				CB4DC888087D9E0AF906777F /* ScanModelTests.swift */,
 				60262BE4D4040DFE0EA83294 /* TimeMachineTests.swift */,
+				975158078510426EF17DCFE9 /* TrashProtectionTests.swift */,
 				715931EB04DED0203C062384 /* UiTests.swift */,
 			);
 			path = DiskDiffTests;
@@ -232,6 +238,7 @@
 				C4DD93AED65A32171F1FC70E /* ScanModel+Filters.swift in Sources */,
 				869628BF2F0CA626FD9904FE /* ScanModel+Identity.swift in Sources */,
 				1BCEB293BCC571BBBA0CEF7D /* ScanModel+Issues.swift in Sources */,
+				2EF9F14067CC175E40E4F414 /* ScanModel+Query.swift in Sources */,
 				969DAE7739AA61BB2D2C866D /* ScanModel+Trash.swift in Sources */,
 				3524CB02D938A12D73E8FC26 /* ScanModel.swift in Sources */,
 			);
@@ -244,6 +251,7 @@
 				0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */,
 				731234588EF0332D63D86FAC /* ScanModelTests.swift in Sources */,
 				67D04B6D695F891CAF07F6C5 /* TimeMachineTests.swift in Sources */,
+				CE780D9A1120522D1E936DC3 /* TrashProtectionTests.swift in Sources */,
 				3C2108AFE43FFDFA60021853 /* UiTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

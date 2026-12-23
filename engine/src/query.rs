@@ -1,0 +1,296 @@
+//! Persisted-entry filtered query (FR-025..FR-031 over the full saved
+//! scan). Used by the app after a complete snapshot is sealed.
+
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
+use crate::entry::{Entry, Kind};
+use crate::rules;
+
+enum QueryError {
+    BadArg,
+    NonUtf8,
+    Sqlite,
+}
+
+impl From<rusqlite::Error> for QueryError {
+    fn from(_: rusqlite::Error) -> Self {
+        QueryError::Sqlite
+    }
+}
+
+struct Ranked {
+    key: i64,
+    path: Vec<u8>,
+    entry: Entry,
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.path == other.path
+    }
+}
+
+impl Eq for Ranked {}
+
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key
+            .cmp(&other.key)
+            .then_with(|| other.path.cmp(&self.path))
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn c_text(p: *const c_char) -> Result<String, QueryError> {
+    if p.is_null() {
+        return Ok(String::new());
+    }
+    let s = unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .map_err(|_| QueryError::NonUtf8)?;
+    Ok(s.to_string())
+}
+
+fn relative<'a>(path: &'a [u8], root: &[u8]) -> &'a [u8] {
+    let base = root.strip_suffix(b"/").unwrap_or(root);
+    if base.is_empty() || !path.starts_with(base) {
+        return path;
+    }
+    let mut rel = &path[base.len()..];
+    if rel.first() == Some(&b'/') {
+        rel = &rel[1..];
+    }
+    if rel.is_empty() {
+        path
+    } else {
+        rel
+    }
+}
+
+fn display(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+    }
+}
+
+fn last_component(raw: &[u8]) -> &[u8] {
+    let trimmed = raw.strip_suffix(b"/").unwrap_or(raw);
+    match trimmed.iter().rposition(|b| *b == b'/') {
+        Some(i) => &trimmed[i + 1..],
+        None => trimmed,
+    }
+}
+
+fn extension(name: &str) -> String {
+    if name == "." || name == ".." {
+        return String::new();
+    }
+    match name.rsplit_once('.') {
+        Some((prefix, ext)) if !prefix.is_empty() && !ext.is_empty() => ext.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+fn kind_of(text: &str) -> Kind {
+    match text {
+        "dir" => Kind::Dir,
+        "symlink" => Kind::Symlink,
+        "other" => Kind::Other,
+        _ => Kind::File,
+    }
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Entry, i64, i64)> {
+    let raw: Option<Vec<u8>> = r.get(0)?;
+    let encoded: String = r.get(1)?;
+    let kind_text: String = r.get(2)?;
+    let dev: i64 = r.get(3)?;
+    let ino: i64 = r.get(4)?;
+    let clone_id: Option<i64> = r.get(5)?;
+    let nlink: i64 = r.get(6)?;
+    let logical: i64 = r.get(7)?;
+    let ondisk: i64 = r.get(8)?;
+    let birth: i64 = r.get(9)?;
+    let mtime: i64 = r.get(10)?;
+    let path = raw
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| encoded.into_bytes());
+    let entry = Entry {
+        path: path.clone(),
+        dev: dev.max(0) as u64,
+        ino: ino.max(0) as u64,
+        clone_id: clone_id.unwrap_or(0).max(0) as u64,
+        kind: kind_of(&kind_text),
+        nlink: nlink.max(0) as u64,
+        size_logical: logical.max(0) as u64,
+        size_ondisk: ondisk.max(0) as u64,
+        birth_ns: birth.max(0) as u64 * 1_000_000_000,
+        mtime_ns: mtime.max(0) as u64 * 1_000_000_000,
+        ctime_ns: 0,
+        dataless: false,
+        sparse: false,
+        mount_point: false,
+    };
+    Ok((path, entry, birth, mtime))
+}
+
+fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
+    let db_path = c_text(opts.db_path)?;
+    let root = c_text(opts.root)?;
+    let extension_filter = c_text(opts.extension)?;
+    let name_filter = c_text(opts.name)?;
+    if db_path.is_empty() || root.is_empty() || opts.snapshot_id == 0 {
+        return Err(QueryError::BadArg);
+    }
+    let conn = Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    let mut stmt = conn.prepare(
+        "select coalesce(raw_path, cast(path as blob)), path, kind, dev, ino, clone_id,
+                nlink, size_logical, size_ondisk, birth, mtime
+         from entries where snapshot_id=?1",
+    )?;
+    let mut rows = stmt.query([opts.snapshot_id as i64])?;
+    let limit = if opts.limit == 0 {
+        20_000
+    } else {
+        opts.limit as usize
+    };
+    let wanted_ext = extension_filter
+        .trim_matches(|c: char| c == ' ' || c == '.')
+        .to_lowercase();
+    let wanted_name = name_filter.to_lowercase();
+    let root_bytes = root.as_bytes();
+    let mut total = 0u64;
+    let mut heap: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
+    while let Some(r) = rows.next()? {
+        let (path, entry, birth, mtime) = row(r)?;
+        let created = if birth > 0 { birth } else { mtime };
+        let is_dir = entry.kind == Kind::Dir;
+        if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
+            continue;
+        }
+        if opts.created_cutoff_ns != 0
+            && created.saturating_mul(1_000_000_000) < opts.created_cutoff_ns
+        {
+            continue;
+        }
+        if opts.modified_cutoff_ns != 0
+            && mtime.saturating_mul(1_000_000_000) < opts.modified_cutoff_ns
+        {
+            continue;
+        }
+        let size_value = if opts.size_basis == 1 {
+            entry.size_logical
+        } else {
+            entry.size_ondisk
+        };
+        if opts.size_floor != 0 && size_value <= opts.size_floor {
+            continue;
+        }
+        let rel = relative(&path, root_bytes);
+        if opts.max_depth > 0 {
+            let depth = rel.split(|b| *b == b'/').filter(|s| !s.is_empty()).count();
+            if depth > opts.max_depth as usize {
+                continue;
+            }
+        }
+        let rel_text = String::from_utf8_lossy(rel);
+        match rules::junk_class(&rel_text, entry.kind) {
+            rules::JunkClass::Metadata if opts.show_metadata == 0 => continue,
+            rules::JunkClass::LikelyJunk if opts.show_likely_junk == 0 => continue,
+            _ => {}
+        }
+        let name = display(last_component(&path));
+        if !wanted_ext.is_empty() && extension(&name) != wanted_ext {
+            continue;
+        }
+        if !wanted_name.is_empty() && !name.to_lowercase().contains(&wanted_name) {
+            continue;
+        }
+        total += 1;
+        let key = match opts.sort_order {
+            1 => created,
+            2 => mtime,
+            _ => size_value as i64,
+        };
+        if heap.len() >= limit {
+            let Some(Reverse(worst)) = heap.peek() else {
+                continue;
+            };
+            let better =
+                key > worst.key || (key == worst.key && path.as_slice() < worst.path.as_slice());
+            if !better {
+                continue;
+            }
+            heap.pop();
+        }
+        heap.push(Reverse(Ranked { key, path, entry }));
+    }
+    let mut best: Vec<Ranked> = heap.into_iter().map(|Reverse(r)| r).collect();
+    best.sort_by(|a, b| b.cmp(a));
+    let entries = best.into_iter().map(|r| r.entry).collect();
+    Ok((entries, total))
+}
+
+/// Filtered, sorted query over a sealed snapshot's stored entries.
+///
+/// # Safety
+/// `opts` must be valid; string fields in `opts` must be valid C strings;
+/// `out_total` must be writable. `cb` must accept entries valid only during
+/// the call.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_query_entries(
+    opts: *const DiskQueryOptions,
+    cb: Option<DiskBatchCb>,
+    user: *mut c_void,
+    out_total: *mut u64,
+) -> c_int {
+    if opts.is_null() || cb.is_none() || out_total.is_null() {
+        return -1;
+    }
+    let o = &*opts;
+    match run_query(o) {
+        Ok((entries, total)) => {
+            *out_total = total;
+            let rows: Vec<DiskEntry> = entries
+                .iter()
+                .map(|e| DiskEntry {
+                    path: e.path.as_ptr() as *const c_char,
+                    path_len: e.path.len() as u32,
+                    kind: e.kind as u8,
+                    dev: e.dev,
+                    ino: e.ino,
+                    clone_id: e.clone_id,
+                    nlink: e.nlink,
+                    size_logical: e.size_logical,
+                    size_ondisk: e.size_ondisk,
+                    birth_unix_ns: e.birth_ns,
+                    mtime_unix_ns: e.mtime_ns,
+                })
+                .collect();
+            if !rows.is_empty() {
+                if let Some(cb) = cb {
+                    if cb(rows.as_ptr(), rows.len(), user) != 0 {
+                        return -1;
+                    }
+                }
+            }
+            0
+        }
+        Err(QueryError::BadArg) => -1,
+        Err(QueryError::NonUtf8) => -2,
+        Err(QueryError::Sqlite) => -3,
+    }
+}

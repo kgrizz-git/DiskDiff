@@ -42,7 +42,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - App folder rows show the streamed directory value (0 by rule); descendant totals exist in `rollup_cache` and are not surfaced yet.
 - Mount discovery still stats every mount path (can block on hung mounts); an empty `getmntinfo` backstop is mitigated by the `st_dev` check, and `ATTR_DIR_MOUNTSTATUS` could replace it.
 - The readdir fallback still has a check/read race for discovered children; the symlinked-root exemption is intentional.
-- Trash audit rows are written after the move (pending-row design), and `restore_status` remains write-once `pending`.
+- Trash restore remains pending (no restore UI yet); the audit row is written before the move and finalized after it (a crash leaves the pending row as record).
 - Mount-pruned scans record `mount-points-skipped:N` but not the individual mount paths.
 - Non-UTF-8 raw issue rows are stored in `scan_issues` (`kind='non_utf8_path'`) but not exposed through the issue query ABI yet.
 - Trash confirmation folder byte totals read 0 B until descendant totals are surfaced (directory rows carry zero size by rule).

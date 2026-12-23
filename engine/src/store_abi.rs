@@ -94,6 +94,61 @@ pub unsafe extern "C" fn diskscan_log_trash(
     }
 }
 
+/// Insert the pending Trash audit row before the move. Returns its row id
+/// (>0), or -1 bad args, -3 store error.
+///
+/// # Safety
+/// `handle` must be valid; string pointers must be valid C strings.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_begin_trash(
+    handle: *mut StoreHandle,
+    path: *const c_char,
+    bytes: u64,
+    rule: *const c_char,
+) -> i64 {
+    if handle.is_null() || bytes > i64::MAX as u64 {
+        return -1;
+    }
+    let (Some(path), Some(rule)) = (cstr(path), cstr(rule)) else {
+        return -1;
+    };
+    (*handle)
+        .store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .begin_trash(unix_now(), path, bytes as i64, rule)
+        .unwrap_or(-3)
+}
+
+/// Finalize a pending Trash audit row. 0 ok, -1 bad args, -3 error, -4 missing.
+///
+/// # Safety
+/// `handle` must be valid; string pointers must be valid C strings.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_finish_trash(
+    handle: *mut StoreHandle,
+    id: i64,
+    trash_path: *const c_char,
+    restore_status: *const c_char,
+) -> c_int {
+    if handle.is_null() || id <= 0 {
+        return -1;
+    }
+    let (Some(trash_path), Some(restore_status)) = (cstr(trash_path), cstr(restore_status)) else {
+        return -1;
+    };
+    match (*handle)
+        .store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .finish_trash(id, trash_path, restore_status)
+    {
+        Ok(0) => -4,
+        Ok(_) => 0,
+        Err(_) => -3,
+    }
+}
+
 /// Acknowledge a complete snapshot as a baseline. `notes` may be NULL.
 /// Returns 0, -1 bad args, -2 non-UTF-8 notes, -3 store error, -4 incomplete
 /// snapshot, -5 not found.

@@ -44,6 +44,30 @@ final class ScanModelTests: XCTestCase {
         model.cancel() // no handle: must not crash
         XCTAssertFalse(model.running)
     }
+
+    func testCompletedScanFiltersUseSavedResults() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffQuery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("sub"), withIntermediateDirectories: true
+        )
+        try Data(count: 11 << 20).write(to: dir.appendingPathComponent("big.bin"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = ScanModel()
+        let done = expectation(description: "scan finished")
+        model.start(root: dir.path) { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        XCTAssertEqual(model.persisted, 1)
+        model.nameFilter = "BIG"
+        XCTAssertEqual(model.filtered.map(\.name), ["big.bin"])
+        XCTAssertEqual(model.filteredTotal, 1)
+        model.nameFilter = "missing"
+        XCTAssertTrue(model.filtered.isEmpty)
+        model.nameFilter = ""
+        model.kindFilter = .folders
+        XCTAssertTrue(model.filtered.contains { $0.name == "sub" })
+        XCTAssertTrue(model.filtered.allSatisfy(\.isDir))
+    }
 }
 
 final class ByteFormatTests: XCTestCase {

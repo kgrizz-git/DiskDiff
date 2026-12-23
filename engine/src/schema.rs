@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -90,4 +90,9 @@ insert into scan_run_seq(id, next_id)
 /// APFS clones the same way the scanner and snapshot totals do.
 pub const SCHEMA_V3: &str = r#"
 alter table entries add column clone_id integer;
+"#;
+
+/// v4: lossless raw path bytes for persisted filter queries and actions.
+pub const SCHEMA_V4: &str = r#"
+alter table entries add column raw_path blob;
 "#;

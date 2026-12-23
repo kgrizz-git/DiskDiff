@@ -79,6 +79,50 @@ impl From<ScanStats> for DiskStats {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct DiskQueryOptions {
+    pub db_path: *const c_char,
+    pub root: *const c_char,
+    pub extension: *const c_char,
+    pub name: *const c_char,
+    pub snapshot_id: u64,
+    pub size_floor: u64,
+    pub created_cutoff_ns: i64,
+    pub modified_cutoff_ns: i64,
+    pub kind_filter: i32,
+    pub show_metadata: i32,
+    pub show_likely_junk: i32,
+    pub size_basis: i32,
+    pub sort_order: i32,
+    pub max_depth: i32,
+    pub limit: u32,
+    pub reserved: u32,
+}
+
+impl Default for DiskQueryOptions {
+    fn default() -> Self {
+        DiskQueryOptions {
+            db_path: std::ptr::null(),
+            root: std::ptr::null(),
+            extension: std::ptr::null(),
+            name: std::ptr::null(),
+            snapshot_id: 0,
+            size_floor: 0,
+            created_cutoff_ns: 0,
+            modified_cutoff_ns: 0,
+            kind_filter: 0,
+            show_metadata: 0,
+            show_likely_junk: 1,
+            size_basis: 0,
+            sort_order: 0,
+            max_depth: 0,
+            limit: 0,
+            reserved: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct DiskOptions {
     /// NUL-terminated UTF-8 root path.
@@ -129,6 +173,12 @@ const _: () = {
     assert!(std::mem::offset_of!(DiskStats, slow_dirs) == 136);
     assert!(std::mem::offset_of!(DiskStats, skipped_dirs) == 144);
     assert!(std::mem::offset_of!(DiskStats, run_id) == 152);
+    assert!(std::mem::size_of::<DiskQueryOptions>() == 96);
+    assert!(std::mem::offset_of!(DiskQueryOptions, snapshot_id) == 32);
+    assert!(std::mem::offset_of!(DiskQueryOptions, size_floor) == 40);
+    assert!(std::mem::offset_of!(DiskQueryOptions, created_cutoff_ns) == 48);
+    assert!(std::mem::offset_of!(DiskQueryOptions, kind_filter) == 64);
+    assert!(std::mem::offset_of!(DiskQueryOptions, limit) == 88);
 };
 
 /// Streamed batch callback. It may be invoked from any scan worker thread

@@ -5,15 +5,47 @@ import SwiftUI
 
 extension ScanModel {
     static func reallyProtected(_ row: EntryRow) -> Bool {
-        EntryRow.withCString(row.pathBytes) {
+        let selfBlocked = EntryRow.withCString(row.pathBytes) {
             diskscan_trash_denylisted($0, Int32(row.kind)) != 0
         }
+        if selfBlocked { return true }
+        // Moving a directory moves its whole subtree: refuse when any
+        // descendant is protected (in-flight downloads, VM images, …) or the
+        // subtree cannot be enumerated completely.
+        return row.isDir && subtreeContainsProtected(row.fileURL)
+    }
+
+    static func subtreeContainsProtected(_ dir: URL) -> Bool {
+        var enumerationFailed = false
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: dir,
+            includingPropertiesForKeys: Array(keys),
+            options: [],
+            errorHandler: { _, _ in
+                enumerationFailed = true
+                return false
+            }
+        ) else { return true }
+        for case let url as URL in enumerator {
+            if enumerationFailed { return true }
+            let values = try? url.resourceValues(forKeys: keys)
+            let isSymlink = values?.isSymbolicLink ?? false
+            let isDirectory = values?.isDirectory ?? false
+            if isSymlink { enumerator.skipDescendants() }
+            let blocked = url.withUnsafeFileSystemRepresentation { pointer -> Bool in
+                guard let pointer else { return true }
+                return diskscan_trash_denylisted(pointer, isDirectory ? 1 : 0) != 0
+            }
+            if blocked { return true }
+        }
+        return enumerationFailed
     }
 
     func trash(selection: Set<String>) {
         // The table's Delete handler and the footer button share this guard.
         guard !running else { return }
-        let victims = mergedRows.filter { selection.contains($0.id) }
+        let victims = knownRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
         let (protectedItems, allowed) = partition(victims)
         guard !allowed.isEmpty else {
@@ -78,6 +110,12 @@ extension ScanModel {
                 outcome.failures.append("\(victim.name): now protected, left in place")
                 continue
             }
+            // Audit row first: a crash after trashItem still leaves a record.
+            let auditID = beginTrash(victim, store: store)
+            guard auditID > 0 else {
+                outcome.failures.append("audit log unavailable for \(victim.name); left in place")
+                continue
+            }
             var resulting: NSURL?
             do {
                 try FileManager.default.trashItem(
@@ -85,10 +123,13 @@ extension ScanModel {
                 )
                 outcome.moved.insert(victim.id)
                 outcome.movedRows.append(victim)
-                if !logTrash(victim, trashPath: resulting?.path ?? "", store: store) {
-                    outcome.failures.append("audit log failed for \(victim.name)")
+                if !finishTrash(
+                    auditID, trashPath: resulting?.path ?? "", restoreStatus: "pending", store: store
+                ) {
+                    outcome.failures.append("audit finalize failed for \(victim.name)")
                 }
             } catch {
+                _ = finishTrash(auditID, trashPath: "", restoreStatus: "not moved", store: store)
                 outcome.failures.append("\(victim.name): \(error.localizedDescription)")
             }
         }
@@ -125,20 +166,28 @@ extension ScanModel {
             }
             return true
         }
+        let removed = (rows + recentRows + (queryCacheRows ?? [])).filter { !keep($0) }
+        removedRowIDs.formUnion(removed.map(\.id))
         rows.removeAll { !keep($0) }
         recentRows.removeAll { !keep($0) }
+        queryCacheRows?.removeAll { !keep($0) }
+        queryCacheKey = nil
     }
 
-    @discardableResult
-    func logTrash(_ row: EntryRow, trashPath: String, store: OpaquePointer) -> Bool {
-        let auditPath = row.auditPath
-        let result: Int32 = auditPath.withCString { pathC in
-            trashPath.withCString { trashC in
-                "user-confirmed".withCString { rule in
-                    "pending".withCString { restore in
-                        diskscan_log_trash(store, pathC, trashC, row.ondisk, rule, restore)
-                    }
-                }
+    func beginTrash(_ row: EntryRow, store: OpaquePointer) -> Int64 {
+        row.auditPath.withCString { pathC in
+            "user-confirmed".withCString { ruleC in
+                diskscan_begin_trash(store, pathC, row.ondisk, ruleC)
+            }
+        }
+    }
+
+    func finishTrash(
+        _ id: Int64, trashPath: String, restoreStatus: String, store: OpaquePointer
+    ) -> Bool {
+        let result: Int32 = trashPath.withCString { trashC in
+            restoreStatus.withCString { restore in
+                diskscan_finish_trash(store, id, trashC, restore)
             }
         }
         return result == 0

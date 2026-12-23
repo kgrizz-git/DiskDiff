@@ -3,6 +3,18 @@
 use super::*;
 
 #[test]
+fn other_users_paths_are_hidden_from_details() {
+    let home = b"/Users/alice";
+    assert!(is_other_users_path(b"/Users/bob", home));
+    assert!(is_other_users_path(b"/Users/bob/Public/file.txt", home));
+    assert!(!is_other_users_path(b"/Users/alice/Documents/a", home));
+    assert!(!is_other_users_path(b"/Users", home));
+    assert!(!is_other_users_path(b"/Volumes/Ext/file", home));
+    assert!(is_other_users_path(b"/private/var/root/a", home));
+    assert!(is_other_users_path(b"/var/root", home));
+}
+
+#[test]
 fn mount_pruning_decision() {
     let mut mounts = HashSet::new();
     mounts.insert((7u64, 42u64));

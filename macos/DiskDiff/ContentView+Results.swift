@@ -115,7 +115,19 @@ extension ContentView {
     }
 
     var statLabels: [(String, String)] {
-        [
+        if model.running {
+            // Only the streamed entry count is live; final statistics arrive
+            // when the scan finishes, so never show zero bytes beside it.
+            return [
+                ("entries", "\(model.entries)"),
+                ("files", "—"),
+                ("folders", "—"),
+                ("logical", "—"),
+                ("on disk", "—"),
+                ("time", "—")
+            ]
+        }
+        return [
             ("entries", "\(model.entries)"),
             ("files", "\(model.files)"),
             ("folders", "\(model.dirs)"),
@@ -159,7 +171,7 @@ extension ContentView {
     }
 
     func selectedRows() -> [EntryRow] {
-        model.mergedRows.filter { selection.contains($0.id) }
+        model.knownRows.filter { selection.contains($0.id) }
     }
 
     func selectedPaths() -> [String] {

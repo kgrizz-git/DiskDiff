@@ -5,10 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use diskscan::{
-    diskscan_acknowledge_baseline, diskscan_latest_snapshot, diskscan_log_trash,
-    diskscan_recent_issues, diskscan_run_issues, diskscan_scan_free, diskscan_scan_start,
-    diskscan_scan_wait, diskscan_store_close, diskscan_store_open, DiskEntry, DiskOptions,
-    DiskStats,
+    diskscan_acknowledge_baseline, diskscan_begin_trash, diskscan_finish_trash,
+    diskscan_latest_snapshot, diskscan_log_trash, diskscan_recent_issues, diskscan_run_issues,
+    diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, diskscan_store_close,
+    diskscan_store_open, DiskEntry, DiskOptions, DiskStats,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -113,6 +113,32 @@ fn store_abi_logs_trash_and_acknowledges() {
         unsafe { diskscan_acknowledge_baseline(store, latest, notes.as_ptr()) },
         0
     );
+    // Pending-row audit: begin before the move, finish after.
+    let pending_path = CString::new("/x/pending.partial").unwrap();
+    let pending_id =
+        unsafe { diskscan_begin_trash(store, pending_path.as_ptr(), 77, rule.as_ptr()) };
+    assert!(pending_id > 0);
+    let pending_trash = CString::new("/Trash/pending.partial").unwrap();
+    let rest = CString::new("pending").unwrap();
+    assert_eq!(
+        unsafe { diskscan_finish_trash(store, pending_id, pending_trash.as_ptr(), rest.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            diskscan_finish_trash(
+                store,
+                pending_id + 100,
+                pending_trash.as_ptr(),
+                rest.as_ptr(),
+            )
+        },
+        -4
+    );
+    assert_eq!(
+        unsafe { diskscan_begin_trash(store, std::ptr::null(), 1, rule.as_ptr()) },
+        -1
+    );
     let mut issue_buf = [0 as std::ffi::c_char; 256];
     assert_eq!(
         unsafe { diskscan_recent_issues(store, issue_buf.as_mut_ptr(), issue_buf.len()) },
@@ -132,12 +158,23 @@ fn store_abi_logs_trash_and_acknowledges() {
 
     let con = rusqlite::Connection::open(&db).unwrap();
     let (logged_path, bytes): (String, i64) = con
-        .query_row("select path, bytes from trash_log", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "select path, bytes from trash_log where path='/x/y.zip'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
     assert_eq!(logged_path, "/x/y.zip");
     assert_eq!(bytes, 123);
+    let (trash_path, status): (String, String) = con
+        .query_row(
+            "select trash_path, restore_status from trash_log where id=?1",
+            [pending_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(trash_path, "/Trash/pending.partial");
+    assert_eq!(status, "pending");
     let baselines: i64 = con
         .query_row("select count(*) from baselines", [], |r| r.get(0))
         .unwrap();

@@ -12,6 +12,7 @@ pub mod db;
 pub mod entry;
 pub mod filters;
 mod mounts;
+mod query;
 pub mod rules;
 pub mod scan;
 mod schema;
@@ -33,8 +34,9 @@ use std::thread::JoinHandle;
 
 use db::{SealSummary, Store, StoreResult};
 
-pub use abi_types::{DiskBatchCb, DiskEntry, DiskOptions, DiskStats};
+pub use abi_types::{DiskBatchCb, DiskEntry, DiskOptions, DiskQueryOptions, DiskStats};
 pub use entry::{Entry, Kind};
+pub use query::diskscan_query_entries;
 pub use scan::{ScanOptions, ScanStats};
 pub use store_abi::*;
 

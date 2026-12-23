@@ -1,0 +1,45 @@
+@testable import DiskDiff
+import XCTest
+
+final class TrashProtectionTests: XCTestCase {
+    private func makeDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTrashSubtree-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func dirRow(_ url: URL) -> EntryRow {
+        EntryRow(
+            pathBytes: Array(url.path.utf8), kind: 1, ondisk: 0, logical: 0,
+            birth: 0, mtime: 0, root: url.deletingLastPathComponent().path
+        )
+    }
+
+    func testFolderWithInFlightDescendantIsProtected() throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let project = dir.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: project.appendingPathComponent("download.partial"))
+        XCTAssertTrue(ScanModel.reallyProtected(dirRow(project)))
+
+        let model = ScanModel()
+        model.scanRoot = dir.path
+        let row = dirRow(project)
+        model.rows = [row]
+        model.confirmTrash = { _ in true }
+        model.trash(selection: [row.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: project.path))
+        XCTAssertTrue(model.trashMessage?.contains("protected") ?? false)
+    }
+
+    func testFolderWithOnlyOrdinaryDescendantsIsAllowed() throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let project = dir.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: project.appendingPathComponent("notes.txt"))
+        XCTAssertFalse(ScanModel.reallyProtected(dirRow(project)))
+    }
+}

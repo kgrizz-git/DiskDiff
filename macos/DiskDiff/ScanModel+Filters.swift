@@ -3,6 +3,17 @@ import Foundation
 
 extension ScanModel {
     var filtered: [EntryRow] {
+        if let rows = queryFilteredRows() { return rows }
+        return legacyFiltered
+    }
+
+    var filteredTotal: Int {
+        if queryFilteredRows() != nil { return queryCacheTotal }
+        return legacyFiltered.count
+    }
+
+    /// Live/partial result filtering over the capped in-memory rows.
+    private var legacyFiltered: [EntryRow] {
         let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
         let cutoff: UInt64? = createdWindow == .all
             ? nil
@@ -43,6 +54,17 @@ extension ScanModel {
 
     var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }
 
+    /// Loaded and persisted-query rows, for selection actions such as Trash.
+    var knownRows: [EntryRow] {
+        guard let cached = queryCacheRows else { return mergedRows }
+        var seen = Set<String>()
+        var out: [EntryRow] = []
+        for row in mergedRows + cached where seen.insert(row.id).inserted {
+            out.append(row)
+        }
+        return out
+    }
+
     private func depth(of row: EntryRow) -> Int {
         let rel = EntryRow.relative(row.pathBytes, to: Array(scanRoot.utf8))
         return rel.split(separator: UInt8(ascii: "/")).count
@@ -53,7 +75,7 @@ extension ScanModel {
         var failed = false
         var skipped = 0
         // Only directories can be skipped; the ABI takes raw path bytes.
-        for row in mergedRows where selection.contains(row.id) && row.isDir {
+        for row in knownRows where selection.contains(row.id) && row.isDir {
             EntryRow.withCString(row.pathBytes) { path in
                 if diskscan_scan_skip(handle, path) == 0 {
                     skipped += 1
@@ -70,7 +92,7 @@ extension ScanModel {
     }
 
     func selectionHasDirectory(_ selection: Set<String>) -> Bool {
-        mergedRows.contains { selection.contains($0.id) && $0.isDir }
+        knownRows.contains { selection.contains($0.id) && $0.isDir }
     }
 
     func cancel() {

@@ -134,15 +134,16 @@ fn v2_schema_migrates_clone_id_column() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    let has_clone: i64 = store
+    let columns: i64 = store
         .conn
         .query_row(
-            "select count(*) from pragma_table_info('entries') where name='clone_id'",
+            "select count(*) from pragma_table_info('entries')
+             where name in ('clone_id', 'raw_path')",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(has_clone, 1);
+    assert_eq!(columns, 2);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

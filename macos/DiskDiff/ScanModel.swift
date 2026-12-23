@@ -67,6 +67,14 @@ final class ScanModel: ObservableObject {
     private var lastComplete = false
     var cancelRequested = false
     private var publishedOnce = false
+    /// Bounded engine→main handoff: at most four batches wait on main.
+    private let deliverySlots = DispatchSemaphore(value: 4)
+    /// Persisted-filter query cache (keyed by snapshot + filter state).
+    var queryCacheKey: String?
+    var queryCacheRows: [EntryRow]?
+    var queryCacheTotal = 0
+    /// Rows moved to Trash in this session, excluded from re-queried results.
+    var removedRowIDs: Set<String> = []
     /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
     var confirmTrash: ((Int) -> Bool)?
 
@@ -168,6 +176,10 @@ final class ScanModel: ObservableObject {
         runId = 0
         lastComplete = false
         publishedOnce = false
+        queryCacheKey = nil
+        queryCacheRows = nil
+        queryCacheTotal = 0
+        removedRowIDs = []
         hasScanned = false
         scannedAt = nil
     }
@@ -265,7 +277,13 @@ final class ScanModel: ObservableObject {
                 )
             )
         }
+        // Bound queued batches: the engine worker waits for main to drain
+        // when four batches are already in flight (backpressure, not unbounded
+        // main-queue growth).
+        deliverySlots.wait()
+        let slots = deliverySlots
         DispatchQueue.main.async { [weak self] in
+            defer { slots.signal() }
             guard let self else { return }
             self.pending.append(contentsOf: batch)
             self.entries += UInt64(count)

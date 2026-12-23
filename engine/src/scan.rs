@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
 use crate::mounts;
+use crate::util::home_dir;
 
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
@@ -153,6 +154,34 @@ fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, d
     }
 }
 
+/// Case-insensitive `/Users/<component>` extraction.
+fn users_component(path: &[u8]) -> Option<&[u8]> {
+    if path.len() < 7 || !path[..7].eq_ignore_ascii_case(b"/Users/") {
+        return None;
+    }
+    let rest = &path[7..];
+    let end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+    (end > 0).then_some(&rest[..end])
+}
+
+fn is_or_under_ci(path: &[u8], prefix: &[u8]) -> bool {
+    path.len() >= prefix.len()
+        && path[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && (path.len() == prefix.len() || path[prefix.len()] == b'/')
+}
+
+/// FR-013/Q18: details of other users' home directories (and root's) are
+/// never streamed or recorded; their bytes remain in the unlabeled totals.
+fn is_other_users_path(path: &[u8], home: &[u8]) -> bool {
+    if let Some(user) = users_component(path) {
+        return match users_component(home) {
+            Some(current) => !user.eq_ignore_ascii_case(current),
+            None => true,
+        };
+    }
+    is_or_under_ci(path, b"/var/root") || is_or_under_ci(path, b"/private/var/root")
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panicked worker must not poison the rest of the scan.
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -194,10 +223,18 @@ struct Worker<'a> {
     slow_threshold_ms: u64,
     prune_mounts: bool,
     root: PathBuf,
+    home: &'static [u8],
 }
 
 impl Worker<'_> {
+    fn record_issue(&self, path: &std::path::Path, detail: String) {
+        if !is_other_users_path(path.as_os_str().as_bytes(), self.home) {
+            record_issue(self.issues, path, detail);
+        }
+    }
+
     fn handle(&self, e: Entry, parent_dev: u64) {
+        let hidden = is_other_users_path(&e.path, self.home);
         let counters = self.counters;
         counters.entries.fetch_add(1, Ordering::Relaxed);
         counters
@@ -250,7 +287,9 @@ impl Worker<'_> {
                 counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
                 // Still stream the mount point itself: the counters above
                 // include it, so the streamed rows must too.
-                let _ = self.tx.send(e);
+                if !hidden {
+                    let _ = self.tx.send(e);
+                }
                 return;
             }
             let path = PathBuf::from(OsStr::from_bytes(&e.path));
@@ -262,14 +301,16 @@ impl Worker<'_> {
         }
         // The consumer callback runs on the emitter thread; this only blocks
         // on channel backpressure, never while holding an engine lock.
-        let _ = self.tx.send(e);
+        if !hidden {
+            let _ = self.tx.send(e);
+        }
     }
 
     fn note_slow(&self, dir: &std::path::Path, started: Instant) {
         let elapsed = started.elapsed().as_millis() as u64;
         if elapsed >= self.slow_threshold_ms {
             self.counters.slow_dirs.fetch_add(1, Ordering::Relaxed);
-            record_issue(self.issues, dir, format!("slow directory: {elapsed} ms"));
+            self.record_issue(dir, format!("slow directory: {elapsed} ms"));
         }
     }
 
@@ -304,7 +345,7 @@ impl Worker<'_> {
                 if skipped.iter().any(|s| dir.starts_with(s)) {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
                     drop(skipped);
-                    record_issue(self.issues, &dir, "skipped by user".to_string());
+                    self.record_issue(&dir, "skipped by user".to_string());
                     continue;
                 }
             }
@@ -341,7 +382,7 @@ impl Worker<'_> {
                         }
                         if out.stopped {
                             self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                            record_issue(self.issues, &dir, "skipped by user".to_string());
+                            self.record_issue(&dir, "skipped by user".to_string());
                         }
                         self.note_slow(&dir, dir_started);
                         continue;
@@ -353,7 +394,7 @@ impl Worker<'_> {
                         self.counters
                             .unreadable
                             .fetch_add(1 + out.malformed, Ordering::Relaxed);
-                        record_issue(self.issues, &dir, format!("bulk: {err}"));
+                        self.record_issue(&dir, format!("bulk: {err}"));
                         continue;
                     }
                 }
@@ -368,14 +409,14 @@ impl Worker<'_> {
                     .unwrap_or(false)
             {
                 self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                record_issue(self.issues, &dir, "not a directory when opened".to_string());
+                self.record_issue(&dir, "not a directory when opened".to_string());
                 continue;
             }
             let rd = match fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(e) => {
                     self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                    record_issue(self.issues, &dir, e.to_string());
+                    self.record_issue(&dir, e.to_string());
                     continue;
                 }
             };
@@ -388,14 +429,14 @@ impl Worker<'_> {
                     .any(|skipped| dir.starts_with(skipped))
                 {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                    record_issue(self.issues, &dir, "skipped by user".to_string());
+                    self.record_issue(&dir, "skipped by user".to_string());
                     break;
                 }
                 let child = match dirent {
                     Ok(d) => d.path(),
                     Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                        record_issue(self.issues, &dir, e.to_string());
+                        self.record_issue(&dir, e.to_string());
                         continue;
                     }
                 };
@@ -404,7 +445,7 @@ impl Worker<'_> {
                     Ok(md) => md,
                     Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
-                        record_issue(self.issues, &child, e.to_string());
+                        self.record_issue(&child, e.to_string());
                         continue;
                     }
                 };
@@ -484,6 +525,7 @@ where
         let skip = Arc::clone(&skip);
         let prune = opts.prune_mounts;
         let root = root_path.clone();
+        let home = home_dir().as_bytes();
         let slow_threshold_ms = if opts.slow_threshold_ms == 0 {
             1000
         } else {
@@ -502,6 +544,7 @@ where
                 slow_threshold_ms,
                 prune_mounts: prune,
                 root,
+                home,
             };
             worker.run();
         }));

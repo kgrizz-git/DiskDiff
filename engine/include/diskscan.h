@@ -71,6 +71,32 @@ typedef struct {
  * Do NOT call diskscan_scan_wait/free from inside it. Must not be NULL. */
 typedef int (*DiskBatchCb)(const DiskEntry *entries, size_t n, void *user);
 
+/* Filtered query over a persisted snapshot's individual entries.
+ * Strings are NUL-terminated UTF-8. Callback receives at most one sorted
+ * batch of the top `limit` matches (0 = 20000); `out_total` gets all matches.
+ * Return 0 on success, -1 bad args/callback abort, -2 non-UTF-8, -3 store error. */
+typedef struct {
+    const char *db_path;
+    const char *root;
+    const char *extension;  /* NULL/empty = any */
+    const char *name;       /* NULL/empty = any; case-insensitive substring */
+    uint64_t snapshot_id;
+    uint64_t size_floor;    /* > floor (0 = none) */
+    int64_t created_cutoff_ns;  /* 0 = any; createdStamp >= cutoff */
+    int64_t modified_cutoff_ns; /* 0 = any; mtime >= cutoff */
+    int32_t kind_filter;    /* 0 = all, 1 = files, 2 = folders */
+    int32_t show_metadata;  /* non-zero = show metadata junk */
+    int32_t show_likely_junk;
+    int32_t size_basis;     /* 0 = on disk, 1 = logical */
+    int32_t sort_order;     /* 0 = size, 1 = created, 2 = modified (desc) */
+    int32_t max_depth;      /* 0 = any */
+    uint32_t limit;         /* 0 = 20000 */
+    uint32_t reserved;
+} DiskQueryOptions;
+
+int diskscan_query_entries(const DiskQueryOptions *opts, DiskBatchCb cb,
+                           void *user, uint64_t *out_total);
+
 /* Opaque scan handle. */
 typedef struct ScanHandle ScanHandle;
 
@@ -119,6 +145,14 @@ void diskscan_store_close(StoreHandle *handle);
 int diskscan_log_trash(StoreHandle *handle, const char *path,
                        const char *trash_path, uint64_t bytes,
                        const char *rule, const char *restore_status);
+/* Write the audit row before moving (returns its id > 0) so a crash cannot
+ * leave a Trash move unaudited. -1 bad args, -3 store error. */
+int64_t diskscan_begin_trash(StoreHandle *handle, const char *path,
+                             uint64_t bytes, const char *rule);
+/* Finalize a pending audit row after the move. 0 ok, -1 bad args, -3 error,
+ * -4 row missing. */
+int diskscan_finish_trash(StoreHandle *handle, int64_t id,
+                          const char *trash_path, const char *restore_status);
 /* Acknowledge a complete snapshot as a baseline. `notes` may be NULL.
  * 0 ok, -1 bad args, -2 non-UTF-8 notes, -3 store error, -4 incomplete
  * snapshot, -5 not found. */
@@ -144,6 +178,12 @@ int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 #if defined(__LP64__) || defined(_LP64)
 DISKSCAN_STATIC_ASSERT(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskStats) == 160, "DiskStats layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskQueryOptions) == 96, "DiskQueryOptions layout drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, snapshot_id) == 32, "DiskQueryOptions.snapshot_id offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, size_floor) == 40, "DiskQueryOptions.size_floor offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, created_cutoff_ns) == 48, "DiskQueryOptions.created offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, kind_filter) == 64, "DiskQueryOptions.kind offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, limit) == 88, "DiskQueryOptions.limit offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");

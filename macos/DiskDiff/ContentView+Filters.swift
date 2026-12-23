@@ -68,7 +68,9 @@ extension ContentView {
                 .help("Show caches, node_modules, build output")
             Spacer()
             Text(
-                "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
+                model.hasStoredFilterQuery
+                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching (saved results)"
+                    : "Top \(model.displayRows.count) of \(model.filteredTotal) matching in "
                     + "\(model.mergedRows.count) loaded (cap \(ScanModel.rowCap))"
             )
             .font(.system(size: 11, design: .monospaced))
