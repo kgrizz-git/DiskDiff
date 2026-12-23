@@ -109,18 +109,25 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     con.execute_batch(
         "create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
-         size_ondisk integer, birth integer, mtime integer, raw_path blob);",
+         size_ondisk integer, birth integer, mtime integer, raw_path blob,
+         birth_ns integer, mtime_ns integer);",
     )
     .unwrap();
     con.execute(
         "insert into entries values(1, '/tmp/a\u{200B}\u{200B}b', 'file', 1, 2, 0, 1,
-         2048, 4096, 0, 1700000000, null)",
+         2048, 4096, 0, 1700000000, null, null, null)",
         [],
     )
     .unwrap();
     con.execute(
         "insert into entries values(1, '/tmp/bad\u{FFFD}\u{200B}[0123456789abcdef]',
-         'file', 1, 3, 0, 1, 2048, 4096, 0, 1700000000, null)",
+         'file', 1, 3, 0, 1, 2048, 4096, 0, 1700000000, null, null, null)",
+        [],
+    )
+    .unwrap();
+    con.execute(
+        "insert into entries values(2, '/Users/definitely-other-user-xyz/file', 'file',
+         1, 4, 0, 1, 2048, 4096, 0, 1700000000, null, null, null)",
         [],
     )
     .unwrap();
@@ -128,6 +135,10 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     assert_eq!(rc, 0);
     assert_eq!(total, 1);
     assert_eq!(rows[0].path, "/tmp/a\u{200B}b".as_bytes());
+    let (rows, total, rc) = query(&db, "/", 2, DiskQueryOptions::default());
+    assert_eq!(rc, 0);
+    assert_eq!(total, 0);
+    assert!(rows.is_empty());
     fs::remove_dir_all(&db_dir).unwrap();
 }
 

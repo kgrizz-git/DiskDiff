@@ -175,24 +175,26 @@ extension ScanModel {
         runtime.attemptKey = key
         let request = makeStoredQueryRequest()
         let work = DispatchWorkItem { [weak self] in
-            let result = Self.runStoredQuery(request)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.queryRuntime.attemptKey == key {
-                    self.queryRuntime.attemptKey = nil
+            guard let self, self.queryRuntime.attemptKey == key else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Self.runStoredQuery(request)
+                DispatchQueue.main.async {
+                    if self.queryRuntime.attemptKey == key {
+                        self.queryRuntime.attemptKey = nil
+                    }
+                    guard self.activeQueryKey == key else { return }
+                    if let result {
+                        self.queryCacheKey = key
+                        self.queryCacheRows = result.rows
+                        self.queryCacheTotal = result.total
+                        self.queryRuntime.failedKey = nil
+                    } else {
+                        self.queryCacheKey = nil
+                        self.queryCacheRows = nil
+                        self.queryRuntime.failedKey = key
+                    }
+                    self.queryRevision += 1
                 }
-                guard self.activeQueryKey == key else { return }
-                if let result {
-                    self.queryCacheKey = key
-                    self.queryCacheRows = result.rows
-                    self.queryCacheTotal = result.total
-                    self.queryRuntime.failedKey = nil
-                } else {
-                    self.queryCacheKey = nil
-                    self.queryCacheRows = nil
-                    self.queryRuntime.failedKey = key
-                }
-                self.queryRevision += 1
             }
         }
         runtime.work?.cancel()

@@ -77,6 +77,8 @@ final class ScanModel: ObservableObject {
     let queryRuntime = QueryRuntime()
     /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
     var confirmTrash: ((Int) -> Bool)?
+    /// Prevents overlapping Trash prompts/moves for async subtree checks.
+    var isTrashing = false
 
     var complete: Bool { lastComplete }
 

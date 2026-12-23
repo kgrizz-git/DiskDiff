@@ -47,9 +47,10 @@ extension ScanModel {
 
     func trash(selection: Set<String>) {
         // The table's Delete handler and the footer button share this guard.
-        guard !running else { return }
+        guard !running, !isTrashing else { return }
         let victims = knownRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
+        isTrashing = true
         if victims.contains(where: \.isDir) {
             // Subtree protection can walk large trees; keep it off main.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -67,22 +68,61 @@ extension ScanModel {
     }
 
     private func finishTrashPrompt(allowed: [EntryRow], protectedCount: Int) {
-        guard !running else { return }
+        guard !running else {
+            isTrashing = false
+            return
+        }
         guard !allowed.isEmpty else {
+            isTrashing = false
             trashMessage =
                 "Nothing to trash: all \(protectedCount) selected item(s) are protected."
             return
         }
-        guard confirm(confirmation(for: allowed, protected: protectedCount)) else { return }
-        // The audit store must be reachable before anything moves; an audit
-        // row is written before each move and finalized after it.
-        guard let store = openStore() else {
+        guard confirm(confirmation(for: allowed, protected: protectedCount)) else {
+            isTrashing = false
+            return
+        }
+        if !allowed.contains(where: \.isDir) {
+            finishSimpleTrash(allowed)
+            return
+        }
+        // Revalidate subtrees off main after the confirmation dialog (the
+        // folder contents can change while the prompt is open), then move.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let recheck = Self.partition(allowed)
+            let store = Self.openStore()
+            let hasStore = store != nil
+            var outcome = MoveOutcome()
+            if let store {
+                outcome = Self.moveAll(recheck.allowed, store: store)
+                diskscan_store_close(store)
+            }
+            var failures = outcome.failures
+            for item in recheck.protectedItems {
+                failures.append("\(item.name): now protected, left in place")
+            }
+            DispatchQueue.main.async {
+                self.isTrashing = false
+                guard hasStore else {
+                    self.trashMessage = "Trash cancelled: the audit database is unavailable."
+                    return
+                }
+                self.removeMoved(outcome.moved, movedRows: outcome.movedRows)
+                self.report(moved: outcome.moved.count, failures: failures)
+            }
+        }
+    }
+
+    private func finishSimpleTrash(_ allowed: [EntryRow]) {
+        guard let store = Self.openStore() else {
+            isTrashing = false
             trashMessage = "Trash cancelled: the audit database is unavailable."
             return
         }
         defer { diskscan_store_close(store) }
-
-        let outcome = moveAll(allowed, store: store)
+        let outcome = Self.moveAll(allowed, store: store)
+        isTrashing = false
         removeMoved(outcome.moved, movedRows: outcome.movedRows)
         report(moved: outcome.moved.count, failures: outcome.failures)
     }
@@ -123,7 +163,7 @@ extension ScanModel {
         var failures: [String] = []
     }
 
-    func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
+    static func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
         var outcome = MoveOutcome()
         for victim in allowed {
             // The path or a parent may have changed while confirming; the
@@ -133,7 +173,7 @@ extension ScanModel {
                 continue
             }
             // Audit row first: a crash after trashItem still leaves a record.
-            let auditID = beginTrash(victim, store: store)
+            let auditID = Self.beginTrash(victim, store: store)
             guard auditID > 0 else {
                 outcome.failures.append("audit log unavailable for \(victim.name); left in place")
                 continue
@@ -145,13 +185,13 @@ extension ScanModel {
                 )
                 outcome.moved.insert(victim.id)
                 outcome.movedRows.append(victim)
-                if !finishTrash(
+                if !Self.finishTrash(
                     auditID, trashPath: resulting?.path ?? "", restoreStatus: "pending", store: store
                 ) {
                     outcome.failures.append("audit finalize failed for \(victim.name)")
                 }
             } catch {
-                _ = finishTrash(auditID, trashPath: "", restoreStatus: "not moved", store: store)
+                _ = Self.finishTrash(auditID, trashPath: "", restoreStatus: "not moved", store: store)
                 outcome.failures.append("\(victim.name): \(error.localizedDescription)")
             }
         }
@@ -168,7 +208,7 @@ extension ScanModel {
     }
 
     /// Opens the audit store once per batch; nil if unavailable.
-    func openStore() -> OpaquePointer? {
+    static func openStore() -> OpaquePointer? {
         var store: OpaquePointer?
         guard diskscan_store_open(Self.storeURL.path, &store) == 0 else { return nil }
         return store
@@ -203,7 +243,7 @@ extension ScanModel {
         queryRuntime.failedKey = nil
     }
 
-    func beginTrash(_ row: EntryRow, store: OpaquePointer) -> Int64 {
+    static func beginTrash(_ row: EntryRow, store: OpaquePointer) -> Int64 {
         row.auditPath.withCString { pathC in
             "user-confirmed".withCString { ruleC in
                 diskscan_begin_trash(store, pathC, row.ondisk, ruleC)
@@ -211,7 +251,7 @@ extension ScanModel {
         }
     }
 
-    func finishTrash(
+    static func finishTrash(
         _ id: Int64, trashPath: String, restoreStatus: String, store: OpaquePointer
     ) -> Bool {
         let result: Int32 = trashPath.withCString { trashC in

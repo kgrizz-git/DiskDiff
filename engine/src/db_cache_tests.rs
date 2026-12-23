@@ -138,12 +138,12 @@ fn v2_schema_migrates_clone_id_column() {
         .conn
         .query_row(
             "select count(*) from pragma_table_info('entries')
-             where name in ('clone_id', 'raw_path')",
+             where name in ('clone_id', 'raw_path', 'birth_ns', 'mtime_ns')",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(columns, 2);
+    assert_eq!(columns, 4);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

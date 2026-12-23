@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
 use crate::rules;
+use crate::util::home_dir;
 
 enum QueryError {
     BadArg,
@@ -150,8 +151,8 @@ fn kind_of(text: &str) -> Kind {
 struct ParsedRow {
     path: Vec<u8>,
     entry: Entry,
-    birth: i64,
-    mtime: i64,
+    birth_ns: i64,
+    mtime_ns: i64,
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
@@ -166,6 +167,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     let ondisk: i64 = r.get(8)?;
     let birth: i64 = r.get(9)?;
     let mtime: i64 = r.get(10)?;
+    let birth_ns: Option<i64> = r.get(11)?;
+    let mtime_ns: Option<i64> = r.get(12)?;
     let path = match raw.filter(|p| !p.is_empty()) {
         Some(raw_path) => raw_path,
         None => match decode_encoded_path(&encoded) {
@@ -173,6 +176,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
             None => return Ok(None),
         },
     };
+    let birth_ns = birth_ns
+        .filter(|ns| *ns != 0)
+        .unwrap_or(birth.max(0) * 1_000_000_000);
+    let mtime_ns = mtime_ns
+        .filter(|ns| *ns != 0)
+        .unwrap_or(mtime.max(0) * 1_000_000_000);
     let entry = Entry {
         path: path.clone(),
         dev: dev.max(0) as u64,
@@ -182,8 +191,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
         nlink: nlink.max(0) as u64,
         size_logical: logical.max(0) as u64,
         size_ondisk: ondisk.max(0) as u64,
-        birth_ns: birth.max(0) as u64 * 1_000_000_000,
-        mtime_ns: mtime.max(0) as u64 * 1_000_000_000,
+        birth_ns: birth_ns.max(0) as u64,
+        mtime_ns: mtime_ns.max(0) as u64,
         ctime_ns: 0,
         dataless: false,
         sparse: false,
@@ -192,8 +201,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     Ok(Some(ParsedRow {
         path,
         entry,
-        birth,
-        mtime,
+        birth_ns,
+        mtime_ns,
     }))
 }
 
@@ -215,7 +224,7 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
     let mut stmt = conn.prepare(
         "select raw_path, path, kind, dev, ino, clone_id,
-                nlink, size_logical, size_ondisk, birth, mtime
+                nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
          from entries where snapshot_id=?1",
     )?;
     let mut rows = stmt.query([opts.snapshot_id as i64])?;
@@ -229,34 +238,34 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         .to_lowercase();
     let wanted_name = name_filter.to_lowercase();
     let root_bytes = root.as_bytes();
+    let home = home_dir().as_bytes();
     let mut total = 0u64;
     let mut heap: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
     while let Some(r) = rows.next()? {
         let Some(ParsedRow {
             path,
             entry,
-            birth,
-            mtime,
+            birth_ns,
+            mtime_ns,
         }) = row(r)?
         else {
             continue;
         };
+        if rules::is_other_users_path(&path, home) {
+            continue;
+        }
         if excluded.iter().any(|p| is_or_under(&path, p)) {
             continue;
         }
-        let created = if birth > 0 { birth } else { mtime };
+        let created = if birth_ns > 0 { birth_ns } else { mtime_ns };
         let is_dir = entry.kind == Kind::Dir;
         if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
             continue;
         }
-        if opts.created_cutoff_ns != 0
-            && created.saturating_mul(1_000_000_000) < opts.created_cutoff_ns
-        {
+        if opts.created_cutoff_ns != 0 && created < opts.created_cutoff_ns {
             continue;
         }
-        if opts.modified_cutoff_ns != 0
-            && mtime.saturating_mul(1_000_000_000) < opts.modified_cutoff_ns
-        {
+        if opts.modified_cutoff_ns != 0 && mtime_ns < opts.modified_cutoff_ns {
             continue;
         }
         let size_value = if opts.size_basis == 1 {
@@ -290,7 +299,7 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         total += 1;
         let key = match opts.sort_order {
             1 => created,
-            2 => mtime,
+            2 => mtime_ns,
             _ => size_value as i64,
         };
         if heap.len() >= limit {

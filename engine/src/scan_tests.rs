@@ -19,6 +19,11 @@ fn other_users_paths_are_hidden_from_details() {
     assert!(!is_other_users_path(b"/Users/alice/Documents/a", home));
     assert!(!is_other_users_path(b"/Users", home));
     assert!(!is_other_users_path(b"/Volumes/Ext/file", home));
+    assert!(is_other_users_path(
+        b"/System/Volumes/Data/private/var/root/file",
+        home
+    ));
+    assert!(is_other_users_path(b"/Users/Shared", home));
     assert!(is_other_users_path(b"/private/var/root/a", home));
     assert!(is_other_users_path(b"/var/root", home));
 }

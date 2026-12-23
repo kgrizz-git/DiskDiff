@@ -219,6 +219,8 @@ impl<'a> SnapshotWriter<'a> {
                         Option::<String>::None,
                         e.clone_id as i64,
                         e.path.as_slice(),
+                        e.birth_ns as i64,
+                        e.mtime_ns as i64,
                     ])?;
                     self.written += 1;
                 }

@@ -173,15 +173,23 @@ pub fn normalize_lexical(path: &str) -> String {
     }
 }
 
-/// `/etc`, `/var`, `/tmp` are firmlink aliases of `/private/...`.
+/// `/etc`, `/var`, `/tmp` are firmlink aliases of `/private/...`; the Data
+/// volume (when addressed by its mount point) aliases the firmlinked root.
 fn canonical_alias(path: &str) -> String {
+    let unmounted = if path == "/System/Volumes/Data" {
+        "/".to_string()
+    } else if let Some(rest) = path.strip_prefix("/System/Volumes/Data/") {
+        format!("/{rest}")
+    } else {
+        path.to_string()
+    };
     for alias in ["etc", "var", "tmp"] {
         let prefix = format!("/{alias}");
-        if path == prefix || path.starts_with(&format!("{prefix}/")) {
-            return format!("/private{path}");
+        if unmounted == prefix || unmounted.starts_with(&format!("{prefix}/")) {
+            return format!("/private{unmounted}");
         }
     }
-    path.to_string()
+    unmounted
 }
 
 /// Case-insensitive `/Users/<component>` extraction (also the Data-volume
@@ -215,7 +223,10 @@ pub fn is_other_users_path(path: &[u8], home: &[u8]) -> bool {
             None => true,
         };
     }
-    is_or_under_ci(path, b"/var/root") || is_or_under_ci(path, b"/private/var/root")
+    is_or_under_ci(path, b"/var/root")
+        || is_or_under_ci(path, b"/private/var/root")
+        || is_or_under_ci(path, b"/System/Volumes/Data/private/var/root")
+        || is_or_under_ci(path, b"/System/Volumes/Data/var/root")
 }
 
 /// FR-043 action-layer protection on the full path: sealed system locations,
@@ -404,6 +415,26 @@ mod tests {
         // Lexical traversal, firmlink aliases and relative paths cannot bypass.
         assert!(trash_path_denylisted(
             "/Users/me/../other/file",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/System/Volumes/Data/Users/other/file",
+            Kind::File,
+            home
+        ));
+        assert!(!trash_path_denylisted(
+            "/System/Volumes/Data/Users/me/file",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/System/Volumes/Data/private/var/root/x",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/System/Volumes/Data/var/root/x",
             Kind::File,
             home
         ));
