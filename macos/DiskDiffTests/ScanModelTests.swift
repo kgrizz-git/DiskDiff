@@ -45,6 +45,14 @@ final class ScanModelTests: XCTestCase {
         XCTAssertFalse(model.running)
     }
 
+    func testStartIgnoredWhileTrashing() {
+        let model = ScanModel()
+        model.isTrashing = true
+        model.start(root: NSHomeDirectory())
+        XCTAssertFalse(model.running)
+        XCTAssertEqual(model.status, "idle")
+    }
+
     private func waitForSavedQuery(_ model: ScanModel, timeout: TimeInterval = 10) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

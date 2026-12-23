@@ -85,7 +85,7 @@ final class ScanModel: ObservableObject {
     // MARK: - Scan
 
     func start(root: String, onFinish: (() -> Void)? = nil) {
-        guard !running else { return }
+        guard !running, !isTrashing else { return }
         cancelRequested = false
         running = true
         status = "checking Time Machine destinations…"

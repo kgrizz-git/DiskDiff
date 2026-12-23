@@ -175,17 +175,26 @@ pub fn normalize_lexical(path: &str) -> String {
 
 /// `/etc`, `/var`, `/tmp` are firmlink aliases of `/private/...`; the Data
 /// volume (when addressed by its mount point) aliases the firmlinked root.
+fn strip_prefix_ci<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    if path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&path[prefix.len()..])
+    } else {
+        None
+    }
+}
+
 fn canonical_alias(path: &str) -> String {
-    let unmounted = if path == "/System/Volumes/Data" {
+    let unmounted = if path.eq_ignore_ascii_case("/System/Volumes/Data") {
         "/".to_string()
-    } else if let Some(rest) = path.strip_prefix("/System/Volumes/Data/") {
+    } else if let Some(rest) = strip_prefix_ci(path, "/System/Volumes/Data/") {
         format!("/{rest}")
     } else {
         path.to_string()
     };
+    let lower = unmounted.to_ascii_lowercase();
     for alias in ["etc", "var", "tmp"] {
         let prefix = format!("/{alias}");
-        if unmounted == prefix || unmounted.starts_with(&format!("{prefix}/")) {
+        if lower == prefix || lower.starts_with(&format!("{prefix}/")) {
             return format!("/private{unmounted}");
         }
     }
@@ -425,6 +434,11 @@ mod tests {
         ));
         assert!(!trash_path_denylisted(
             "/System/Volumes/Data/Users/me/file",
+            Kind::File,
+            home
+        ));
+        assert!(trash_path_denylisted(
+            "/system/volumes/data/users/other/file",
             Kind::File,
             home
         ));

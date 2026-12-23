@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -95,6 +95,10 @@ alter table entries add column clone_id integer;
 /// v4: lossless raw path bytes for persisted filter queries and actions.
 pub const SCHEMA_V4: &str = r#"
 alter table entries add column raw_path blob;
+"#;
+
+/// v5: exact nanosecond birth/mtime for persisted filter cutoffs and sorts.
+pub const SCHEMA_V5: &str = r#"
 alter table entries add column birth_ns integer;
 alter table entries add column mtime_ns integer;
 "#;

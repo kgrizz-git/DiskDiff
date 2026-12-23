@@ -113,6 +113,54 @@ fn clone_group_spanning_the_floor_counts_once() {
 }
 
 #[test]
+fn v4_schema_migrates_ns_columns() {
+    let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tmp/engine-tests")
+        .join(format!("v4-migrate-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("index.sqlite3");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    {
+        let con = rusqlite::Connection::open(&path).unwrap();
+        con.execute_batch(crate::schema::SCHEMA_V1).unwrap();
+        con.execute_batch(crate::schema::SCHEMA_V2).unwrap();
+        con.execute_batch(crate::schema::SCHEMA_V3).unwrap();
+        con.execute_batch(crate::schema::SCHEMA_V4).unwrap();
+        con.pragma_update(None, "user_version", 4).unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    let version: i64 = store
+        .conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let columns: i64 = store
+        .conn
+        .query_row(
+            "select count(*) from pragma_table_info('entries')
+             where name in ('birth_ns', 'mtime_ns')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 2);
+    // The migrated 27-column insert path works for a real writer seal.
+    let run = store.begin_scan_run("c1", "v", "[]", 1).unwrap();
+    let snap = store
+        .insert_snapshot(run, "c1", 1, true, "v", "[]")
+        .unwrap();
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[clone_entry("/big", 1, 0, 20 << 20)])
+        .unwrap();
+    let sealed = w.seal().unwrap();
+    assert_eq!(sealed.entry_rows, 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn v2_schema_migrates_clone_id_column() {
     let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
