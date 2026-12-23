@@ -1,13 +1,16 @@
 # DiskDiff
 
-Last reviewed: 2026-12-18
+Last reviewed: 2026-12-23
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
-> **Status: very early — not for public use yet.** There is no code, no build, no release, and no binary. The design spec was signed off on 2026-12-18; no phase has started. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
+> **Status: very early — not for public use yet.** Phase-1A engine + macOS app code exists on `phase-1a-impl` (PR #10), but there is no release or binary yet; remaining 1A work is tracked in `plans/phase-1a-scan-foundation.md`. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
 
 ## Where things stand
 
+- `engine/` — Rust scan engine + C ABI (`cargo test --workspace`, `cargo llvm-cov --workspace --fail-under-lines 85`)
+- `macos/` — SwiftUI app (`macos/project.yml`; generated `DiskDiff.xcodeproj`)
+- `AGENTS.md` — working rules, build/test commands, and repo conventions
 - `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` — design spec (signed off 2026-12-18)
 - `dev-docs/DECISIONS.md` — the 21 decided product questions + later adjudications (incl. D1: Graphite Instrument design direction, D2: MIT license)
 - `dev-docs/brainstorms/` — the research brainstorms + the visual design directions
@@ -18,8 +21,8 @@ Last reviewed: 2026-12-18
 
 Prerequisites (macOS):
 
-- **Xcode** (latest stable) and the Rust toolchain (`rustup`, cargo, rustfmt — verified on the maintainer's machine).
-- **SwiftLint and SwiftFormat are NOT installed by default** — the install mechanism and version pinning are decided at repo setup / Phase 1 (tracked in `plans/phase-1a-scan-foundation.md`); CI enforces them from the slow lane once macOS source lands.
+- **Xcode** (latest stable) and the Rust toolchain (`rustup`, cargo, rustfmt, clippy — verified on the maintainer's machine).
+- **SwiftLint and SwiftFormat** — CI's slow lane pins versions and checksums; install matching versions locally for the lint gates.
 - **pre-commit** (`pip install pre-commit`) — the hooks are the local gate; CI mirrors them.
 - **gitleaks** (`brew install gitleaks`) — the secret-scan hook runs it directly; CI installs a pinned copy on the fast lane.
 
@@ -28,7 +31,21 @@ pre-commit install          # one-time
 pre-commit run --all-files  # run every hook against the tree
 ```
 
-Build and test commands arrive with Phase-1 code — the crate/app names are decided in `plans/phase-1a-scan-foundation.md`, and AGENTS.md records them there. The CI slow lane activates automatically **for the layout Phase-1A defines**: a **root-level `Cargo.toml`** turns on the Rust jobs, and an **`.xcodeproj`/`.xcworkspace` bundle sitting at most three directory levels below the repo root** (i.e. `App.xcodeproj`, `macos/App.xcodeproj`, or `macos/ui/App.xcodeproj`) turns on the Xcode jobs — if that phase chooses a layout outside those bounds, it updates the guards there. No placeholder commands here.
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo llvm-cov --workspace --fail-under-lines 85
+```
+
+```bash
+cd macos && xcodegen generate   # after editing project.yml
+xcodebuild test -scheme DiskDiff -destination 'platform=macOS'
+swiftlint lint --strict
+swiftformat --lint .
+```
+
+The CI slow lane activates from the checked-in layout: a root-level `Cargo.toml` enables the Rust jobs and `macos/DiskDiff.xcodeproj` enables the Xcode jobs.
 
 ## Working in this repo
 

@@ -165,5 +165,6 @@ final class ByteFormatTests: XCTestCase {
         XCTAssertFalse(ByteFormat.string(0).isEmpty)
         XCTAssertNotEqual(ByteFormat.string(1024), ByteFormat.string(0))
         XCTAssertEqual(ByteFormat.string(1 << 20), ByteFormat.string(1 << 20))
+        XCTAssertFalse(ByteFormat.string(UInt64.max).isEmpty)
     }
 }

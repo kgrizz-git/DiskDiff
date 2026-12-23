@@ -109,7 +109,8 @@ extension ContentView {
             "files": "Regular files only; directories, symlinks and other kinds excluded.",
             "folders": "Directories, including mount points (not descended).",
             "logical": "Sum of st_size; inspectable per row.",
-            "on disk": "st_blocks × 512 (bulk DATAALLOCSIZE on exFAT); hardlinked inodes once.",
+            "on disk": "Physical footprint: st_blocks × 512 (bulk DATAALLOCSIZE on exFAT); "
+                + "hardlinks once and APFS clone groups once.",
             "time": "Wall time of the last scan."
         ]
     }

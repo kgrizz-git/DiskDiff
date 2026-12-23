@@ -46,6 +46,4 @@ extension ScanModel {
         }
         return out
     }
-
-    // Skip the selected subtrees while the scan runs (FR-006).
 }

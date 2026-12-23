@@ -89,6 +89,55 @@ final class TimeMachineTests: XCTestCase {
         )
     }
 
+    func testSymlinkRootAndFolderDestinationsAreRefused() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTM-\(UUID().uuidString)")
+        let target = base.appendingPathComponent("target", isDirectory: true)
+        let backupDb = target.appendingPathComponent("BACKUPS.BACKUPDB", isDirectory: true)
+        let link = base.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: backupDb, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let saved = ScanModel.cachedTimeMachineDestinations
+        defer { ScanModel.cachedTimeMachineDestinations = saved }
+        ScanModel.cachedTimeMachineDestinations = []
+        XCTAssertEqual(
+            ScanModel.timeMachineReason(for: link.path), "Time Machine destination volume"
+        )
+
+        let dest = base.appendingPathComponent("TM", isDirectory: true)
+        let child = dest.appendingPathComponent("sub", isDirectory: true)
+        let sibling = base.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        for path in [dest.path, child.path, base.path] {
+            XCTAssertEqual(
+                ScanModel.timeMachineVolumeReason(
+                    volumePath: base.path, destinations: [dest.path], scanPath: path
+                ),
+                "Time Machine destination volume"
+            )
+        }
+        XCTAssertNil(
+            ScanModel.timeMachineVolumeReason(
+                volumePath: base.path, destinations: [dest.path], scanPath: sibling.path
+            )
+        )
+    }
+
+    func testSymlinkRootOntoBackupBundleRefusesByComponent() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTM-\(UUID().uuidString)")
+        let bundle = base.appendingPathComponent("Mac.backupbundle", isDirectory: true)
+        let link = base.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: bundle)
+        defer { try? FileManager.default.removeItem(at: base) }
+        XCTAssertEqual(
+            ScanModel.timeMachineReason(for: link.path), "Time Machine backup location"
+        )
+    }
+
     func testBoundedWaitUsesMonotonicDeadline() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")

@@ -14,34 +14,46 @@ extension ScanModel {
         return base.appendingPathComponent("index.db")
     }
 
-    /// FR-052 (1A portion): refuse Time Machine destinations. Checks the path
-    /// chain and the volume root for backup databases or backup bundles.
+    /// FR-052 (1A portion): refuse Time Machine destinations. Checks the
+    /// resolved path chain, configured destinations, and marker children at
+    /// both the volume and scanned root.
     static func timeMachineReason(for root: String) -> String? {
-        for component in (root as NSString).pathComponents {
-            if component.hasSuffix(".backupbundle") || component == "Backups.backupdb" {
-                return "Time Machine backup location"
-            }
+        let resolved = URL(fileURLWithPath: root)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        if resolved.pathComponents.contains(where: isBackupMarkerName) {
+            return "Time Machine backup location"
         }
-        let url = URL(fileURLWithPath: root)
-        guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else {
+        guard let volume = try? resolved.resourceValues(forKeys: [.volumeURLKey]).volume else {
             return "Time Machine volume could not be verified"
         }
         return timeMachineVolumeReason(
-            volumePath: volume.path, destinations: timeMachineDestinationPaths()
+            volumePath: volume.path,
+            destinations: timeMachineDestinationPaths(),
+            scanPath: resolved.path
         )
     }
 
+    /// Backup-store marker names, matched case-insensitively.
+    static func isBackupMarkerName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower == "backups.backupdb" || lower.hasSuffix(".backupbundle")
+    }
+
     static func timeMachineVolumeReason(
-        volumePath: String, destinations: [String]?
+        volumePath: String, destinations: [String]?, scanPath: String? = nil
     ) -> String? {
         let normalized = normalizedPath(volumePath)
-        let matchesDestination = destinations?.contains(where: {
-            normalizedPath($0) == normalized
+        let scan = normalizedPath(scanPath ?? volumePath)
+        let matchesDestination = destinations?.contains(where: { destination in
+            let normalizedDestination = normalizedPath(destination)
+            return normalizedDestination == normalized
+                || pathOverlaps(scan, normalizedDestination)
         }) ?? false
         if matchesDestination {
             // APFS Time Machine volumes keep machine directories at the root
-            // with no backup store: match the configured destinations
-            // (queried off the main thread).
+            // with no backup store: match configured destinations (queried off
+            // the main thread), including folder destinations and ancestors.
             return "Time Machine destination volume"
         }
         // Marker checks still apply when tmutil knows other destinations (or
@@ -49,16 +61,29 @@ extension ScanModel {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: volumePath) else {
             return "Time Machine status could not be verified"
         }
-        let hasBackupDb = entries.contains("Backups.backupdb")
-        let hasBackupBundle = entries.contains { $0.hasSuffix(".backupbundle") }
-        if hasBackupDb || hasBackupBundle {
+        if entries.contains(where: isBackupMarkerName) {
             return "Time Machine destination volume"
+        }
+        if let scanPath, scanPath != volumePath {
+            let scanEntries = try? FileManager.default.contentsOfDirectory(atPath: scanPath)
+            if scanEntries?.contains(where: isBackupMarkerName) == true {
+                return "Time Machine destination volume"
+            }
         }
         // Unknown status is refused at any depth, not only at the volume root.
         if destinations == nil {
             return "Time Machine status could not be verified"
         }
         return nil
+    }
+
+    /// True when normalized absolute paths are equal or one contains the other.
+    static func pathOverlaps(_ first: String, _ second: String) -> Bool {
+        func isSameOrInside(_ child: String, _ parent: String) -> Bool {
+            if parent == "/" { return child.hasPrefix("/") }
+            return child == parent || child.hasPrefix(parent + "/")
+        }
+        return isSameOrInside(first, second) || isSameOrInside(second, first)
     }
 
     /// Standardized, symlink-resolved, case-folded path for comparison.

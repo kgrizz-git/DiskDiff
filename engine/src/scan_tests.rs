@@ -70,6 +70,31 @@ fn skip_set_prunes_a_subtree() {
 }
 
 #[test]
+fn skip_set_does_not_prune_prefix_sibling() {
+    use std::sync::atomic::AtomicBool;
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tmp/engine-tests")
+        .join("skip-sibling");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("Docs")).unwrap();
+    fs::create_dir_all(dir.join("Documents")).unwrap();
+    fs::write(dir.join("Docs/a"), b"x").unwrap();
+    fs::write(dir.join("Documents/b"), b"x").unwrap();
+    let skip = Arc::new(Mutex::new(HashSet::from([dir.join("Docs")])));
+    let opts = ScanOptions {
+        root: dir.clone(),
+        threads: 2,
+        prune_mounts: true,
+        slow_threshold_ms: 0,
+    };
+    let stats = scan_with_skip(&opts, Arc::new(AtomicBool::new(false)), skip, |_e| {});
+    assert!(stats.skipped_dirs >= 1);
+    // Docs and Documents plus Documents/b; nothing below Docs.
+    assert_eq!(stats.entries, 3);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn skipping_an_active_directory_counts_once() {
     use std::sync::atomic::AtomicBool;
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -119,9 +119,16 @@ pub fn trash_denylisted(name: &str, kind: Kind) -> bool {
         return true;
     }
     // In-flight downloads and live documents (FR-040).
-    if [".crdownload", ".partial", ".download", ".qb", ".parts"]
-        .iter()
-        .any(|suffix| lower.ends_with(suffix))
+    if [
+        ".crdownload",
+        ".partial",
+        ".download",
+        ".qb",
+        ".parts",
+        ".part",
+    ]
+    .iter()
+    .any(|suffix| lower.ends_with(suffix))
         || lower.starts_with(".~lock")
         || lower.starts_with("~$")
     {
@@ -377,6 +384,7 @@ mod tests {
         assert!(trash_denylisted("Photos.aplibrary", Kind::Dir));
         assert!(trash_denylisted("movie.mp4.crdownload", Kind::File));
         assert!(trash_denylisted("file.partial", Kind::File));
+        assert!(trash_denylisted("firefox.part", Kind::File));
         assert!(trash_denylisted(".~lock.report.docx", Kind::File));
         assert!(trash_denylisted("~$report.docx", Kind::File));
         assert!(trash_denylisted("Backups.backupdb", Kind::Dir));

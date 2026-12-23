@@ -36,7 +36,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 
 ## Remaining required work and recorded follow-ups
 
-- **Required 1A work (blocking exit):** checkpoint/resume, scan-state D1 conformance, and the <60 s full-scan timing gate.
+- **Required 1A work (blocking exit):** checkpoint/resume; scan-state D1 conformance (including NFR-004 ≥10,000-row virtualization + VoiceOver/keyboard parity — the current Top-500 display cap needs an explicit conformance decision); and the <60 s full-scan timing gate. Remaining 1A scope UI items: FR-014 cold-start snapshot reload/what's-new, FR-010 bundle collapse, and FR-029 content-kind/glob/custom-range UI filters.
 - **1B/master-plan follow-ups:** the IOKit volume picker, baseline export/import, and the explained TM per-volume opt-in.
 - **Recorded non-blocking follow-ups:**
 - App folder rows show the streamed directory value (0 by rule); descendant totals exist in `rollup_cache` and are not surfaced yet.
@@ -46,7 +46,10 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Mount-pruned scans record `mount-points-skipped:N` but not the individual mount paths.
 - Non-UTF-8 raw issue rows are stored in `scan_issues` (`kind='non_utf8_path'`) but not exposed through the issue query ABI yet.
 - Trash confirmation folder byte totals read 0 B until descendant totals are surfaced (directory rows carry zero size by rule).
-- Persisted snapshot totals omit hidden other-user aggregate bytes while live scan statistics include them; align when the snapshot read ABI lands.
+- Hidden other-user basis: persisted snapshot `total_ondisk` uses the scan physical total including hidden bytes, while `entry_count`/`total_logical`, folder rollups, and saved-query totals exclude hidden rows; align bases in 1B.
+- Folder `rollup_cache` attribution for clone/hardlink groups spanning the 10 MiB floor charges the sub-floor member's parent (group counted once; the large member's parent can undercount); align attribution when folder totals are surfaced.
+- `/Users/Shared` and other `/Users/<x>` homes are conservatively hidden as other-user details (safe direction; counts stay in aggregates); revisit documentation/exceptions in 1B.
+- Pending `<60 s` timing-gate risks: the emitter thread builds hex ids byte-by-byte plus two C classifier calls per entry, and main re-sorts capped 20k `rows`/`recentRows` on each flush; measure and optimize (lazy fields/heap caps) under the gate.
 - Pre-v4 snapshots decode valid UTF-8/U+200B encoded paths losslessly and skip unrecoverable non-UTF-8 old rows (new snapshots store raw_path); a historical backfill can be added if old snapshots are ever surfaced.
 - Retention's container key includes the scanned root (Q1 fallback), so many scanned roots each keep 2 full + 3 tail snapshots and can exceed the 2 GiB budget; replace with volume/container identity when the IOKit picker lands.
 - Trash protection refuses a folder whose subtree contains a protected descendant but reports only "protected", not which descendant blocked it.

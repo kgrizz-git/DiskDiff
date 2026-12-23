@@ -161,6 +161,13 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertEqual(model.filtered.count, 3)
     }
 
+    func testRelativeRequiresPathBoundary() {
+        XCTAssertEqual(EntryRow.relative(Array("/a/b".utf8), to: Array("/a".utf8)), Array("b".utf8))
+        XCTAssertEqual(
+            EntryRow.relative(Array("/ab/c".utf8), to: Array("/a".utf8)), Array("/ab/c".utf8)
+        )
+    }
+
     func testJunkIsRelativeToScanRoot() {
         let caches = "/r/Library/Caches"
         let inside = row("\(caches)/a/b.bin", ondisk: 1, root: caches)

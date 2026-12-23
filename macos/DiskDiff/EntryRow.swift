@@ -107,7 +107,8 @@ struct EntryRow: Identifiable, Equatable {
     /// Path relative to the scan root, as the engine classifies junk.
     static func relative(_ path: [UInt8], to root: [UInt8]) -> [UInt8] {
         let base = root.last == UInt8(ascii: "/") ? root.dropLast() : root[...]
-        guard !base.isEmpty, path.starts(with: base) else { return path }
+        guard !base.isEmpty, path.count >= base.count, path.starts(with: base) else { return path }
+        if path.count > base.count, path[base.count] != UInt8(ascii: "/") { return path }
         var rel = path.dropFirst(base.count)
         if rel.first == UInt8(ascii: "/") { rel = rel.dropFirst() }
         return rel.isEmpty ? path : Array(rel)
