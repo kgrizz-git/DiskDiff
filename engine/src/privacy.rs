@@ -74,8 +74,10 @@ impl PrivacyMap {
     fn map_path(&self, path: &[u8]) -> Option<Vec<u8>> {
         let resolved = self.resolved_root.as_deref()?;
         let root = self.scan_root.as_slice();
+        // No alias rewrite is needed when the resolved identity already is the
+        // scan root: raw classification above is complete (and allocation-free).
         if root == resolved {
-            return Some(path.to_vec());
+            return None;
         }
         if !is_or_under(path, root) {
             return None;
