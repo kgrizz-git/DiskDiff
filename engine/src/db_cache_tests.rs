@@ -91,6 +91,28 @@ fn small_rollups_dedupe_clone_groups() {
 }
 
 #[test]
+fn clone_group_spanning_the_floor_counts_once() {
+    let small = 1 << 20;
+    let large = 20 << 20;
+    let (_store, sealed, payload) = setup_sealed(
+        "floor-clones",
+        &[
+            clone_entry("/a/small", 1, 88, small),
+            clone_entry("/b/large", 2, 88, large),
+        ],
+    );
+    assert_eq!(sealed.total_ondisk, small as i64);
+    assert!(
+        payload.contains(&format!("[\"/\",{small}]")),
+        "root total dedupes across the floor: {payload}"
+    );
+    assert!(
+        !payload.contains(&large.to_string()) && !payload.contains(&(small + large).to_string()),
+        "large clone member was double counted: {payload}"
+    );
+}
+
+#[test]
 fn v2_schema_migrates_clone_id_column() {
     let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")

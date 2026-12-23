@@ -354,8 +354,16 @@ impl<'a> SnapshotWriter<'a> {
         let stored_ondisk = match self.physical_ondisk {
             Some(bytes) => bytes,
             None => {
-                let mut seen = std::collections::HashSet::new();
-                let mut seen_clones = std::collections::HashSet::new();
+                let mut seen: std::collections::HashSet<(i64, i64)> = self
+                    .seen_small
+                    .iter()
+                    .map(|(dev, ino)| (*dev as i64, *ino as i64))
+                    .collect();
+                let mut seen_clones: std::collections::HashSet<(i64, i64)> = self
+                    .seen_small_clones
+                    .iter()
+                    .map(|(dev, id)| (*dev as i64, *id as i64))
+                    .collect();
                 let mut sum = ron;
                 let mut stmt = tx.prepare_cached(
                     "select dev, ino, nlink, size_ondisk, clone_id from entries where snapshot_id=?1",
@@ -406,10 +414,18 @@ impl<'a> SnapshotWriter<'a> {
         let mut own: HashMap<String, i64> = HashMap::new();
         {
             // Hardlinked inodes and APFS clone groups count once, matching the
-            // snapshot physical total.
-            let mut seen: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
-            let mut seen_clones: std::collections::HashSet<(i64, i64)> =
-                std::collections::HashSet::new();
+            // snapshot physical total. Seed with rollup-side files so a group
+            // spanning the floor is charged only once.
+            let mut seen: std::collections::HashSet<(i64, i64)> = self
+                .seen_small
+                .iter()
+                .map(|(dev, ino)| (*dev as i64, *ino as i64))
+                .collect();
+            let mut seen_clones: std::collections::HashSet<(i64, i64)> = self
+                .seen_small_clones
+                .iter()
+                .map(|(dev, id)| (*dev as i64, *id as i64))
+                .collect();
             let mut stmt = tx.prepare_cached(
                 "select parent_path, dev, ino, nlink, size_ondisk, clone_id
                  from entries where snapshot_id=?1",
