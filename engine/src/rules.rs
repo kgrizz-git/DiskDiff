@@ -484,8 +484,9 @@ mod tests {
         assert_eq!(canonical_alias("/etc/hosts"), "/private/etc/hosts");
         assert_eq!(canonical_alias("/var"), "/private/var");
         assert_eq!(canonical_alias("/Users/me"), "/Users/me");
-        // Non-ASCII bytes straddling the prefix length must not panic.
-        let utf8 = format!("/{}é/x", "a".repeat(20));
+        // Non-ASCII bytes straddling the 21-byte prefix length must not panic.
+        let utf8 = format!("/{}é/x", "a".repeat(19));
+        assert_eq!(utf8.len(), 24);
         assert_eq!(strip_prefix_ci(&utf8, "/System/Volumes/Data/"), None);
         assert_eq!(
             canonical_alias("/SYSTEM/VOLUMES/DATA/ETC/hosts"),
