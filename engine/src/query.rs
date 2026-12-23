@@ -103,6 +103,41 @@ fn extension(name: &str) -> String {
     }
 }
 
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Decode the writer's stored path encoding for pre-v4 rows. Valid UTF-8
+/// components (including escaped U+200B) round-trip; an invalid component's
+/// lossy marker cannot be inverted, so such legacy rows are skipped rather
+/// than returning a wrong path.
+fn decode_encoded_path(encoded: &str) -> Option<Vec<u8>> {
+    let mut out = String::with_capacity(encoded.len());
+    let mut chars = encoded.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{200B}' {
+            if chars.next() == Some('\u{200B}') {
+                out.push('\u{200B}');
+                continue;
+            }
+            return None;
+        }
+        out.push(ch);
+    }
+    Some(out.into_bytes())
+}
+
+fn is_or_under(path: &[u8], prefix: &[u8]) -> bool {
+    path == prefix
+        || (path.len() > prefix.len() && path.starts_with(prefix) && path[prefix.len()] == b'/')
+}
+
 fn kind_of(text: &str) -> Kind {
     match text {
         "dir" => Kind::Dir,
@@ -112,7 +147,14 @@ fn kind_of(text: &str) -> Kind {
     }
 }
 
-fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Entry, i64, i64)> {
+struct ParsedRow {
+    path: Vec<u8>,
+    entry: Entry,
+    birth: i64,
+    mtime: i64,
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     let raw: Option<Vec<u8>> = r.get(0)?;
     let encoded: String = r.get(1)?;
     let kind_text: String = r.get(2)?;
@@ -124,9 +166,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Entry, i64, i64)> {
     let ondisk: i64 = r.get(8)?;
     let birth: i64 = r.get(9)?;
     let mtime: i64 = r.get(10)?;
-    let path = raw
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| encoded.into_bytes());
+    let path = match raw.filter(|p| !p.is_empty()) {
+        Some(raw_path) => raw_path,
+        None => match decode_encoded_path(&encoded) {
+            Some(path) => path,
+            None => return Ok(None),
+        },
+    };
     let entry = Entry {
         path: path.clone(),
         dev: dev.max(0) as u64,
@@ -143,7 +189,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Entry, i64, i64)> {
         sparse: false,
         mount_point: false,
     };
-    Ok((path, entry, birth, mtime))
+    Ok(Some(ParsedRow {
+        path,
+        entry,
+        birth,
+        mtime,
+    }))
 }
 
 fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
@@ -151,13 +202,19 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     let root = c_text(opts.root)?;
     let extension_filter = c_text(opts.extension)?;
     let name_filter = c_text(opts.name)?;
+    let exclude_text = c_text(opts.exclude_hex)?;
     if db_path.is_empty() || root.is_empty() || opts.snapshot_id == 0 {
         return Err(QueryError::BadArg);
+    }
+    let mut excluded = Vec::new();
+    for part in exclude_text.split('\n').filter(|s| !s.is_empty()) {
+        let bytes = hex_bytes(part).ok_or(QueryError::BadArg)?;
+        excluded.push(bytes);
     }
     let conn = Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
     let mut stmt = conn.prepare(
-        "select coalesce(raw_path, cast(path as blob)), path, kind, dev, ino, clone_id,
+        "select raw_path, path, kind, dev, ino, clone_id,
                 nlink, size_logical, size_ondisk, birth, mtime
          from entries where snapshot_id=?1",
     )?;
@@ -175,7 +232,18 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     let mut total = 0u64;
     let mut heap: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
     while let Some(r) = rows.next()? {
-        let (path, entry, birth, mtime) = row(r)?;
+        let Some(ParsedRow {
+            path,
+            entry,
+            birth,
+            mtime,
+        }) = row(r)?
+        else {
+            continue;
+        };
+        if excluded.iter().any(|p| is_or_under(&path, p)) {
+            continue;
+        }
         let created = if birth > 0 { birth } else { mtime };
         let is_dir = entry.kind == Kind::Dir;
         if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
@@ -264,10 +332,21 @@ pub unsafe extern "C" fn diskscan_query_entries(
     match run_query(o) {
         Ok((entries, total)) => {
             *out_total = total;
+            // DiskEntry.path is a NUL-terminated C string while path_len
+            // excludes the terminator; keep owned buffers alive for the call.
+            let c_paths: Vec<Vec<u8>> = entries
+                .iter()
+                .map(|e| {
+                    let mut p = e.path.clone();
+                    p.push(0);
+                    p
+                })
+                .collect();
             let rows: Vec<DiskEntry> = entries
                 .iter()
-                .map(|e| DiskEntry {
-                    path: e.path.as_ptr() as *const c_char,
+                .zip(c_paths.iter())
+                .map(|(e, p)| DiskEntry {
+                    path: p.as_ptr() as *const c_char,
                     path_len: e.path.len() as u32,
                     kind: e.kind as u8,
                     dev: e.dev,
@@ -292,5 +371,26 @@ pub unsafe extern "C" fn diskscan_query_entries(
         Err(QueryError::BadArg) => -1,
         Err(QueryError::NonUtf8) => -2,
         Err(QueryError::Sqlite) => -3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_encoded_paths_decode_losslessly_or_skip() {
+        assert_eq!(
+            decode_encoded_path("a\u{200B}\u{200B}b.txt"),
+            Some(b"a\xe2\x80\x8bb.txt".to_vec())
+        );
+        assert_eq!(
+            decode_encoded_path("plain.txt"),
+            Some(b"plain.txt".to_vec())
+        );
+        assert_eq!(
+            decode_encoded_path("bad\u{FFFD}\u{200B}[0123456789abcdef]"),
+            None
+        );
     }
 }

@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
 use crate::mounts;
+use crate::rules::is_other_users_path;
 use crate::util::home_dir;
 
 #[derive(Clone, Debug)]
@@ -152,34 +153,6 @@ fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, d
     if same_kind < cap {
         v.push((path.to_string_lossy().into_owned(), detail));
     }
-}
-
-/// Case-insensitive `/Users/<component>` extraction.
-fn users_component(path: &[u8]) -> Option<&[u8]> {
-    if path.len() < 7 || !path[..7].eq_ignore_ascii_case(b"/Users/") {
-        return None;
-    }
-    let rest = &path[7..];
-    let end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
-    (end > 0).then_some(&rest[..end])
-}
-
-fn is_or_under_ci(path: &[u8], prefix: &[u8]) -> bool {
-    path.len() >= prefix.len()
-        && path[..prefix.len()].eq_ignore_ascii_case(prefix)
-        && (path.len() == prefix.len() || path[prefix.len()] == b'/')
-}
-
-/// FR-013/Q18: details of other users' home directories (and root's) are
-/// never streamed or recorded; their bytes remain in the unlabeled totals.
-fn is_other_users_path(path: &[u8], home: &[u8]) -> bool {
-    if let Some(user) = users_component(path) {
-        return match users_component(home) {
-            Some(current) => !user.eq_ignore_ascii_case(current),
-            None => true,
-        };
-    }
-    is_or_under_ci(path, b"/var/root") || is_or_under_ci(path, b"/private/var/root")
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

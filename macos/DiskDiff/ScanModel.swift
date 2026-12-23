@@ -73,8 +73,8 @@ final class ScanModel: ObservableObject {
     var queryCacheKey: String?
     var queryCacheRows: [EntryRow]?
     var queryCacheTotal = 0
-    /// Rows moved to Trash in this session, excluded from re-queried results.
-    var removedRowIDs: Set<String> = []
+    @Published var queryRevision = 0
+    let queryRuntime = QueryRuntime()
     /// Confirmation hook: the UI shows an NSAlert; tests inject an answer.
     var confirmTrash: ((Int) -> Bool)?
 
@@ -179,7 +179,7 @@ final class ScanModel: ObservableObject {
         queryCacheKey = nil
         queryCacheRows = nil
         queryCacheTotal = 0
-        removedRowIDs = []
+        queryRuntime.reset()
         hasScanned = false
         scannedAt = nil
     }

@@ -4,11 +4,14 @@ import Foundation
 import SwiftUI
 
 extension ScanModel {
-    static func reallyProtected(_ row: EntryRow) -> Bool {
-        let selfBlocked = EntryRow.withCString(row.pathBytes) {
+    static func directlyProtected(_ row: EntryRow) -> Bool {
+        EntryRow.withCString(row.pathBytes) {
             diskscan_trash_denylisted($0, Int32(row.kind)) != 0
         }
-        if selfBlocked { return true }
+    }
+
+    static func reallyProtected(_ row: EntryRow) -> Bool {
+        if directlyProtected(row) { return true }
         // Moving a directory moves its whole subtree: refuse when any
         // descendant is protected (in-flight downloads, VM images, …) or the
         // subtree cannot be enumerated completely.
@@ -47,16 +50,32 @@ extension ScanModel {
         guard !running else { return }
         let victims = knownRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
-        let (protectedItems, allowed) = partition(victims)
-        guard !allowed.isEmpty else {
-            trashMessage =
-                "Nothing to trash: all \(protectedItems.count) selected item(s) are protected."
+        if victims.contains(where: \.isDir) {
+            // Subtree protection can walk large trees; keep it off main.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = Self.partition(victims)
+                DispatchQueue.main.async {
+                    self?.finishTrashPrompt(
+                        allowed: result.allowed, protectedCount: result.protectedItems.count
+                    )
+                }
+            }
             return
         }
-        guard confirm(confirmation(for: allowed, protected: protectedItems.count)) else { return }
-        // The audit store must be reachable before anything moves; the row
-        // itself is written right after the move (the destination only
-        // exists then) and a failed write is reported.
+        let result = Self.partition(victims)
+        finishTrashPrompt(allowed: result.allowed, protectedCount: result.protectedItems.count)
+    }
+
+    private func finishTrashPrompt(allowed: [EntryRow], protectedCount: Int) {
+        guard !running else { return }
+        guard !allowed.isEmpty else {
+            trashMessage =
+                "Nothing to trash: all \(protectedCount) selected item(s) are protected."
+            return
+        }
+        guard confirm(confirmation(for: allowed, protected: protectedCount)) else { return }
+        // The audit store must be reachable before anything moves; an audit
+        // row is written before each move and finalized after it.
         guard let store = openStore() else {
             trashMessage = "Trash cancelled: the audit database is unavailable."
             return
@@ -69,11 +88,13 @@ extension ScanModel {
     }
 
     /// Resolves each victim once: real protection for the action path.
-    func partition(_ victims: [EntryRow]) -> (protectedItems: [EntryRow], allowed: [EntryRow]) {
+    static func partition(_ victims: [EntryRow]) -> (
+        protectedItems: [EntryRow], allowed: [EntryRow]
+    ) {
         var protectedItems: [EntryRow] = []
         var allowed: [EntryRow] = []
         for victim in victims {
-            if Self.reallyProtected(victim) {
+            if reallyProtected(victim) {
                 protectedItems.append(victim)
             } else {
                 allowed.append(victim)
@@ -105,8 +126,9 @@ extension ScanModel {
     func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
         var outcome = MoveOutcome()
         for victim in allowed {
-            // The path or a parent may have changed while confirming.
-            if Self.reallyProtected(victim) {
+            // The path or a parent may have changed while confirming; the
+            // descendant subtree was already checked before the prompt.
+            if Self.directlyProtected(victim) {
                 outcome.failures.append("\(victim.name): now protected, left in place")
                 continue
             }
@@ -166,12 +188,19 @@ extension ScanModel {
             }
             return true
         }
-        let removed = (rows + recentRows + (queryCacheRows ?? [])).filter { !keep($0) }
-        removedRowIDs.formUnion(removed.map(\.id))
+        // Exclude the moved paths (and descendants, via prefix) from later
+        // persisted queries for this session's snapshot.
+        for row in movedRows {
+            queryRuntime.removedPrefixes.insert(row.id)
+        }
         rows.removeAll { !keep($0) }
         recentRows.removeAll { !keep($0) }
-        queryCacheRows?.removeAll { !keep($0) }
         queryCacheKey = nil
+        queryCacheRows = nil
+        queryCacheTotal = 0
+        queryRuntime.work?.cancel()
+        queryRuntime.attemptKey = nil
+        queryRuntime.failedKey = nil
     }
 
     func beginTrash(_ row: EntryRow, store: OpaquePointer) -> Int64 {

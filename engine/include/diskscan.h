@@ -92,6 +92,7 @@ typedef struct {
     int32_t max_depth;      /* 0 = any */
     uint32_t limit;         /* 0 = 20000 */
     uint32_t reserved;
+    const char *exclude_hex; /* newline-separated hex path prefixes to omit */
 } DiskQueryOptions;
 
 int diskscan_query_entries(const DiskQueryOptions *opts, DiskBatchCb cb,
@@ -140,8 +141,9 @@ typedef struct StoreHandle StoreHandle;
 int diskscan_store_open(const char *db_path, StoreHandle **out_handle);
 /* Release a store handle. */
 void diskscan_store_close(StoreHandle *handle);
-/* Append a Trash action to the audit log. 0 ok, -1 bad args (including NULL
- * or non-UTF-8 strings), -3 error. */
+/* Legacy direct insert: append a Trash action to the audit log. 0 ok, -1 bad
+ * args (including NULL or non-UTF-8 strings), -3 error. The app uses
+ * begin/finish for crash-safe pending rows; retained for ABI compatibility. */
 int diskscan_log_trash(StoreHandle *handle, const char *path,
                        const char *trash_path, uint64_t bytes,
                        const char *rule, const char *restore_status);
@@ -178,12 +180,13 @@ int diskscan_latest_snapshot(StoreHandle *handle, int64_t *out_id);
 #if defined(__LP64__) || defined(_LP64)
 DISKSCAN_STATIC_ASSERT(sizeof(DiskEntry) == 80, "DiskEntry layout drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskStats) == 160, "DiskStats layout drift");
-DISKSCAN_STATIC_ASSERT(sizeof(DiskQueryOptions) == 96, "DiskQueryOptions layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskQueryOptions) == 104, "DiskQueryOptions layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, snapshot_id) == 32, "DiskQueryOptions.snapshot_id offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, size_floor) == 40, "DiskQueryOptions.size_floor offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, created_cutoff_ns) == 48, "DiskQueryOptions.created offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, kind_filter) == 64, "DiskQueryOptions.kind offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, limit) == 88, "DiskQueryOptions.limit offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, exclude_hex) == 96, "DiskQueryOptions.exclude offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");

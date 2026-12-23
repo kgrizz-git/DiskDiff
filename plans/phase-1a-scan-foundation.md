@@ -46,6 +46,8 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Mount-pruned scans record `mount-points-skipped:N` but not the individual mount paths.
 - Non-UTF-8 raw issue rows are stored in `scan_issues` (`kind='non_utf8_path'`) but not exposed through the issue query ABI yet.
 - Trash confirmation folder byte totals read 0 B until descendant totals are surfaced (directory rows carry zero size by rule).
+- Persisted snapshot totals omit hidden other-user aggregate bytes while live scan statistics include them; align when the snapshot read ABI lands.
+- Pre-v4 snapshots decode valid UTF-8/U+200B encoded paths losslessly and skip unrecoverable non-UTF-8 old rows (new snapshots store raw_path); a historical backfill can be added if old snapshots are ever surfaced.
 
 ## Exit
 

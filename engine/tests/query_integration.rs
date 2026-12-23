@@ -12,7 +12,6 @@ use diskscan::{
 #[derive(Clone, Debug)]
 struct Row {
     path: Vec<u8>,
-    kind: u8,
 }
 
 extern "C" fn ignore_cb(_: *const DiskEntry, _: usize, _: *mut c_void) -> i32 {
@@ -29,9 +28,12 @@ extern "C" fn on_row(entries: *const DiskEntry, n: usize, user: *mut c_void) -> 
         let path = if e.path_len == 0 || e.path.is_null() {
             Vec::new()
         } else {
-            unsafe { std::slice::from_raw_parts(e.path as *const u8, e.path_len as usize) }.to_vec()
+            let len = e.path_len as usize;
+            let terminator = unsafe { *((e.path as *const u8).add(len)) };
+            assert_eq!(terminator, 0, "DiskEntry.path must be NUL-terminated");
+            unsafe { std::slice::from_raw_parts(e.path as *const u8, len) }.to_vec()
         };
-        rows.0.push(Row { path, kind: e.kind });
+        rows.0.push(Row { path });
     }
     0
 }
@@ -100,6 +102,36 @@ fn names(rows: &[Row]) -> Vec<String> {
 }
 
 #[test]
+fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
+    let db_dir = scratch("query-legacy-db");
+    let db = db_dir.join("index.sqlite3");
+    let con = rusqlite::Connection::open(&db).unwrap();
+    con.execute_batch(
+        "create table entries(snapshot_id integer, path text, kind text, dev integer,
+         ino integer, clone_id integer, nlink integer, size_logical integer,
+         size_ondisk integer, birth integer, mtime integer, raw_path blob);",
+    )
+    .unwrap();
+    con.execute(
+        "insert into entries values(1, '/tmp/a\u{200B}\u{200B}b', 'file', 1, 2, 0, 1,
+         2048, 4096, 0, 1700000000, null)",
+        [],
+    )
+    .unwrap();
+    con.execute(
+        "insert into entries values(1, '/tmp/bad\u{FFFD}\u{200B}[0123456789abcdef]',
+         'file', 1, 3, 0, 1, 2048, 4096, 0, 1700000000, null)",
+        [],
+    )
+    .unwrap();
+    let (rows, total, rc) = query(&db, "/tmp", 1, DiskQueryOptions::default());
+    assert_eq!(rc, 0);
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].path, "/tmp/a\u{200B}b".as_bytes());
+    fs::remove_dir_all(&db_dir).unwrap();
+}
+
+#[test]
 fn query_abi_filters_and_sorts_saved_entries() {
     let dir = scratch("query-root");
     fs::create_dir_all(dir.join("alpha")).unwrap();
@@ -157,7 +189,25 @@ fn query_abi_filters_and_sorts_saved_entries() {
         names(&f.0),
         vec![format!("{root}/alpha"), format!("{root}/beta")]
     );
-    assert!(f.0.iter().all(|r| r.kind == 1));
+    assert!(names(&f.0)
+        .iter()
+        .all(|p| p.ends_with("/alpha") || p.ends_with("/beta")));
+
+    // Exclusion prefixes omit a moved directory and its descendants.
+    let alpha_prefix = format!("{root}/alpha");
+    let alpha_hex: String = alpha_prefix.bytes().map(|b| format!("{b:02x}")).collect();
+    let exclude = CString::new(alpha_hex).unwrap();
+    let excluded = DiskQueryOptions {
+        exclude_hex: exclude.as_ptr(),
+        limit: 10,
+        ..DiskQueryOptions::default()
+    };
+    let without_alpha = query(&db, &root, snap, excluded);
+    assert_eq!(without_alpha.2, 0);
+    assert_eq!(without_alpha.1, 3); // beta, beta/deep, beta/deep/thing
+    assert!(names(&without_alpha.0)
+        .iter()
+        .all(|p| !p.contains("/alpha")));
 
     // Size-ish: only files larger than 600 bytes, sorted descending by size.
     let big = DiskQueryOptions {

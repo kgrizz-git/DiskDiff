@@ -56,7 +56,7 @@ extension ScanModel {
 
     /// Loaded and persisted-query rows, for selection actions such as Trash.
     var knownRows: [EntryRow] {
-        guard let cached = queryCacheRows else { return mergedRows }
+        guard let cached = queryFilteredRows() else { return mergedRows }
         var seen = Set<String>()
         var out: [EntryRow] = []
         for row in mergedRows + cached where seen.insert(row.id).inserted {

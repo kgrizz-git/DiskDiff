@@ -4,9 +4,18 @@ use super::*;
 
 #[test]
 fn other_users_paths_are_hidden_from_details() {
+    use crate::rules::is_other_users_path;
     let home = b"/Users/alice";
     assert!(is_other_users_path(b"/Users/bob", home));
     assert!(is_other_users_path(b"/Users/bob/Public/file.txt", home));
+    assert!(is_other_users_path(
+        b"/System/Volumes/Data/Users/bob/file",
+        home
+    ));
+    assert!(!is_other_users_path(
+        b"/System/Volumes/Data/Users/alice/file",
+        home
+    ));
     assert!(!is_other_users_path(b"/Users/alice/Documents/a", home));
     assert!(!is_other_users_path(b"/Users", home));
     assert!(!is_other_users_path(b"/Volumes/Ext/file", home));

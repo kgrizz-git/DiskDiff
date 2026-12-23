@@ -45,6 +45,15 @@ final class ScanModelTests: XCTestCase {
         XCTAssertFalse(model.running)
     }
 
+    private func waitForSavedQuery(_ model: ScanModel, timeout: TimeInterval = 10) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if model.usesSavedQueryResults { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTFail("saved query did not complete")
+    }
+
     func testCompletedScanFiltersUseSavedResults() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskDiffQuery-\(UUID().uuidString)")
@@ -59,12 +68,15 @@ final class ScanModelTests: XCTestCase {
         wait(for: [done], timeout: 20)
         XCTAssertEqual(model.persisted, 1)
         model.nameFilter = "BIG"
+        waitForSavedQuery(model)
         XCTAssertEqual(model.filtered.map(\.name), ["big.bin"])
         XCTAssertEqual(model.filteredTotal, 1)
         model.nameFilter = "missing"
+        waitForSavedQuery(model)
         XCTAssertTrue(model.filtered.isEmpty)
         model.nameFilter = ""
         model.kindFilter = .folders
+        waitForSavedQuery(model)
         XCTAssertTrue(model.filtered.contains { $0.name == "sub" })
         XCTAssertTrue(model.filtered.allSatisfy(\.isDir))
     }

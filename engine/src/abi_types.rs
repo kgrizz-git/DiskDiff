@@ -98,6 +98,7 @@ pub struct DiskQueryOptions {
     pub max_depth: i32,
     pub limit: u32,
     pub reserved: u32,
+    pub exclude_hex: *const c_char,
 }
 
 impl Default for DiskQueryOptions {
@@ -119,6 +120,7 @@ impl Default for DiskQueryOptions {
             max_depth: 0,
             limit: 0,
             reserved: 0,
+            exclude_hex: std::ptr::null(),
         }
     }
 }
@@ -173,12 +175,13 @@ const _: () = {
     assert!(std::mem::offset_of!(DiskStats, slow_dirs) == 136);
     assert!(std::mem::offset_of!(DiskStats, skipped_dirs) == 144);
     assert!(std::mem::offset_of!(DiskStats, run_id) == 152);
-    assert!(std::mem::size_of::<DiskQueryOptions>() == 96);
+    assert!(std::mem::size_of::<DiskQueryOptions>() == 104);
     assert!(std::mem::offset_of!(DiskQueryOptions, snapshot_id) == 32);
     assert!(std::mem::offset_of!(DiskQueryOptions, size_floor) == 40);
     assert!(std::mem::offset_of!(DiskQueryOptions, created_cutoff_ns) == 48);
     assert!(std::mem::offset_of!(DiskQueryOptions, kind_filter) == 64);
     assert!(std::mem::offset_of!(DiskQueryOptions, limit) == 88);
+    assert!(std::mem::offset_of!(DiskQueryOptions, exclude_hex) == 96);
 };
 
 /// Streamed batch callback. It may be invoked from any scan worker thread

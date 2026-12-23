@@ -184,6 +184,40 @@ fn canonical_alias(path: &str) -> String {
     path.to_string()
 }
 
+/// Case-insensitive `/Users/<component>` extraction (also the Data-volume
+/// path alias of `/Users`).
+fn users_component(path: &[u8]) -> Option<&[u8]> {
+    const PREFIXES: [&[u8]; 2] = [b"/Users/", b"/System/Volumes/Data/Users/"];
+    for prefix in PREFIXES {
+        if path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let rest = &path[prefix.len()..];
+            let end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+            if end > 0 {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
+}
+
+fn is_or_under_ci(path: &[u8], prefix: &[u8]) -> bool {
+    path.len() >= prefix.len()
+        && path[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && (path.len() == prefix.len() || path[prefix.len()] == b'/')
+}
+
+/// FR-013/Q18: details of other users' home directories (and root's) are
+/// never streamed or recorded; their bytes remain in the unlabeled totals.
+pub fn is_other_users_path(path: &[u8], home: &[u8]) -> bool {
+    if let Some(user) = users_component(path) {
+        return match users_component(home) {
+            Some(current) => !user.eq_ignore_ascii_case(current),
+            None => true,
+        };
+    }
+    is_or_under_ci(path, b"/var/root") || is_or_under_ci(path, b"/private/var/root")
+}
+
 /// FR-043 action-layer protection on the full path: sealed system locations,
 /// other users' home directories, bundle and media-library internals, plus
 /// everything `trash_denylisted` covers. Fails closed on an unknown home.

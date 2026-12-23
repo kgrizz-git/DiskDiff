@@ -1,11 +1,49 @@
 import DiskScan
 import Foundation
 
-struct QueryParams {
-    let created: Int64
-    let modified: Int64
-    let kind: Int32
-    let sort: Int32
+/// Runtime state for the asynchronous persisted query (main-thread owned).
+final class QueryRuntime {
+    var attemptKey: String?
+    var failedKey: String?
+    var work: DispatchWorkItem?
+    /// Hex-encoded raw path prefixes moved to Trash in this session.
+    var removedPrefixes: Set<String> = []
+
+    func reset() {
+        work?.cancel()
+        work = nil
+        attemptKey = nil
+        failedKey = nil
+        removedPrefixes = []
+    }
+}
+
+/// Owned strings/values captured on main and read by the query worker.
+struct StoredQueryRequest {
+    let dbPath: String
+    let root: String
+    let extensionFilter: String
+    let nameFilter: String
+    let excludeHex: String
+    let snapshotId: UInt64
+    let sizeFloor: UInt64
+    let createdCutoff: Int64
+    let modifiedCutoff: Int64
+    let kindValue: Int32
+    let sortValue: Int32
+    let showMetadata: Int32
+    let showLikelyJunk: Int32
+    let sizeBasis: Int32
+    let maxDepth: Int32
+    let limit: UInt32
+}
+
+struct QueryPointers {
+    let database: UnsafePointer<CChar>?
+    let root: UnsafePointer<CChar>?
+    let ext: UnsafePointer<CChar>?
+    let name: UnsafePointer<CChar>?
+    let exclude: UnsafePointer<CChar>?
 }
 
 /// Collects rows returned by the engine's persisted-entry query callback.
@@ -49,6 +87,11 @@ extension ScanModel {
         persisted == 1 && snapshotId > 0 && !scanRoot.isEmpty
     }
 
+    /// True only when saved-result rows for the current filters are loaded.
+    var usesSavedQueryResults: Bool {
+        queryFilteredRows() != nil
+    }
+
     private var storedQueryKey: String {
         [
             String(snapshotId),
@@ -66,25 +109,28 @@ extension ScanModel {
         ].joined(separator: "|")
     }
 
+    /// Filter key plus session Trash exclusions and the current minute (so
+    /// relative date windows refresh over time).
+    private var activeQueryKey: String {
+        let excludes = queryRuntime.removedPrefixes.sorted().joined(separator: ",")
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        return storedQueryKey + "|" + excludes + "|" + String(minute)
+    }
+
     /// Complete saved snapshots answer filters over every stored entry rather
-    /// than only the capped in-memory rows. Returns nil when no persisted
-    /// snapshot is available (live/partial/store-error scans use the live set).
+    /// than only the capped in-memory rows. If the background query has not
+    /// completed yet (or failed), returns nil so the live capped set shows.
     func queryFilteredRows() -> [EntryRow]? {
         guard hasStoredFilterQuery else { return nil }
-        let key = storedQueryKey
+        let key = activeQueryKey
         if queryCacheKey == key, let rows = queryCacheRows {
             return rows
         }
-        guard let result = runStoredQuery() else { return nil }
-        let rows = result.rows.filter { !removedRowIDs.contains($0.id) }
-        let excluded = result.rows.count - rows.count
-        queryCacheKey = key
-        queryCacheRows = rows
-        queryCacheTotal = max(0, result.total - excluded)
-        return rows
+        scheduleStoredQueryIfNeeded(key: key)
+        return nil
     }
 
-    private func runStoredQuery() -> (rows: [EntryRow], total: Int)? {
+    private func makeStoredQueryRequest() -> StoredQueryRequest {
         let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
         let dayNS: UInt64 = 86_400_000_000_000
         let createdCutoff = createdWindow == .all
@@ -103,25 +149,79 @@ extension ScanModel {
         case .modified: 2
         default: 0
         }
-        let collector = QueryCollector(root: scanRoot)
+        return StoredQueryRequest(
+            dbPath: Self.storeURL.path,
+            root: scanRoot,
+            extensionFilter: extensionFilter,
+            nameFilter: nameFilter,
+            excludeHex: queryRuntime.removedPrefixes.sorted().joined(separator: "\n"),
+            snapshotId: snapshotId,
+            sizeFloor: sizePreset == .all ? 0 : sizePreset.floor,
+            createdCutoff: createdCutoff,
+            modifiedCutoff: modifiedCutoff,
+            kindValue: kindValue,
+            sortValue: sortValue,
+            showMetadata: showMetadataJunk ? 1 : 0,
+            showLikelyJunk: showLikelyJunk ? 1 : 0,
+            sizeBasis: sizeBasis == .logical ? 1 : 0,
+            maxDepth: Int32(maxDepth),
+            limit: UInt32(Self.rowCap)
+        )
+    }
+
+    private func scheduleStoredQueryIfNeeded(key: String) {
+        let runtime = queryRuntime
+        if runtime.attemptKey == key || runtime.failedKey == key { return }
+        runtime.attemptKey = key
+        let request = makeStoredQueryRequest()
+        let work = DispatchWorkItem { [weak self] in
+            let result = Self.runStoredQuery(request)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.queryRuntime.attemptKey == key {
+                    self.queryRuntime.attemptKey = nil
+                }
+                guard self.activeQueryKey == key else { return }
+                if let result {
+                    self.queryCacheKey = key
+                    self.queryCacheRows = result.rows
+                    self.queryCacheTotal = result.total
+                    self.queryRuntime.failedKey = nil
+                } else {
+                    self.queryCacheKey = nil
+                    self.queryCacheRows = nil
+                    self.queryRuntime.failedKey = key
+                }
+                self.queryRevision += 1
+            }
+        }
+        runtime.work?.cancel()
+        runtime.work = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    private static func runStoredQuery(_ request: StoredQueryRequest) -> (rows: [EntryRow], total: Int)? {
+        let collector = QueryCollector(root: request.root)
         var total: UInt64 = 0
-        let resultCode: Int32 = Self.storeURL.path.withCString { dbC in
-            scanRoot.withCString { rootC in
-                extensionFilter.withCString { extC in
-                    nameFilter.withCString { nameC in
-                        var opts = makeQueryOptions(
-                            dbC: dbC, rootC: rootC, extC: extC, nameC: nameC,
-                            params: QueryParams(
-                                created: createdCutoff, modified: modifiedCutoff,
-                                kind: kindValue, sort: sortValue
+        let resultCode: Int32 = request.dbPath.withCString { dbC in
+            request.root.withCString { rootC in
+                request.extensionFilter.withCString { extC in
+                    request.nameFilter.withCString { nameC in
+                        request.excludeHex.withCString { excludeC in
+                            var opts = options(request, QueryPointers(
+                                database: dbC,
+                                root: rootC,
+                                ext: extC,
+                                name: nameC,
+                                exclude: excludeC
+                            ))
+                            return diskscan_query_entries(
+                                &opts,
+                                queryTrampoline,
+                                Unmanaged.passUnretained(collector).toOpaque(),
+                                &total
                             )
-                        )
-                        return diskscan_query_entries(
-                            &opts,
-                            queryTrampoline,
-                            Unmanaged.passUnretained(collector).toOpaque(),
-                            &total
-                        )
+                        }
                     }
                 }
             }
@@ -130,27 +230,26 @@ extension ScanModel {
         return (collector.rows, Int(total))
     }
 
-    private func makeQueryOptions(
-        dbC: UnsafePointer<CChar>?, rootC: UnsafePointer<CChar>?,
-        extC: UnsafePointer<CChar>?, nameC: UnsafePointer<CChar>?,
-        params: QueryParams
+    private static func options(
+        _ request: StoredQueryRequest, _ pointers: QueryPointers
     ) -> DiskQueryOptions {
         var opts = DiskQueryOptions()
-        opts.db_path = dbC
-        opts.root = rootC
-        opts.extension = extC
-        opts.name = nameC
-        opts.snapshot_id = snapshotId
-        opts.size_floor = sizePreset == .all ? 0 : sizePreset.floor
-        opts.created_cutoff_ns = params.created
-        opts.modified_cutoff_ns = params.modified
-        opts.kind_filter = params.kind
-        opts.show_metadata = showMetadataJunk ? 1 : 0
-        opts.show_likely_junk = showLikelyJunk ? 1 : 0
-        opts.size_basis = sizeBasis == .logical ? 1 : 0
-        opts.sort_order = params.sort
-        opts.max_depth = Int32(maxDepth)
-        opts.limit = UInt32(Self.rowCap)
+        opts.db_path = pointers.database
+        opts.root = pointers.root
+        opts.extension = pointers.ext
+        opts.name = pointers.name
+        opts.exclude_hex = pointers.exclude
+        opts.snapshot_id = request.snapshotId
+        opts.size_floor = request.sizeFloor
+        opts.created_cutoff_ns = request.createdCutoff
+        opts.modified_cutoff_ns = request.modifiedCutoff
+        opts.kind_filter = request.kindValue
+        opts.show_metadata = request.showMetadata
+        opts.show_likely_junk = request.showLikelyJunk
+        opts.size_basis = request.sizeBasis
+        opts.sort_order = request.sortValue
+        opts.max_depth = request.maxDepth
+        opts.limit = request.limit
         opts.reserved = 0
         return opts
     }
