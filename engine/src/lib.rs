@@ -164,8 +164,10 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
                 // Publish the run id before any batch is written so wait can
                 // hand the app a run-scoped remediation query even on error.
-                let mut out = persist_db.lock().unwrap_or_else(|p| p.into_inner());
-                out.run_id = run;
+                {
+                    let mut out = persist_db.lock().unwrap_or_else(|p| p.into_inner());
+                    out.run_id = run;
+                }
                 let snap = match store.insert_snapshot(
                     run,
                     &cfg.container_id,
