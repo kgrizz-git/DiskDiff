@@ -176,8 +176,10 @@ pub fn normalize_lexical(path: &str) -> String {
 /// `/etc`, `/var`, `/tmp` are firmlink aliases of `/private/...`; the Data
 /// volume (when addressed by its mount point) aliases the firmlinked root.
 fn strip_prefix_ci<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    if path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&path[prefix.len()..])
+    let bytes = path.as_bytes();
+    let wanted = prefix.as_bytes();
+    if bytes.len() >= wanted.len() && bytes[..wanted.len()].eq_ignore_ascii_case(wanted) {
+        path.get(wanted.len()..)
     } else {
         None
     }
@@ -482,5 +484,16 @@ mod tests {
         assert_eq!(canonical_alias("/etc/hosts"), "/private/etc/hosts");
         assert_eq!(canonical_alias("/var"), "/private/var");
         assert_eq!(canonical_alias("/Users/me"), "/Users/me");
+        // Non-ASCII bytes straddling the prefix length must not panic.
+        let utf8 = format!("/{}é/x", "a".repeat(20));
+        assert_eq!(strip_prefix_ci(&utf8, "/System/Volumes/Data/"), None);
+        assert_eq!(
+            canonical_alias("/SYSTEM/VOLUMES/DATA/ETC/hosts"),
+            "/private/ETC/hosts"
+        );
+        assert_eq!(
+            canonical_alias("/system/volumes/data/Users/me"),
+            "/Users/me"
+        );
     }
 }
