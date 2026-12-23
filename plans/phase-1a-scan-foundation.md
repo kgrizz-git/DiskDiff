@@ -1,8 +1,8 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
-Last reviewed: 2026-12-22
+Last reviewed: 2026-12-23
 
-**Status:** in progress (2026-12-20) — chunk 1 landed on `phase-1a-impl`: Rust engine workspace, threaded C ABI, CLI head, SwiftUI shell, and the quality gates (Rust 85% / Swift 75% floors). Remaining 1A scope is listed below.
+**Status:** in progress (2026-12-23) — Phase-1A implementation on `phase-1a-impl` (PR #10): Rust engine/C ABI, schema v5, persisted filter-query ABI, crash-safe Trash audit + subtree protection, SwiftUI scan-state surfaces, and quality gates (Rust 85% / Swift 75% floors). Remaining blocking 1A scope is listed below.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
@@ -48,6 +48,11 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Trash confirmation folder byte totals read 0 B until descendant totals are surfaced (directory rows carry zero size by rule).
 - Persisted snapshot totals omit hidden other-user aggregate bytes while live scan statistics include them; align when the snapshot read ABI lands.
 - Pre-v4 snapshots decode valid UTF-8/U+200B encoded paths losslessly and skip unrecoverable non-UTF-8 old rows (new snapshots store raw_path); a historical backfill can be added if old snapshots are ever surfaced.
+- Retention's container key includes the scanned root (Q1 fallback), so many scanned roots each keep 2 full + 3 tail snapshots and can exceed the 2 GiB budget; replace with volume/container identity when the IOKit picker lands.
+- Trash protection refuses a folder whose subtree contains a protected descendant but reports only "protected", not which descendant blocked it.
+- The tmutil preflight waits for process exit before draining stdout; output larger than the pipe buffer would hit the 3 s timeout and fail closed.
+- Other-user unreadable paths count toward `unreadable`/incomplete without a visible `scan_issue` row (details remain private).
+- Persisted-query scheduling is triggered from read getters (`filtered`/`knownRows`) as an idempotent side effect; move it to an explicit view task when filter state is refactored.
 
 ## Exit
 

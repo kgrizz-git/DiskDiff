@@ -14,8 +14,16 @@ extension ScanModel {
         if directlyProtected(row) { return true }
         // Moving a directory moves its whole subtree: refuse when any
         // descendant is protected (in-flight downloads, VM images, …) or the
-        // subtree cannot be enumerated completely.
-        return row.isDir && subtreeContainsProtected(row.fileURL)
+        // subtree cannot be enumerated completely. Check the current kind
+        // too: a scanned file may have been replaced by a directory.
+        let url = row.fileURL
+        return (row.isDir || isDirectoryNow(url)) && subtreeContainsProtected(url)
+    }
+
+    static func isDirectoryNow(_ url: URL) -> Bool {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
     }
 
     static func subtreeContainsProtected(_ dir: URL) -> Bool {
@@ -51,7 +59,7 @@ extension ScanModel {
         let victims = knownRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
         isTrashing = true
-        if victims.contains(where: \.isDir) {
+        if victims.contains(where: { $0.isDir || Self.isDirectoryNow($0.fileURL) }) {
             // Subtree protection can walk large trees; keep it off main.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let result = Self.partition(victims)
@@ -82,25 +90,17 @@ extension ScanModel {
             isTrashing = false
             return
         }
-        if !allowed.contains(where: \.isDir) {
-            finishSimpleTrash(allowed)
-            return
-        }
-        // Revalidate subtrees off main after the confirmation dialog (the
-        // folder contents can change while the prompt is open), then move.
+        // Revalidate direct + subtree protection off main after confirmation
+        // (the filesystem can change while the prompt is open), then move.
+        // `moveAll` rechecks each victim again immediately before moving.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let recheck = Self.partition(allowed)
             let store = Self.openStore()
             let hasStore = store != nil
             var outcome = MoveOutcome()
             if let store {
-                outcome = Self.moveAll(recheck.allowed, store: store)
+                outcome = Self.moveAll(allowed, store: store)
                 diskscan_store_close(store)
-            }
-            var failures = outcome.failures
-            for item in recheck.protectedItems {
-                failures.append("\(item.name): now protected, left in place")
             }
             DispatchQueue.main.async {
                 self.isTrashing = false
@@ -109,22 +109,9 @@ extension ScanModel {
                     return
                 }
                 self.removeMoved(outcome.moved, movedRows: outcome.movedRows)
-                self.report(moved: outcome.moved.count, failures: failures)
+                self.report(moved: outcome.moved.count, failures: outcome.failures)
             }
         }
-    }
-
-    private func finishSimpleTrash(_ allowed: [EntryRow]) {
-        guard let store = Self.openStore() else {
-            isTrashing = false
-            trashMessage = "Trash cancelled: the audit database is unavailable."
-            return
-        }
-        defer { diskscan_store_close(store) }
-        let outcome = Self.moveAll(allowed, store: store)
-        isTrashing = false
-        removeMoved(outcome.moved, movedRows: outcome.movedRows)
-        report(moved: outcome.moved.count, failures: outcome.failures)
     }
 
     /// Resolves each victim once: real protection for the action path.
@@ -166,9 +153,9 @@ extension ScanModel {
     static func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
         var outcome = MoveOutcome()
         for victim in allowed {
-            // The path or a parent may have changed while confirming; the
-            // descendant subtree was already checked before the prompt.
-            if Self.directlyProtected(victim) {
+            // Revalidate direct and subtree protection immediately before
+            // moving: a file may have become a directory during the prompt.
+            if Self.reallyProtected(victim) {
                 outcome.failures.append("\(victim.name): now protected, left in place")
                 continue
             }

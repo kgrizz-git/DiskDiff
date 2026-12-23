@@ -164,9 +164,8 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
                 // Publish the run id before any batch is written so wait can
                 // hand the app a run-scoped remediation query even on error.
-                if let Ok(mut out) = persist_db.lock() {
-                    out.run_id = run;
-                }
+                let mut out = persist_db.lock().unwrap_or_else(|p| p.into_inner());
+                out.run_id = run;
                 let snap = match store.insert_snapshot(
                     run,
                     &cfg.container_id,
@@ -395,16 +394,24 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     if handle.is_null() || out_stats.is_null() {
         return -1;
     }
-    let scan = (*handle).scan_join.lock().unwrap().take();
+    let scan = (*handle)
+        .scan_join
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
     let Some(scan) = scan else {
         return -1;
     };
     let joined = scan.join();
     // Always join the DB thread, even if the scan thread panicked.
-    let db = (*handle).db_join.lock().unwrap().take();
+    let db = (*handle)
+        .db_join
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
     if let Some(db) = db {
         let outcome = db.join();
-        let mut out = (*handle).persist.lock().unwrap();
+        let mut out = (*handle).persist.lock().unwrap_or_else(|p| p.into_inner());
         match outcome {
             Ok(Ok((summary, snap))) => {
                 out.persisted = if summary.is_some() { 1 } else { 0 };
@@ -416,11 +423,10 @@ pub unsafe extern "C" fn diskscan_scan_wait(
     match joined {
         Ok(stats) => {
             let mut ds = DiskStats::from(stats);
-            if let Ok(p) = (*handle).persist.lock() {
-                ds.persisted = p.persisted;
-                ds.snapshot_id = p.snapshot_id;
-                ds.run_id = p.run_id;
-            }
+            let p = (*handle).persist.lock().unwrap_or_else(|p| p.into_inner());
+            ds.persisted = p.persisted;
+            ds.snapshot_id = p.snapshot_id;
+            ds.run_id = p.run_id;
             *out_stats = ds;
             0
         }
@@ -438,11 +444,19 @@ pub unsafe extern "C" fn diskscan_scan_free(handle: *mut ScanHandle) {
         return;
     }
     let handle = Box::from_raw(handle);
-    let scan = handle.scan_join.lock().unwrap().take();
+    let scan = handle
+        .scan_join
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
     if let Some(j) = scan {
         let _ = j.join();
     }
-    let db = handle.db_join.lock().unwrap().take();
+    let db = handle
+        .db_join
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
     if let Some(j) = db {
         let _ = j.join();
     }

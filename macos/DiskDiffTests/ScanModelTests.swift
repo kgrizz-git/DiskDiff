@@ -53,6 +53,18 @@ final class ScanModelTests: XCTestCase {
         XCTAssertEqual(model.status, "idle")
     }
 
+    func testAllTimeQueryKeyHasNoMinuteSuffix() {
+        let model = ScanModel()
+        model.createdWindow = .all
+        model.modifiedWindow = .all
+        let allKey = model.activeQueryKey
+        XCTAssertTrue(allKey.hasSuffix("|"))
+        model.createdWindow = .week
+        let relativeKey = model.activeQueryKey
+        XCTAssertFalse(relativeKey.hasSuffix("|"))
+        XCTAssertNotEqual(allKey, relativeKey)
+    }
+
     private func waitForSavedQuery(_ model: ScanModel, timeout: TimeInterval = 10) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

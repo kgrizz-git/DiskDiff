@@ -219,6 +219,11 @@ final class ScanModelFilterTests: XCTestCase {
 
         model.confirmTrash = { _ in true }
         model.trash(selection: [target.id])
+        let moved = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !model.isTrashing && model.trashMessage != nil },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
         XCTAssertTrue(model.rows.isEmpty)
         XCTAssertEqual(model.trashMessage, "Moved 1 item(s) to the Trash (audited).")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))

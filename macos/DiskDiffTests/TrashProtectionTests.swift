@@ -62,4 +62,33 @@ final class TrashProtectionTests: XCTestCase {
         try Data("ok".utf8).write(to: project.appendingPathComponent("notes.txt"))
         XCTAssertFalse(ScanModel.reallyProtected(dirRow(project)))
     }
+
+    func testFileReplacedByProtectedDirectoryIsRefused() throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("target")
+        try Data("plain".utf8).write(to: target)
+        let row = EntryRow(
+            pathBytes: Array(target.path.utf8), kind: 0, ondisk: 8, logical: 8,
+            birth: 0, mtime: 0, root: dir.path
+        )
+        let model = ScanModel()
+        model.scanRoot = dir.path
+        model.rows = [row]
+        model.confirmTrash = { _ in
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try? Data("partial".utf8).write(to: target.appendingPathComponent("download.partial"))
+            return true
+        }
+        model.trash(selection: [row.id])
+        let done = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in model.trashMessage != nil && !model.isTrashing },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 5), .completed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertTrue(model.trashMessage?.contains("now protected") ?? false)
+        XCTAssertFalse(model.rows.isEmpty)
+    }
 }

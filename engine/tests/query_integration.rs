@@ -107,10 +107,12 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     let db = db_dir.join("index.sqlite3");
     let con = rusqlite::Connection::open(&db).unwrap();
     con.execute_batch(
-        "create table entries(snapshot_id integer, path text, kind text, dev integer,
+        "create table snapshots(id integer primary key, complete integer);
+         create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
          size_ondisk integer, birth integer, mtime integer, raw_path blob,
-         birth_ns integer, mtime_ns integer);",
+         birth_ns integer, mtime_ns integer);
+         insert into snapshots(id, complete) values(1, 1), (2, 1), (3, 0);",
     )
     .unwrap();
     con.execute(
@@ -139,6 +141,13 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     assert_eq!(rc, 0);
     assert_eq!(total, 0);
     assert!(rows.is_empty());
+    // Partial and missing snapshots are refused by the query ABI.
+    for snapshot_id in [3, 99] {
+        let (rows, total, rc) = query(&db, "/tmp", snapshot_id, DiskQueryOptions::default());
+        assert_eq!(rc, -1, "snapshot {snapshot_id}");
+        assert_eq!(total, 0);
+        assert!(rows.is_empty());
+    }
     fs::remove_dir_all(&db_dir).unwrap();
 }
 
@@ -250,6 +259,17 @@ fn query_abi_filters_and_sorts_saved_entries() {
         ..DiskQueryOptions::default()
     };
     assert_eq!(query(&db, &root, snap, future_created).1, 0);
+
+    // Malformed/non-ASCII exclude input is rejected without panicking.
+    let non_ascii = CString::new("a\u{e9}a").unwrap();
+    let bad_exclude = DiskQueryOptions {
+        exclude_hex: non_ascii.as_ptr(),
+        ..DiskQueryOptions::default()
+    };
+    let (rows, total, rc) = query(&db, &root, snap, bad_exclude);
+    assert_eq!(rc, -1);
+    assert_eq!(total, 0);
+    assert!(rows.is_empty());
 
     // Bad args and non-UTF8 strings map to the documented codes.
     let mut ctx = Rows::default();

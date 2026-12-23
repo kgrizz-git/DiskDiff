@@ -109,12 +109,15 @@ extension ScanModel {
         ].joined(separator: "|")
     }
 
-    /// Filter key plus session Trash exclusions and the current minute (so
-    /// relative date windows refresh over time).
-    private var activeQueryKey: String {
+    /// Filter key plus session Trash exclusions and, only for relative date
+    /// windows, the current minute so those windows refresh over time.
+    var activeQueryKey: String {
         let excludes = queryRuntime.removedPrefixes.sorted().joined(separator: ",")
-        let minute = Int(Date().timeIntervalSince1970 / 60)
-        return storedQueryKey + "|" + excludes + "|" + String(minute)
+        var key = storedQueryKey + "|" + excludes
+        if createdWindow != .all || modifiedWindow != .all {
+            key += "|" + String(Int(Date().timeIntervalSince1970 / 60))
+        }
+        return key
     }
 
     /// Complete saved snapshots answer filters over every stored entry rather

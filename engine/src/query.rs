@@ -6,7 +6,7 @@ use std::collections::BinaryHeap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
@@ -65,7 +65,10 @@ fn c_text(p: *const c_char) -> Result<String, QueryError> {
 
 fn relative<'a>(path: &'a [u8], root: &[u8]) -> &'a [u8] {
     let base = root.strip_suffix(b"/").unwrap_or(root);
-    if base.is_empty() || !path.starts_with(base) {
+    if base.is_empty()
+        || !path.starts_with(base)
+        || (path.len() > base.len() && path[base.len()] != b'/')
+    {
         return path;
     }
     let mut rel = &path[base.len()..];
@@ -105,7 +108,7 @@ fn extension(name: &str) -> String {
 }
 
 fn hex_bytes(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -222,6 +225,17 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     }
     let conn = Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    // Only complete snapshots are queryable; partial snapshots are never surfaced.
+    let complete: Option<i64> = conn
+        .query_row(
+            "select complete from snapshots where id=?1",
+            [opts.snapshot_id as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if complete != Some(1) {
+        return Err(QueryError::BadArg);
+    }
     let mut stmt = conn.prepare(
         "select raw_path, path, kind, dev, ino, clone_id,
                 nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
@@ -401,5 +415,20 @@ mod tests {
             decode_encoded_path("bad\u{FFFD}\u{200B}[0123456789abcdef]"),
             None
         );
+    }
+
+    #[test]
+    fn hex_bytes_rejects_invalid_and_non_ascii_inputs() {
+        assert_eq!(hex_bytes("6162"), Some(b"ab".to_vec()));
+        assert_eq!(hex_bytes("a\u{e9}a"), None);
+        assert_eq!(hex_bytes("6"), None);
+        assert_eq!(hex_bytes("zz"), None);
+    }
+
+    #[test]
+    fn relative_requires_a_path_boundary() {
+        assert_eq!(relative(b"/a/b", b"/a"), b"b");
+        assert_eq!(relative(b"/ab/c", b"/a"), b"/ab/c");
+        assert_eq!(relative(b"/a", b"/a"), b"/a");
     }
 }
