@@ -462,16 +462,24 @@ mod tests {
             .unwrap()
             .success());
         let (got, _) = collect(&dir);
-        let ids: Vec<(u64, u64)> = got
-            .iter()
-            .filter(|e| e.kind == Kind::File)
-            .map(|e| (e.clone_id, e.ino))
-            .collect();
+        let files: Vec<_> = got.iter().filter(|e| e.kind == Kind::File).collect();
+        let ids: Vec<(u64, u64)> = files.iter().map(|e| (e.clone_id, e.ino)).collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0].1, ids[1].1, "clone keeps distinct inodes");
         assert!(
             ids[0].0 != 0 && ids[0].0 == ids[1].0,
             "one clone group: {ids:?}"
+        );
+        // Fresh `cp -c` clones that still share a clone ID also share
+        // DATAALLOCSIZE on this APFS volume (measured 2026-12-23).
+        assert_eq!(
+            files[0].size_ondisk,
+            files[1].size_ondisk,
+            "shared clone allocation: {:?}",
+            files
+                .iter()
+                .map(|e| (e.clone_id, e.size_ondisk))
+                .collect::<Vec<_>>()
         );
         fs::remove_dir_all(&dir).unwrap();
     }

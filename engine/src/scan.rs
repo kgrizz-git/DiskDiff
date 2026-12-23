@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
 use crate::mounts;
-use crate::rules::is_other_users_path;
+use crate::privacy::PrivacyMap;
 use crate::util::home_dir;
 
 #[derive(Clone, Debug)]
@@ -197,17 +197,22 @@ struct Worker<'a> {
     prune_mounts: bool,
     root: PathBuf,
     home: &'static [u8],
+    /// Alias-aware FR-013 map resolved once for this scan root.
+    privacy: Arc<PrivacyMap>,
 }
 
 impl Worker<'_> {
     fn record_issue(&self, path: &std::path::Path, detail: String) {
-        if !is_other_users_path(path.as_os_str().as_bytes(), self.home) {
+        if !self
+            .privacy
+            .hide_details(path.as_os_str().as_bytes(), self.home)
+        {
             record_issue(self.issues, path, detail);
         }
     }
 
     fn handle(&self, e: Entry, parent_dev: u64) {
-        let hidden = is_other_users_path(&e.path, self.home);
+        let hidden = self.privacy.hide_details(&e.path, self.home);
         let counters = self.counters;
         counters.entries.fetch_add(1, Ordering::Relaxed);
         counters
@@ -486,6 +491,8 @@ where
     });
     let nthreads = opts.threads.clamp(1, 64);
     let root_path = opts.root.clone();
+    // Resolve the scan root once so every worker shares the same alias map.
+    let privacy = Arc::new(PrivacyMap::resolve(&opts.root));
     let mut handles = Vec::with_capacity(nthreads);
     for _ in 0..nthreads {
         let shared = Arc::clone(&shared);
@@ -499,6 +506,7 @@ where
         let prune = opts.prune_mounts;
         let root = root_path.clone();
         let home = home_dir().as_bytes();
+        let privacy = Arc::clone(&privacy);
         let slow_threshold_ms = if opts.slow_threshold_ms == 0 {
             1000
         } else {
@@ -518,6 +526,7 @@ where
                 prune_mounts: prune,
                 root,
                 home,
+                privacy,
             };
             worker.run();
         }));

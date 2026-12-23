@@ -1,6 +1,6 @@
 # Decision Log — Large File Finder
 
-Last reviewed: 2026-12-22
+Last reviewed: 2026-12-23
 
 **Date:** 2026-12-05
 **Source:** user answers to §9 ("Open questions for the user") of `BRAINSTORM-2026-12-05T1400-step5.md` (batch 1: Q1–Q7, batch 2: Q8–Q21, both 2026-12-05). Recommendations are Step 5's unless noted.
@@ -62,3 +62,5 @@ Last reviewed: 2026-12-22
 | 2026-12-22 | Schema v3: clone-aware folder cache | **Additive `entries.clone_id` column; seal folder-cache and rollup totals dedupe APFS clone groups** | Resolves the recorded clone-aware folder-cache follow-up. Migration is an additive `alter table entries add column clone_id integer`; `small_file_rollups.total_ondisk` also dedupes cloned small files, matching scanner/snapshot physical totals. |
 | 2026-12-23 | Schema v4: lossless raw paths for persisted queries | **Additive `entries.raw_path` blob; filter queries read persisted entries by raw bytes** | Enables FR-025–FR-031 filtering/sorting over the full saved result set rather than only the capped in-memory rows. Pre-v4 rows decode the stored encoded path losslessly for valid UTF-8/U+200B names; unrecoverable old non-UTF-8 rows are skipped fail-closed rather than returning a wrong path. |
 | 2026-12-23 | Schema v5: exact nanosecond entry timestamps | **Additive `entries.birth_ns` / `mtime_ns` columns; persisted queries use them with second-resolution fallback** | Matches live nanosecond filter cutoffs and sorts exactly; old rows fall back to the stored seconds. |
+| 2026-12-23 | 1A whole-bundle Trash refusal | **1A refuses Trash of a nonempty `.app` bundle root** | Direct denylist allows the bundle root, but the subtree walk treats `.app` as a protected ancestor, so ordinary bundle contents refuse the whole move. This conservative 1A refusal is intentional. 1B may allow whole-bundle root Trash with a context-aware subtree denylist that still blocks nested bundles, media libraries, and other protected descendants. |
+| 2026-12-23 | APFS clone allocation for shared clone IDs | **Shared `cp -c` clone groups keep equal `DATAALLOCSIZE`; first-seen on-disk size is representative** | Measured on this Mac 2026-12-23: fresh clones (including 3-way) share clone ID, refcnt > 1, and equal allocation. Truncate, append, or overwrite splits the mutated file onto a new clone ID with refcnt 1, which the engine already zeros. Scanner and seal passes may keep first-seen size for a shared clone ID. |

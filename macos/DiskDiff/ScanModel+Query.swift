@@ -1,10 +1,30 @@
 import DiskScan
 import Foundation
 
+/// Collision-free persisted-query identity. Filter strings are typed fields so
+/// a `|` inside a name or extension cannot alias a different filter pair.
+struct QueryKey: Hashable {
+    let snapshotId: UInt64
+    let createdWindow: CreatedWindow
+    let modifiedWindow: CreatedWindow
+    let showMetadataJunk: Bool
+    let showLikelyJunk: Bool
+    let kindFilter: KindFilter
+    let sizePreset: SizePreset
+    let sizeBasis: SizeBasis
+    let extensionFilter: String
+    let nameFilter: String
+    let maxDepth: Int
+    let sortOrder: SortOrder
+    let excludes: [String]
+    /// Present only for relative date windows; all-time keys omit it.
+    let minute: Int?
+}
+
 /// Runtime state for the asynchronous persisted query (main-thread owned).
 final class QueryRuntime {
-    var attemptKey: String?
-    var failedKey: String?
+    var attemptKey: QueryKey?
+    var failedKey: QueryKey?
     var work: DispatchWorkItem?
     /// Hex-encoded raw path prefixes moved to Trash in this session.
     var removedPrefixes: Set<String> = []
@@ -92,32 +112,31 @@ extension ScanModel {
         queryFilteredRows() != nil
     }
 
-    private var storedQueryKey: String {
-        [
-            String(snapshotId),
-            String(createdWindow.rawValue),
-            String(modifiedWindow.rawValue),
-            showMetadataJunk ? "1" : "0",
-            showLikelyJunk ? "1" : "0",
-            kindFilter.rawValue,
-            sizePreset.rawValue,
-            sizeBasis.rawValue,
-            extensionFilter,
-            nameFilter,
-            String(maxDepth),
-            sortOrder.rawValue
-        ].joined(separator: "|")
-    }
-
     /// Filter key plus session Trash exclusions and, only for relative date
     /// windows, the current minute so those windows refresh over time.
-    var activeQueryKey: String {
-        let excludes = queryRuntime.removedPrefixes.sorted().joined(separator: ",")
-        var key = storedQueryKey + "|" + excludes
+    var activeQueryKey: QueryKey {
+        let minute: Int?
         if createdWindow != .all || modifiedWindow != .all {
-            key += "|" + String(Int(Date().timeIntervalSince1970 / 60))
+            minute = Int(Self.queryNow().timeIntervalSince1970 / 60)
+        } else {
+            minute = nil
         }
-        return key
+        return QueryKey(
+            snapshotId: snapshotId,
+            createdWindow: createdWindow,
+            modifiedWindow: modifiedWindow,
+            showMetadataJunk: showMetadataJunk,
+            showLikelyJunk: showLikelyJunk,
+            kindFilter: kindFilter,
+            sizePreset: sizePreset,
+            sizeBasis: sizeBasis,
+            extensionFilter: extensionFilter,
+            nameFilter: nameFilter,
+            maxDepth: maxDepth,
+            sortOrder: sortOrder,
+            excludes: queryRuntime.removedPrefixes.sorted(),
+            minute: minute
+        )
     }
 
     /// Complete saved snapshots answer filters over every stored entry rather
@@ -134,7 +153,7 @@ extension ScanModel {
     }
 
     private func makeStoredQueryRequest() -> StoredQueryRequest {
-        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let now = UInt64(Self.queryNow().timeIntervalSince1970 * 1_000_000_000)
         let dayNS: UInt64 = 86_400_000_000_000
         let createdCutoff = createdWindow == .all
             ? 0
@@ -172,7 +191,7 @@ extension ScanModel {
         )
     }
 
-    private func scheduleStoredQueryIfNeeded(key: String) {
+    private func scheduleStoredQueryIfNeeded(key: QueryKey) {
         let runtime = queryRuntime
         if runtime.attemptKey == key || runtime.failedKey == key { return }
         runtime.attemptKey = key
@@ -185,7 +204,12 @@ extension ScanModel {
                     if self.queryRuntime.attemptKey == key {
                         self.queryRuntime.attemptKey = nil
                     }
-                    guard self.activeQueryKey == key else { return }
+                    guard self.activeQueryKey == key else {
+                        // Minute or filters moved on: drop the stale result
+                        // and run the current eligible key.
+                        self.scheduleStoredQueryIfNeeded(key: self.activeQueryKey)
+                        return
+                    }
                     if let result {
                         self.queryCacheKey = key
                         self.queryCacheRows = result.rows

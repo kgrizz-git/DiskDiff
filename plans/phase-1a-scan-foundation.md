@@ -53,6 +53,9 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - The tmutil preflight waits for process exit before draining stdout; output larger than the pipe buffer would hit the 3 s timeout and fail closed.
 - Other-user unreadable paths count toward `unreadable`/incomplete without a visible `scan_issue` row (details remain private).
 - Persisted-query scheduling is triggered from read getters (`filtered`/`knownRows`) as an idempotent side effect; move it to an explicit view task when filter state is refactored.
+- Pre-epoch timestamps stay deferred: `entry.rs` already stores 0 when a time is unavailable or before the Unix epoch.
+- Query ABI cutoffs stay `i64`; a cutoff greater than `i64::MAX` cannot be expressed and is deferred.
+- 1B may allow whole-bundle `.app` root Trash with a context-aware subtree denylist that still blocks nested bundles, media libraries, and other protected descendants. 1A keeps the conservative whole-bundle refusal.
 
 ## Exit
 

@@ -69,8 +69,12 @@ final class ScanModel: ObservableObject {
     private var publishedOnce = false
     /// Bounded engine→main handoff: at most four batches wait on main.
     private let deliverySlots = DispatchSemaphore(value: 4)
+    /// Clock for persisted-query minute keys and relative cutoffs. Tests
+    /// replace this to advance time without waiting on the wall clock.
+    static var queryNow: () -> Date = { Date() }
+
     /// Persisted-filter query cache (keyed by snapshot + filter state).
-    var queryCacheKey: String?
+    var queryCacheKey: QueryKey?
     var queryCacheRows: [EntryRow]?
     var queryCacheTotal = 0
     @Published var queryRevision = 0

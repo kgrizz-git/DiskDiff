@@ -15,6 +15,7 @@ final class ScanModelTests: XCTestCase {
 
     override func tearDown() {
         ScanModel.storeOverride = nil
+        ScanModel.queryNow = { Date() }
         if let storeDir { try? FileManager.default.removeItem(at: storeDir) }
         super.tearDown()
     }
@@ -58,11 +59,68 @@ final class ScanModelTests: XCTestCase {
         model.createdWindow = .all
         model.modifiedWindow = .all
         let allKey = model.activeQueryKey
-        XCTAssertTrue(allKey.hasSuffix("|"))
+        XCTAssertNil(allKey.minute)
         model.createdWindow = .week
         let relativeKey = model.activeQueryKey
-        XCTAssertFalse(relativeKey.hasSuffix("|"))
+        XCTAssertNotNil(relativeKey.minute)
         XCTAssertNotEqual(allKey, relativeKey)
+    }
+
+    func testPipeInFiltersYieldsDistinctQueryKeysAndSavedRows() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffQueryKey-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Saved-query rows only include files at or above the 10 MiB persist floor.
+        try Data(count: 11 << 20).write(to: dir.appendingPathComponent("a|b.txt"))
+        try Data(count: 11 << 20).write(to: dir.appendingPathComponent("plain.txt"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = ScanModel()
+        model.extensionFilter = "a|b"
+        model.nameFilter = "c"
+        let collidedLeft = model.activeQueryKey
+        model.extensionFilter = "a"
+        model.nameFilter = "b|c"
+        let collidedRight = model.activeQueryKey
+        XCTAssertNotEqual(collidedLeft, collidedRight)
+
+        let done = expectation(description: "scan finished")
+        model.start(root: dir.path) { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        XCTAssertEqual(model.persisted, 1)
+        model.createdWindow = .all
+        model.modifiedWindow = .all
+        model.extensionFilter = ""
+        model.nameFilter = "a|b"
+        waitForSavedQuery(model)
+        XCTAssertEqual(model.filtered.map(\.name), ["a|b.txt"])
+        model.nameFilter = "plain"
+        waitForSavedQuery(model)
+        XCTAssertEqual(model.filtered.map(\.name), ["plain.txt"])
+    }
+
+    func testStaleMinuteQueryReschedulesCurrentKey() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffStaleQuery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(count: 11 << 20).write(to: dir.appendingPathComponent("big.bin"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Start near the fixture birth time so the week cutoff keeps the file.
+        var now = Date()
+        ScanModel.queryNow = { now }
+        let model = ScanModel()
+        let done = expectation(description: "scan finished")
+        model.start(root: dir.path) { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        XCTAssertEqual(model.persisted, 1)
+        model.createdWindow = .week
+        model.nameFilter = "big"
+        XCTAssertNil(model.queryFilteredRows())
+        now = now.addingTimeInterval(60)
+        waitForSavedQuery(model)
+        XCTAssertEqual(model.filtered.map(\.name), ["big.bin"])
+        XCTAssertEqual(model.activeQueryKey.minute, Int(now.timeIntervalSince1970 / 60))
     }
 
     private func waitForSavedQuery(_ model: ScanModel, timeout: TimeInterval = 10) {

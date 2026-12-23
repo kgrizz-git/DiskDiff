@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
+use crate::privacy::PrivacyMap;
 use crate::rules;
 use crate::util::home_dir;
 
@@ -26,7 +27,7 @@ impl From<rusqlite::Error> for QueryError {
 }
 
 struct Ranked {
-    key: i64,
+    key: u64,
     path: Vec<u8>,
     entry: Entry,
 }
@@ -154,8 +155,37 @@ fn kind_of(text: &str) -> Kind {
 struct ParsedRow {
     path: Vec<u8>,
     entry: Entry,
-    birth_ns: i64,
-    mtime_ns: i64,
+    birth_ns: u64,
+    mtime_ns: u64,
+}
+
+/// Reinterpret a SQLite signed integer as the `u64` bits the writer stored.
+fn bits_u64(value: i64) -> u64 {
+    value as u64
+}
+
+/// Nanoseconds from the stored ns column, else a checked seconds fallback.
+/// A non-zero ns value keeps its bits (year-2300 stamps exceed `i64::MAX`).
+/// Seconds fallback runs only when ns is NULL/0; overflow yields 0 (unknown).
+fn decode_timestamp(ns: Option<i64>, seconds: i64) -> u64 {
+    if let Some(value) = ns {
+        if value != 0 {
+            return bits_u64(value);
+        }
+    }
+    if seconds <= 0 {
+        return 0;
+    }
+    match seconds.checked_mul(1_000_000_000) {
+        Some(v) if v > 0 => v as u64,
+        _ => 0,
+    }
+}
+
+/// True when a positive ABI cutoff excludes `stamp`. Zero/negative cutoffs
+/// stay disabled. Cutoffs above `i64::MAX` cannot be expressed on this ABI.
+fn cutoff_excludes(stamp: u64, cutoff: i64) -> bool {
+    cutoff > 0 && stamp < cutoff as u64
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
@@ -179,23 +209,19 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
             None => return Ok(None),
         },
     };
-    let birth_ns = birth_ns
-        .filter(|ns| *ns != 0)
-        .unwrap_or(birth.max(0) * 1_000_000_000);
-    let mtime_ns = mtime_ns
-        .filter(|ns| *ns != 0)
-        .unwrap_or(mtime.max(0) * 1_000_000_000);
+    let birth_ns = decode_timestamp(birth_ns, birth);
+    let mtime_ns = decode_timestamp(mtime_ns, mtime);
     let entry = Entry {
         path: path.clone(),
-        dev: dev.max(0) as u64,
-        ino: ino.max(0) as u64,
-        clone_id: clone_id.unwrap_or(0).max(0) as u64,
+        dev: bits_u64(dev),
+        ino: bits_u64(ino),
+        clone_id: clone_id.map(bits_u64).unwrap_or(0),
         kind: kind_of(&kind_text),
         nlink: nlink.max(0) as u64,
         size_logical: logical.max(0) as u64,
         size_ondisk: ondisk.max(0) as u64,
-        birth_ns: birth_ns.max(0) as u64,
-        mtime_ns: mtime_ns.max(0) as u64,
+        birth_ns,
+        mtime_ns,
         ctime_ns: 0,
         dataless: false,
         sparse: false,
@@ -236,6 +262,11 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     if complete != Some(1) {
         return Err(QueryError::BadArg);
     }
+    // Unresolvable roots hide every saved row (fail closed) without erroring.
+    let privacy = PrivacyMap::resolve(Path::new(&root));
+    if privacy.fail_closed() {
+        return Ok((Vec::new(), 0));
+    }
     let mut stmt = conn.prepare(
         "select raw_path, path, kind, dev, ino, clone_id,
                 nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
@@ -247,6 +278,9 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     } else {
         opts.limit as usize
     };
+    // Empty raw extension stays unrestricted. A normalized "." (or " . ")
+    // selects extensionless names, matching the live Swift filter.
+    let ext_active = !extension_filter.is_empty();
     let wanted_ext = extension_filter
         .trim_matches(|c: char| c == ' ' || c == '.')
         .to_lowercase();
@@ -265,7 +299,7 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         else {
             continue;
         };
-        if rules::is_other_users_path(&path, home) {
+        if privacy.hide_details(&path, home) {
             continue;
         }
         if excluded.iter().any(|p| is_or_under(&path, p)) {
@@ -276,10 +310,10 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
             continue;
         }
-        if opts.created_cutoff_ns != 0 && created < opts.created_cutoff_ns {
+        if cutoff_excludes(created, opts.created_cutoff_ns) {
             continue;
         }
-        if opts.modified_cutoff_ns != 0 && mtime_ns < opts.modified_cutoff_ns {
+        if cutoff_excludes(mtime_ns, opts.modified_cutoff_ns) {
             continue;
         }
         let size_value = if opts.size_basis == 1 {
@@ -304,7 +338,7 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
             _ => {}
         }
         let name = display(last_component(&path));
-        if !wanted_ext.is_empty() && extension(&name) != wanted_ext {
+        if ext_active && extension(&name) != wanted_ext {
             continue;
         }
         if !wanted_name.is_empty() && !name.to_lowercase().contains(&wanted_name) {
@@ -314,7 +348,7 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         let key = match opts.sort_order {
             1 => created,
             2 => mtime_ns,
-            _ => size_value as i64,
+            _ => size_value,
         };
         if heap.len() >= limit {
             let Some(Reverse(worst)) = heap.peek() else {
@@ -430,5 +464,31 @@ mod tests {
         assert_eq!(relative(b"/a/b", b"/a"), b"b");
         assert_eq!(relative(b"/ab/c", b"/a"), b"/ab/c");
         assert_eq!(relative(b"/a", b"/a"), b"/a");
+    }
+
+    #[test]
+    fn unsigned_timestamps_keep_high_bits_and_checked_fallback() {
+        let year_2300 = 10_413_792_000_000_000_000u64;
+        assert_eq!(decode_timestamp(Some(year_2300 as i64), 0), year_2300);
+        assert_eq!(
+            decode_timestamp(None, 1_700_000_000),
+            1_700_000_000_000_000_000
+        );
+        assert_eq!(
+            decode_timestamp(Some(0), 1_700_000_000),
+            1_700_000_000_000_000_000
+        );
+        // seconds * 1e9 overflows i64 → unknown
+        assert_eq!(decode_timestamp(None, 9_223_372_037), 0);
+        assert!(!cutoff_excludes(year_2300, 1_700_000_000_000_000_000));
+        assert!(!cutoff_excludes(1, 0));
+        assert!(!cutoff_excludes(1, -5));
+        assert!(cutoff_excludes(1, 2));
+    }
+
+    #[test]
+    fn identity_fields_keep_high_bits() {
+        assert_eq!(bits_u64(-1), u64::MAX);
+        assert_eq!(None::<i64>.map(bits_u64).unwrap_or(0), 0);
     }
 }

@@ -12,6 +12,7 @@ pub mod db;
 pub mod entry;
 pub mod filters;
 mod mounts;
+mod privacy;
 mod query;
 pub mod rules;
 pub mod scan;
