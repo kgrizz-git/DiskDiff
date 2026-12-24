@@ -315,26 +315,6 @@ fn retention_is_per_container_and_keeps_baselines() {
         .query_row("select count(*) from rollup_cache", [], |r| r.get(0))
         .unwrap();
     assert_eq!(tail_cache, 11);
-    // Tail snapshots record that their individual entry rows were removed;
-    // full/baseline snapshots stay queryable.
-    let no_entries: i64 = store
-        .conn
-        .query_row(
-            "select count(*) from snapshots where entries_retained=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let retained: i64 = store
-        .conn
-        .query_row(
-            "select count(*) from snapshots where entries_retained=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(no_entries, 6);
-    assert_eq!(retained, 5);
     let runs: i64 = store
         .conn
         .query_row("select count(*) from scan_runs", [], |r| r.get(0))

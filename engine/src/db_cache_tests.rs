@@ -161,6 +161,38 @@ fn v4_schema_migrates_ns_columns() {
 }
 
 #[test]
+fn retention_marks_rollup_only_tail_unretained() {
+    let mut store = Store::open_in_memory().unwrap();
+    for i in 1..=3 {
+        let run = store.begin_scan_run("c1", "v", "[]", i).unwrap();
+        let snap = store
+            .insert_snapshot(run, "c1", i, true, "v", "[]")
+            .unwrap();
+        let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+        w.push_batch(&[clone_entry("/f", 1, 0, 20 << 20)]).unwrap();
+        w.seal().unwrap();
+    }
+    let out = store.apply_retention(1, 1).unwrap();
+    assert_eq!((out.kept_full, out.kept_tail, out.removed), (1, 1, 1));
+    let flags: Vec<i64> = store
+        .conn
+        .prepare("select entries_retained from snapshots order by taken_at desc, id desc")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(flags, vec![1, 0]);
+    let removed_snap: i64 = store
+        .conn
+        .query_row("select count(*) from snapshots where id=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(removed_snap, 0);
+}
+
+#[test]
 fn v5_schema_marks_rollup_only_snapshots() {
     let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
