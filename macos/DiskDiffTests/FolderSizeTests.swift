@@ -93,6 +93,20 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertTrue(partial.contains("at least"))
     }
 
+    func testFoldersDoNotPushFilesOutOfTheCappedLists() {
+        let model = ScanModel()
+        let files = [row("/a/x/f1", bytes: 10), row("/a/x/f2", bytes: 9)]
+        model.rows = files + [row("/a/x", bytes: 0, kind: 1)]
+        model.recentRows = files
+        let folders = (1 ... 4).map {
+            row("/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total)
+        }
+        model.applyFolderTotals(folders, cap: 2)
+        XCTAssertEqual(model.rows.map(\.name), ["f1", "f2", "d4", "d3"])
+        XCTAssertEqual(model.recentRows.filter { !$0.isDir }, files)
+        XCTAssertEqual(model.recentRows.count, 4)
+    }
+
     func testNestedRemovalsAreNotSubtractedTwice() {
         let child = row("/a/b/c", bytes: 30)
         let parent = row("/a/b", bytes: 100, kind: 1, size: .total)

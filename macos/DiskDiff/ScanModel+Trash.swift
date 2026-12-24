@@ -59,25 +59,17 @@ extension ScanModel {
         let victims = knownRows.filter { selection.contains($0.id) }
         guard !victims.isEmpty else { return }
         isTrashing = true
-        if victims.contains(where: { $0.isDir || Self.isDirectoryNow($0.fileURL) }) {
-            // Subtree protection can walk large trees; keep it off main.
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let result = Self.partition(victims)
-                let measured = Self.measure(result.allowed)
-                DispatchQueue.main.async {
-                    self?.finishTrashPrompt(
-                        allowed: result.allowed, protectedCount: result.protectedItems.count,
-                        measured: measured
-                    )
-                }
+        // Protection checks and measuring read directories: keep them off main.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Self.partition(victims)
+            let measured = Self.measure(result.allowed)
+            DispatchQueue.main.async {
+                self?.finishTrashPrompt(
+                    allowed: result.allowed, protectedCount: result.protectedItems.count,
+                    measured: measured
+                )
             }
-            return
         }
-        let result = Self.partition(victims)
-        finishTrashPrompt(
-            allowed: result.allowed, protectedCount: result.protectedItems.count,
-            measured: Self.measure(result.allowed)
-        )
     }
 
     private func finishTrashPrompt(

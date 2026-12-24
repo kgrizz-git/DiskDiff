@@ -35,17 +35,14 @@ extension ScanModel {
 
     static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
 
-    /// Replace the streamed, size-less folder rows and re-rank both capped
-    /// lists. The engine returns every folder either list could keep.
-    func applyFolderTotals(_ folders: [EntryRow]) {
-        let largest = rows.filter { !$0.isDir } + folders
-        rows = Array(
-            largest.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(Self.rowCap)
-        )
-        let newest = recentRows.filter { !$0.isDir } + folders
-        recentRows = Array(
-            newest.sorted { $0.createdStamp > $1.createdStamp }.prefix(Self.rowCap)
-        )
+    /// Replace the streamed, size-less folder rows. Folders get their own cap:
+    /// every large file has folders above it that are at least as large, so a
+    /// shared cap would push files out of the list.
+    func applyFolderTotals(_ folders: [EntryRow], cap: Int = ScanModel.rowCap) {
+        rows = rows.filter { !$0.isDir }
+            + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
+        recentRows = recentRows.filter { !$0.isDir }
+            + folders.sorted { $0.createdStamp > $1.createdStamp }.prefix(cap)
     }
 
     /// Measure a selection as it is on disk now; nil if the engine refuses.
