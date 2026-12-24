@@ -5,7 +5,7 @@ use crate::scan::{scan_with_folders, ScanOptions};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 fn entry(path: &str, kind: Kind, size: u64) -> Entry {
@@ -166,14 +166,10 @@ fn walk(dir: &Path, cancel: bool, skip: Option<PathBuf>) -> HashMap<String, (u64
         prune_mounts: true,
         slow_threshold_ms: 0,
     };
-    let flag = Arc::new(AtomicBool::new(false));
-    let on_entry = Arc::clone(&flag);
+    // Cancel up front: a small tree can be fully read before a mid-scan cancel.
+    let flag = Arc::new(AtomicBool::new(cancel));
     let skip = Arc::new(Mutex::new(HashSet::from_iter(skip)));
-    let (_, tree) = scan_with_folders(&opts, flag, skip, move |_| {
-        if cancel {
-            on_entry.store(true, Ordering::Relaxed);
-        }
-    });
+    let (_, tree) = scan_with_folders(&opts, flag, skip, |_| {});
     by_path(&tree)
 }
 
@@ -206,7 +202,7 @@ fn walked_totals_match_the_tree() {
     assert_eq!((t[&key("a")].0, t[&key("a")].2), (10_000, true));
     assert!(!t[&key("c")].2);
 
-    // A cancelled scan never claims an exact root total.
+    // A folder the cancelled scan never read is not claimed as exact.
     assert!(walk(&dir, true, None)[dir.to_str().unwrap()].2);
     fs::remove_dir_all(&dir).unwrap();
 }
