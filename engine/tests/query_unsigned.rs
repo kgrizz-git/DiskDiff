@@ -78,12 +78,13 @@ fn query(db: &Path, root: &str, snap: u64, o: DiskQueryOptions) -> (Vec<Row>, u6
 
 fn schema(con: &rusqlite::Connection) {
     con.execute_batch(
-        "create table snapshots(id integer primary key, complete integer);
+        "create table snapshots(id integer primary key, complete integer,
+         entries_retained integer not null default 1);
          create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
          size_ondisk integer, birth integer, mtime integer, raw_path blob,
          birth_ns integer, mtime_ns integer);
-         insert into snapshots(id, complete) values(1, 1);",
+         insert into snapshots(id, complete, entries_retained) values(1, 1, 1);",
     )
     .unwrap();
 }

@@ -227,6 +227,7 @@ extension ScanModel {
         queryCacheTotal = 0
         queryRuntime.work?.cancel()
         queryRuntime.attemptKey = nil
+        queryRuntime.pendingKey = nil
         queryRuntime.failedKey = nil
     }
 

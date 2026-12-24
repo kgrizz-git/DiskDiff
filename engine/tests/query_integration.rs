@@ -107,12 +107,14 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     let db = db_dir.join("index.sqlite3");
     let con = rusqlite::Connection::open(&db).unwrap();
     con.execute_batch(
-        "create table snapshots(id integer primary key, complete integer);
+        "create table snapshots(id integer primary key, complete integer,
+         entries_retained integer not null default 1);
          create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
          size_ondisk integer, birth integer, mtime integer, raw_path blob,
          birth_ns integer, mtime_ns integer);
-         insert into snapshots(id, complete) values(1, 1), (2, 1), (3, 0);",
+         insert into snapshots(id, complete, entries_retained)
+           values(1, 1, 1), (2, 1, 1), (3, 0, 1), (4, 1, 0);",
     )
     .unwrap();
     con.execute(
@@ -141,8 +143,9 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
     assert_eq!(rc, 0);
     assert_eq!(total, 0);
     assert!(rows.is_empty());
-    // Partial and missing snapshots are refused by the query ABI.
-    for snapshot_id in [3, 99] {
+    // Partial, missing, and rollup-only (entries deleted by retention)
+    // snapshots are refused by the query ABI.
+    for snapshot_id in [3, 99, 4] {
         let (rows, total, rc) = query(&db, "/tmp", snapshot_id, DiskQueryOptions::default());
         assert_eq!(rc, -1, "snapshot {snapshot_id}");
         assert_eq!(total, 0);

@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -101,4 +101,13 @@ alter table entries add column raw_path blob;
 pub const SCHEMA_V5: &str = r#"
 alter table entries add column birth_ns integer;
 alter table entries add column mtime_ns integer;
+"#;
+
+/// v6: distinguish full snapshots (individual entry rows retained) from
+/// rollup-only tail snapshots whose entries retention removed.
+pub const SCHEMA_V6: &str = r#"
+alter table snapshots add column entries_retained integer not null default 1;
+update snapshots set entries_retained = 0
+ where complete = 1 and entry_count > 0
+   and not exists (select 1 from entries e where e.snapshot_id = snapshots.id);
 "#;

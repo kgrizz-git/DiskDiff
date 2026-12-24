@@ -23,7 +23,12 @@ struct QueryKey: Hashable {
 
 /// Runtime state for the asynchronous persisted query (main-thread owned).
 final class QueryRuntime {
+    /// Latest debounced request awaiting its 50 ms delay.
     var attemptKey: QueryKey?
+    /// Background query currently executing (one at a time).
+    var runningKey: QueryKey?
+    /// Latest stable key waiting for the running query to finish.
+    var pendingKey: QueryKey?
     var failedKey: QueryKey?
     var work: DispatchWorkItem?
     /// Hex-encoded raw path prefixes moved to Trash in this session.
@@ -33,6 +38,8 @@ final class QueryRuntime {
         work?.cancel()
         work = nil
         attemptKey = nil
+        runningKey = nil
+        pendingKey = nil
         failedKey = nil
         removedPrefixes = []
     }
@@ -193,40 +200,80 @@ extension ScanModel {
 
     private func scheduleStoredQueryIfNeeded(key: QueryKey) {
         let runtime = queryRuntime
-        if runtime.attemptKey == key || runtime.failedKey == key { return }
+        if runtime.failedKey == key { return }
+        if runtime.runningKey == key || runtime.pendingKey == key || runtime.attemptKey == key {
+            return
+        }
         runtime.attemptKey = key
-        let request = makeStoredQueryRequest()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.queryRuntime.attemptKey == key else { return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Self.runStoredQuery(request)
-                DispatchQueue.main.async {
-                    if self.queryRuntime.attemptKey == key {
-                        self.queryRuntime.attemptKey = nil
-                    }
-                    guard self.activeQueryKey == key else {
-                        // Minute or filters moved on: drop the stale result
-                        // and run the current eligible key.
-                        self.scheduleStoredQueryIfNeeded(key: self.activeQueryKey)
-                        return
-                    }
-                    if let result {
-                        self.queryCacheKey = key
-                        self.queryCacheRows = result.rows
-                        self.queryCacheTotal = result.total
-                        self.queryRuntime.failedKey = nil
-                    } else {
-                        self.queryCacheKey = nil
-                        self.queryCacheRows = nil
-                        self.queryRuntime.failedKey = key
-                    }
-                    self.queryRevision += 1
-                }
-            }
+            self.queryRuntime.attemptKey = nil
+            self.queryRuntime.work = nil
+            self.startStoredQueryIfPossible(key: key)
         }
         runtime.work?.cancel()
         runtime.work = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    /// At most one full saved-snapshot query runs at a time; rapid filter
+    /// changes replace a single pending key instead of piling up on the queue.
+    private func startStoredQueryIfPossible(key: QueryKey) {
+        let runtime = queryRuntime
+        guard hasStoredFilterQuery else { return }
+        if key != activeQueryKey {
+            scheduleStoredQueryIfNeeded(key: activeQueryKey)
+            return
+        }
+        if runtime.runningKey != nil {
+            runtime.pendingKey = key
+            return
+        }
+        runtime.pendingKey = nil
+        runtime.runningKey = key
+        let request = makeStoredQueryRequest()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Self.runStoredQuery(request)
+            DispatchQueue.main.async {
+                self?.finishStoredQuery(key: key, result: result)
+            }
+        }
+    }
+
+    private func finishStoredQuery(key: QueryKey, result: (rows: [EntryRow], total: Int)?) {
+        guard hasStoredFilterQuery else { return }
+        let runtime = queryRuntime
+        if runtime.runningKey == key {
+            runtime.runningKey = nil
+        } else if runtime.runningKey != nil {
+            return // superseded by a newer scan/session
+        }
+        let active = activeQueryKey
+        if active == key {
+            if let result {
+                queryCacheKey = key
+                queryCacheRows = result.rows
+                queryCacheTotal = result.total
+                runtime.failedKey = nil
+            } else {
+                queryCacheKey = nil
+                queryCacheRows = nil
+                runtime.failedKey = key
+            }
+            queryRevision += 1
+            runtime.pendingKey = nil
+            return
+        }
+        // Drop the stale result, then run the latest stable key immediately.
+        guard queryCacheKey != active else { return }
+        if let pending = runtime.pendingKey {
+            runtime.pendingKey = nil
+            if pending == active, runtime.failedKey != pending {
+                startStoredQueryIfPossible(key: pending)
+                return
+            }
+        }
+        scheduleStoredQueryIfNeeded(key: active)
     }
 
     private static func runStoredQuery(_ request: StoredQueryRequest) -> (rows: [EntryRow], total: Int)? {

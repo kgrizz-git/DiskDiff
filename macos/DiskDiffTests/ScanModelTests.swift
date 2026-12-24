@@ -99,6 +99,32 @@ final class ScanModelTests: XCTestCase {
         XCTAssertEqual(model.filtered.map(\.name), ["plain.txt"])
     }
 
+    func testRapidFilterChangesCoalesceToLatest() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffRapidQuery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(count: 11 << 20).write(to: dir.appendingPathComponent("big.bin"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = ScanModel()
+        let done = expectation(description: "scan finished")
+        model.start(root: dir.path) { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        model.createdWindow = .all
+        model.modifiedWindow = .all
+        for value in ["missing1", "missing2", "missing3"] {
+            model.nameFilter = value
+            XCTAssertNil(model.queryFilteredRows())
+        }
+        model.nameFilter = "big"
+        XCTAssertNil(model.queryFilteredRows())
+        waitForSavedQuery(model)
+        XCTAssertEqual(model.filtered.map(\.name), ["big.bin"])
+        XCTAssertNil(model.queryRuntime.attemptKey)
+        XCTAssertNil(model.queryRuntime.runningKey)
+        XCTAssertNil(model.queryRuntime.pendingKey)
+    }
+
     func testStaleMinuteQueryReschedulesCurrentKey() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskDiffStaleQuery-\(UUID().uuidString)")

@@ -161,6 +161,56 @@ fn v4_schema_migrates_ns_columns() {
 }
 
 #[test]
+fn v5_schema_marks_rollup_only_snapshots() {
+    let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tmp/engine-tests")
+        .join(format!("v5-migrate-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("index.sqlite3");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    {
+        let con = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            crate::schema::SCHEMA_V1,
+            crate::schema::SCHEMA_V2,
+            crate::schema::SCHEMA_V3,
+            crate::schema::SCHEMA_V4,
+            crate::schema::SCHEMA_V5,
+        ] {
+            con.execute_batch(schema).unwrap();
+        }
+        con.pragma_update(None, "user_version", 5).unwrap();
+        con.execute_batch(
+            "insert into snapshots(id, complete, entry_count) values
+               (1, 1, 3), (2, 1, 0), (3, 1, 2);
+             insert into entries(snapshot_id, path) values (3, '/kept');",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let version: i64 = store
+        .conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let flags: Vec<(i64, i64)> = store
+        .conn
+        .prepare("select id, entries_retained from snapshots order by id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // Old tail snapshot with deleted entries is marked non-retained;
+    // legacy empty and entry-bearing snapshots stay queryable.
+    assert_eq!(flags, vec![(1, 0), (2, 1), (3, 1)]);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn v2_schema_migrates_clone_id_column() {
     let dir: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")

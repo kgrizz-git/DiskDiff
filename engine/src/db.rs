@@ -442,6 +442,10 @@ impl Store {
                     out.kept_tail += 1;
                     out.entries_deleted +=
                         tx.execute("delete from entries where snapshot_id=?1", params![id])? as u64;
+                    tx.execute(
+                        "update snapshots set entries_retained=0 where id=?1",
+                        params![id],
+                    )?;
                     continue;
                 }
                 out.removed += 1;

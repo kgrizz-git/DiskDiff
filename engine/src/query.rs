@@ -251,15 +251,16 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     }
     let conn = Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
-    // Only complete snapshots are queryable; partial snapshots are never surfaced.
-    let complete: Option<i64> = conn
+    // Only sealed snapshots whose individual entry rows are still retained
+    // are queryable; retention leaves complete rollup-only tails behind.
+    let queryable: Option<(i64, i64)> = conn
         .query_row(
-            "select complete from snapshots where id=?1",
+            "select complete, entries_retained from snapshots where id=?1",
             [opts.snapshot_id as i64],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if complete != Some(1) {
+    if queryable != Some((1, 1)) {
         return Err(QueryError::BadArg);
     }
     // Unresolvable roots hide every saved row (fail closed) without erroring.

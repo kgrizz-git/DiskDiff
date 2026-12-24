@@ -404,7 +404,8 @@ impl<'a> SnapshotWriter<'a> {
             non_utf8_paths: self.non_utf8_total,
         };
         tx.execute(
-            "update snapshots set entry_count=?2, total_logical=?3, total_ondisk=?4 where id=?1",
+            "update snapshots set entry_count=?2, total_logical=?3, total_ondisk=?4,
+             entries_retained=1 where id=?1",
             params![
                 self.snapshot_id,
                 summary.discovered,

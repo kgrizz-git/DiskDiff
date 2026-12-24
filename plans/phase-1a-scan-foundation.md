@@ -50,6 +50,7 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 - Folder `rollup_cache` attribution for clone/hardlink groups spanning the 10 MiB floor charges the sub-floor member's parent (group counted once; the large member's parent can undercount); align attribution when folder totals are surfaced.
 - `/Users/Shared` and other `/Users/<x>` homes are conservatively hidden as other-user details (safe direction; counts stay in aggregates); revisit documentation/exceptions in 1B.
 - Pending `<60 s` timing-gate risks: the emitter thread builds hex ids byte-by-byte plus two C classifier calls per entry, and main re-sorts capped 20k `rows`/`recentRows` on each flush; measure and optimize (lazy fields/heap caps) under the gate.
+- Schema v6 (`entries_retained`): complete rollup-only tail snapshots stay recorded as retained=0 after retention deletes their entry rows; persisted query ABI rejects them instead of returning false empty results.
 - Pre-v4 snapshots decode valid UTF-8/U+200B encoded paths losslessly and skip unrecoverable non-UTF-8 old rows (new snapshots store raw_path); a historical backfill can be added if old snapshots are ever surfaced.
 - Retention's container key includes the scanned root (Q1 fallback), so many scanned roots each keep 2 full + 3 tail snapshots and can exceed the 2 GiB budget; replace with volume/container identity when the IOKit picker lands.
 - Trash protection refuses a folder whose subtree contains a protected descendant but reports only "protected", not which descendant blocked it.
