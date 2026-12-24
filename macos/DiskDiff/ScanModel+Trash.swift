@@ -139,7 +139,8 @@ extension ScanModel {
             volume = volumeURL.path
         }
         return TrashConfirmation(
-            count: allowed.count, bytes: bytes, logicalBytes: logicalBytes,
+            count: allowed.count, folders: allowed.filter(\.isDir).count,
+            bytes: bytes, logicalBytes: logicalBytes,
             protected: protected, paths: allowed.map(\.path), volume: volume
         )
     }
@@ -252,11 +253,22 @@ extension ScanModel {
 
     struct TrashConfirmation {
         let count: Int
+        /// Folders in `count`; their contents are missing from the byte totals.
+        let folders: Int
         let bytes: UInt64
         let logicalBytes: UInt64
         let protected: Int
         let paths: [String]
         let volume: String
+
+        /// Never presents a folder's zero directory row as its size.
+        var sizeSummary: String {
+            let unknown = "not computed for \(folders) folder\(folders == 1 ? "" : "s")"
+            if folders > 0, folders == count { return "Size: \(unknown)" }
+            let known = "On disk: \(ByteFormat.string(bytes))"
+                + " · Logical: \(ByteFormat.string(logicalBytes))"
+            return folders == 0 ? known : "\(known) (excluding folders; \(unknown))"
+        }
     }
 
     func confirm(_ request: TrashConfirmation) -> Bool {
@@ -265,8 +277,7 @@ extension ScanModel {
         }
         let alert = NSAlert()
         alert.messageText = "Move \(request.count) item\(request.count == 1 ? "" : "s") to the Trash?"
-        var info = "Volume: \(request.volume)\nOn disk: \(ByteFormat.string(request.bytes))"
-            + " · Logical: \(ByteFormat.string(request.logicalBytes))\n\n"
+        var info = "Volume: \(request.volume)\n\(request.sizeSummary)\n\n"
         if request.paths.count <= 10 {
             info += request.paths.joined(separator: "\n")
         } else {

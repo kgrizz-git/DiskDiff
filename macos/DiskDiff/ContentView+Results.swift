@@ -19,17 +19,21 @@ extension ContentView {
             }
             .width(min: 200)
             TableColumn("On disk") { row in
-                Text(ByteFormat.string(row.ondisk))
+                Text(row.sizeText(.ondisk))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .frame(width: 112, alignment: .trailing)
                     .monospacedDigit()
+                    .help(row.sizeHelp)
+                    .accessibilityLabel(row.sizeAccessibilityText(.ondisk))
             }
             .width(120)
             TableColumn("Logical") { row in
-                Text(ByteFormat.string(row.logical))
+                Text(row.sizeText(.logical))
                     .font(.system(size: 12, design: .monospaced))
                     .frame(width: 96, alignment: .trailing)
                     .monospacedDigit()
+                    .help(row.sizeHelp)
+                    .accessibilityLabel(row.sizeAccessibilityText(.logical))
             }
             .width(104)
             TableColumn("Created") { row in
@@ -144,6 +148,7 @@ extension ContentView {
             Group {
                 Text("On-disk size: bulk DATAALLOCSIZE; the lstat fallback uses st_blocks")
                 Text("  × 512 (unreliable on exFAT). Logical size is always available.")
+                Text("Folder sizes are not computed yet and show as —.")
                 Text("Online-only (dataless) files count no local bytes.")
                 Text("Aggregation floor: 10 MiB. Smaller files roll up per folder/month/kind;")
                 Text("  rollup rows cannot answer arbitrary per-file queries.")

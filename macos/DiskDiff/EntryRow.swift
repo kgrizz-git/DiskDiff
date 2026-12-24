@@ -32,6 +32,18 @@ struct EntryRow: Identifiable, Equatable {
     var approximateDate: Bool { birth == 0 }
     var createdStamp: UInt64 { birth > 0 ? birth : mtime }
 
+    /// Directory rows carry zero bytes by rule (SPEC 3.1) and descendant totals
+    /// are not surfaced yet, so a folder size is unknown, never "0 B".
+    func sizeText(_ basis: SizeBasis) -> String {
+        isDir ? "—" : ByteFormat.string(basis.value(self))
+    }
+
+    func sizeAccessibilityText(_ basis: SizeBasis) -> String {
+        isDir ? "Folder size not computed" : sizeText(basis)
+    }
+
+    var sizeHelp: String { isDir ? "Folder size not computed yet" : "" }
+
     var kindLabel: String {
         switch kind {
         case 1: return "Folder"
