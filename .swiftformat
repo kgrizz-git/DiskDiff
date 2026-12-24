@@ -1,0 +1,6 @@
+# SwiftFormat configuration (see plans/phase-1a-scan-foundation.md quality gates)
+--maxwidth 110
+--swiftversion 5
+--exclude tmp, target, macos/DiskDiff.xcodeproj
+# SwiftLint owns trailing-comma policy (they disagree by default).
+--disable trailingCommas

@@ -1,14 +1,16 @@
 # AGENTS.md — DiskDiff
 
-Last reviewed: 2026-12-18
+Last reviewed: 2026-12-23
 
 ## Purpose
 
-DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whose differentiator is trustworthy growth/delta tracking with attribution. This repo is days old: spec signed off 2026-12-18, no source code yet.
+DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whose differentiator is trustworthy growth/delta tracking with attribution. Spec signed off 2026-12-18; Phase-1A engine + macOS app implementation is in progress on `phase-1a-impl` (PR #10).
 
 ## Layout
 
-- `dev-docs/` — spec, decision log, brainstorms (see `dev-docs/README.md`). Reference material; update only deliberately.
+- `engine/` — Rust scan engine (`diskscan-engine`; lib `diskscan`, CLI `diskscan-cli`) behind a C ABI (`engine/include/diskscan.h` + `module.modulemap`).
+- `macos/` — SwiftUI app. `macos/project.yml` is the xcodegen source; `macos/DiskDiff.xcodeproj` is generated and committed. Bundle ID placeholder `io.github.kgrizz-git.DiskDiff.dev` is **not frozen** (OI-06 pending).
+- `dev-docs/` — spec, decision log, brainstorms, Phase-0 spike reports (`dev-docs/spikes/`). Reference material; update only deliberately.
 - `plans/` — `MASTER_PLAN.md` plus one detailed plan per phase (0, 1A, 1B, 2, 3, and repo-setup/polish). Completed plans move to `plans/archive/`; a plan's `Status:` header carries its lifecycle state (not started → in progress → complete/abandoned).
 - `hooks/scripts/` — policy check scripts wired by `.pre-commit-config.yaml` (adopted from the template seed).
 - `CHANGELOG.md` — public entries; harness/internal work under `### Internal` (see the changelog convention).
@@ -26,7 +28,25 @@ DiskDiff is a native macOS (SwiftUI) + Rust-scan-engine disk usage analyzer whos
 
 ## Build and test commands
 
-Arrive with Phase-1 code — the Rust crate and Xcode app names are decided in `plans/phase-1a-scan-foundation.md`, and the real commands (`cargo test`, `xcodebuild test -scheme …`) will be recorded here then. Until code exists, the harness commands are:
+Phase-1 code exists. Engine (repo root, Rust workspace; artifacts in `target/`):
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo llvm-cov --workspace --fail-under-lines 85     # floor decided 2026-12-19
+```
+
+App (`macos/`; regenerate the project after editing `project.yml`):
+
+```bash
+cd macos && xcodegen generate
+xcodebuild test -scheme DiskDiff -destination 'platform=macOS'
+swiftlint lint --strict
+swiftformat --lint .
+```
+
+Harness commands:
 
 ```bash
 pre-commit run --all-files                                  # all policy + secret hooks

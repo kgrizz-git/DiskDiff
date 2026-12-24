@@ -1,0 +1,335 @@
+import DiskScan
+import Foundation
+
+/// Collision-free persisted-query identity. Filter strings are typed fields so
+/// a `|` inside a name or extension cannot alias a different filter pair.
+struct QueryKey: Hashable {
+    let snapshotId: UInt64
+    let createdWindow: CreatedWindow
+    let modifiedWindow: CreatedWindow
+    let showMetadataJunk: Bool
+    let showLikelyJunk: Bool
+    let kindFilter: KindFilter
+    let sizePreset: SizePreset
+    let sizeBasis: SizeBasis
+    let extensionFilter: String
+    let nameFilter: String
+    let maxDepth: Int
+    let sortOrder: SortOrder
+    let excludes: [String]
+    /// Present only for relative date windows; all-time keys omit it.
+    let minute: Int?
+}
+
+/// Runtime state for the asynchronous persisted query (main-thread owned).
+final class QueryRuntime {
+    /// Latest debounced request awaiting its 50 ms delay.
+    var attemptKey: QueryKey?
+    /// Background query currently executing (one at a time).
+    var runningKey: QueryKey?
+    /// Latest stable key waiting for the running query to finish.
+    var pendingKey: QueryKey?
+    var failedKey: QueryKey?
+    var work: DispatchWorkItem?
+    /// Hex-encoded raw path prefixes moved to Trash in this session.
+    var removedPrefixes: Set<String> = []
+
+    func reset() {
+        work?.cancel()
+        work = nil
+        attemptKey = nil
+        runningKey = nil
+        pendingKey = nil
+        failedKey = nil
+        removedPrefixes = []
+    }
+}
+
+/// Owned strings/values captured on main and read by the query worker.
+struct StoredQueryRequest {
+    let dbPath: String
+    let root: String
+    let extensionFilter: String
+    let nameFilter: String
+    let excludeHex: String
+    let snapshotId: UInt64
+    let sizeFloor: UInt64
+    let createdCutoff: Int64
+    let modifiedCutoff: Int64
+    let kindValue: Int32
+    let sortValue: Int32
+    let showMetadata: Int32
+    let showLikelyJunk: Int32
+    let sizeBasis: Int32
+    let maxDepth: Int32
+    let limit: UInt32
+}
+
+struct QueryPointers {
+    let database: UnsafePointer<CChar>?
+    let root: UnsafePointer<CChar>?
+    let ext: UnsafePointer<CChar>?
+    let name: UnsafePointer<CChar>?
+    let exclude: UnsafePointer<CChar>?
+}
+
+/// Collects rows returned by the engine's persisted-entry query callback.
+final class QueryCollector {
+    let root: String
+    var rows: [EntryRow] = []
+
+    init(root: String) {
+        self.root = root
+    }
+}
+
+let queryTrampoline: DiskBatchCb = { entries, count, user in
+    guard let entries, let user else { return 1 }
+    let collector = Unmanaged<QueryCollector>.fromOpaque(user).takeUnretainedValue()
+    collector.rows.reserveCapacity(collector.rows.count + count)
+    for index in 0 ..< count {
+        let record = entries[index]
+        guard let rawPath = record.path else { continue }
+        let pathBytes = UnsafeBufferPointer(
+            start: UnsafeRawPointer(rawPath).assumingMemoryBound(to: UInt8.self),
+            count: Int(record.path_len)
+        ).map { $0 }
+        collector.rows.append(
+            EntryRow(
+                pathBytes: pathBytes,
+                kind: record.kind,
+                ondisk: record.size_ondisk,
+                logical: record.size_logical,
+                birth: record.birth_unix_ns,
+                mtime: record.mtime_unix_ns,
+                root: collector.root
+            )
+        )
+    }
+    return 0
+}
+
+extension ScanModel {
+    var hasStoredFilterQuery: Bool {
+        persisted == 1 && snapshotId > 0 && !scanRoot.isEmpty
+    }
+
+    /// True only when saved-result rows for the current filters are loaded.
+    var usesSavedQueryResults: Bool {
+        queryFilteredRows() != nil
+    }
+
+    /// Filter key plus session Trash exclusions and, only for relative date
+    /// windows, the current minute so those windows refresh over time.
+    var activeQueryKey: QueryKey {
+        let minute: Int?
+        if createdWindow != .all || modifiedWindow != .all {
+            minute = Int(Self.queryNow().timeIntervalSince1970 / 60)
+        } else {
+            minute = nil
+        }
+        return QueryKey(
+            snapshotId: snapshotId,
+            createdWindow: createdWindow,
+            modifiedWindow: modifiedWindow,
+            showMetadataJunk: showMetadataJunk,
+            showLikelyJunk: showLikelyJunk,
+            kindFilter: kindFilter,
+            sizePreset: sizePreset,
+            sizeBasis: sizeBasis,
+            extensionFilter: extensionFilter,
+            nameFilter: nameFilter,
+            maxDepth: maxDepth,
+            sortOrder: sortOrder,
+            excludes: queryRuntime.removedPrefixes.sorted(),
+            minute: minute
+        )
+    }
+
+    /// Complete saved snapshots answer filters over every stored entry rather
+    /// than only the capped in-memory rows. If the background query has not
+    /// completed yet (or failed), returns nil so the live capped set shows.
+    func queryFilteredRows() -> [EntryRow]? {
+        guard hasStoredFilterQuery else { return nil }
+        let key = activeQueryKey
+        if queryCacheKey == key, let rows = queryCacheRows {
+            return rows
+        }
+        scheduleStoredQueryIfNeeded(key: key)
+        return nil
+    }
+
+    private func makeStoredQueryRequest() -> StoredQueryRequest {
+        let now = UInt64(Self.queryNow().timeIntervalSince1970 * 1_000_000_000)
+        let dayNS: UInt64 = 86_400_000_000_000
+        let createdCutoff = createdWindow == .all
+            ? 0
+            : Int64(now - UInt64(createdWindow.rawValue) * dayNS)
+        let modifiedCutoff = modifiedWindow == .all
+            ? 0
+            : Int64(now - UInt64(modifiedWindow.rawValue) * dayNS)
+        let kindValue: Int32 = switch kindFilter {
+        case .files: 1
+        case .folders: 2
+        default: 0
+        }
+        let sortValue: Int32 = switch sortOrder {
+        case .created: 1
+        case .modified: 2
+        default: 0
+        }
+        return StoredQueryRequest(
+            dbPath: Self.storeURL.path,
+            root: scanRoot,
+            extensionFilter: extensionFilter,
+            nameFilter: nameFilter,
+            excludeHex: queryRuntime.removedPrefixes.sorted().joined(separator: "\n"),
+            snapshotId: snapshotId,
+            sizeFloor: sizePreset == .all ? 0 : sizePreset.floor,
+            createdCutoff: createdCutoff,
+            modifiedCutoff: modifiedCutoff,
+            kindValue: kindValue,
+            sortValue: sortValue,
+            showMetadata: showMetadataJunk ? 1 : 0,
+            showLikelyJunk: showLikelyJunk ? 1 : 0,
+            sizeBasis: sizeBasis == .logical ? 1 : 0,
+            maxDepth: Int32(maxDepth),
+            limit: UInt32(Self.rowCap)
+        )
+    }
+
+    private func scheduleStoredQueryIfNeeded(key: QueryKey) {
+        let runtime = queryRuntime
+        if runtime.failedKey == key { return }
+        if runtime.runningKey == key || runtime.pendingKey == key || runtime.attemptKey == key {
+            return
+        }
+        runtime.attemptKey = key
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.queryRuntime.attemptKey == key else { return }
+            self.queryRuntime.attemptKey = nil
+            self.queryRuntime.work = nil
+            self.startStoredQueryIfPossible(key: key)
+        }
+        runtime.work?.cancel()
+        runtime.work = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    /// At most one full saved-snapshot query runs at a time; rapid filter
+    /// changes replace a single pending key instead of piling up on the queue.
+    private func startStoredQueryIfPossible(key: QueryKey) {
+        let runtime = queryRuntime
+        guard hasStoredFilterQuery else { return }
+        if key != activeQueryKey {
+            scheduleStoredQueryIfNeeded(key: activeQueryKey)
+            return
+        }
+        if runtime.runningKey != nil {
+            runtime.pendingKey = key
+            return
+        }
+        runtime.pendingKey = nil
+        runtime.runningKey = key
+        let request = makeStoredQueryRequest()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Self.runStoredQuery(request)
+            DispatchQueue.main.async {
+                self?.finishStoredQuery(key: key, result: result)
+            }
+        }
+    }
+
+    func finishStoredQuery(key: QueryKey, result: (rows: [EntryRow], total: Int)?) {
+        guard hasStoredFilterQuery else { return }
+        let runtime = queryRuntime
+        if runtime.runningKey == key {
+            runtime.runningKey = nil
+        } else if runtime.runningKey != nil {
+            return // superseded by a newer scan/session
+        }
+        let active = activeQueryKey
+        if active == key {
+            if let result {
+                queryCacheKey = key
+                queryCacheRows = result.rows
+                queryCacheTotal = result.total
+                runtime.failedKey = nil
+            } else {
+                queryCacheKey = nil
+                queryCacheRows = nil
+                runtime.failedKey = key
+            }
+            queryRevision += 1
+            runtime.pendingKey = nil
+            return
+        }
+        // Drop the stale result, then run the latest stable key immediately.
+        guard queryCacheKey != active else {
+            runtime.pendingKey = nil
+            return
+        }
+        if let pending = runtime.pendingKey {
+            runtime.pendingKey = nil
+            if pending == active, runtime.failedKey != pending {
+                startStoredQueryIfPossible(key: pending)
+                return
+            }
+        }
+        scheduleStoredQueryIfNeeded(key: active)
+    }
+
+    private static func runStoredQuery(_ request: StoredQueryRequest) -> (rows: [EntryRow], total: Int)? {
+        let collector = QueryCollector(root: request.root)
+        var total: UInt64 = 0
+        let resultCode: Int32 = request.dbPath.withCString { dbC in
+            request.root.withCString { rootC in
+                request.extensionFilter.withCString { extC in
+                    request.nameFilter.withCString { nameC in
+                        request.excludeHex.withCString { excludeC in
+                            var opts = options(request, QueryPointers(
+                                database: dbC,
+                                root: rootC,
+                                ext: extC,
+                                name: nameC,
+                                exclude: excludeC
+                            ))
+                            return diskscan_query_entries(
+                                &opts,
+                                queryTrampoline,
+                                Unmanaged.passUnretained(collector).toOpaque(),
+                                &total
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        guard resultCode == 0 else { return nil }
+        return (collector.rows, Int(total))
+    }
+
+    private static func options(
+        _ request: StoredQueryRequest, _ pointers: QueryPointers
+    ) -> DiskQueryOptions {
+        var opts = DiskQueryOptions()
+        opts.db_path = pointers.database
+        opts.root = pointers.root
+        opts.extension = pointers.ext
+        opts.name = pointers.name
+        opts.exclude_hex = pointers.exclude
+        opts.snapshot_id = request.snapshotId
+        opts.size_floor = request.sizeFloor
+        opts.created_cutoff_ns = request.createdCutoff
+        opts.modified_cutoff_ns = request.modifiedCutoff
+        opts.kind_filter = request.kindValue
+        opts.show_metadata = request.showMetadata
+        opts.show_likely_junk = request.showLikelyJunk
+        opts.size_basis = request.sizeBasis
+        opts.sort_order = request.sortValue
+        opts.max_depth = request.maxDepth
+        opts.limit = request.limit
+        opts.reserved = 0
+        return opts
+    }
+}
