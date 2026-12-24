@@ -4,7 +4,7 @@ Last reviewed: 2026-12-24
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
-> **Status: very early — not for public use yet.** Phase-1A engine + macOS app code exists on `phase-1a-impl` (PR #10), but there is no release or binary yet; remaining 1A work is tracked in `plans/phase-1a-scan-foundation.md`. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
+> **Status: very early — not for public use yet.** Phase-1A engine + macOS app code exists, but there is no release or binary yet; remaining 1A work is tracked in `plans/phase-1a-scan-foundation.md`. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
 
 ## Where things stand
 

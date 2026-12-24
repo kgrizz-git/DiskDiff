@@ -17,6 +17,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
+use crate::folder_totals::{DirSums, FolderTree, Seen};
+use crate::issues::record_issue;
 use crate::mounts;
 use crate::privacy::PrivacyMap;
 use crate::util::home_dir;
@@ -78,15 +80,9 @@ struct Counters {
 struct Queue {
     /// Each queued directory with its own device, so mount pruning compares a
     /// child against its containing directory (firmlinks keep the same device;
-    /// mount points change it).
-    paths: VecDeque<(PathBuf, u64)>,
+    /// mount points change it), and its folder-tree id.
+    paths: VecDeque<(PathBuf, u64, u32)>,
     pending: u64,
-}
-
-#[derive(Default)]
-struct Seen {
-    hardlinks: HashSet<(u64, u64)>,
-    clones: HashSet<(u64, u64)>,
 }
 
 /// Owns the consumer callback. Runs on its own thread so no scan lock is
@@ -132,29 +128,6 @@ fn should_prune(
     prune && (mount_point || dev != parent_dev || mounts.contains(&(dev, ino)))
 }
 
-/// Issue category from its detail prefix (the UI splits on the same labels).
-fn issue_kind(detail: &str) -> &'static str {
-    if detail.starts_with("slow directory") {
-        "slow"
-    } else if detail.starts_with("skipped") {
-        "skipped"
-    } else {
-        "unreadable"
-    }
-}
-
-/// Record an issue with a per-category cap, so slow/skipped entries can
-/// neither evict unreadable paths nor starve each other.
-fn record_issue(issues: &Mutex<Vec<(String, String)>>, path: &std::path::Path, detail: String) {
-    let kind = issue_kind(&detail);
-    let cap = if kind == "unreadable" { 1000 } else { 100 };
-    let mut v = issues.lock().unwrap_or_else(|p| p.into_inner());
-    let same_kind = v.iter().filter(|(_, d)| issue_kind(d) == kind).count();
-    if same_kind < cap {
-        v.push((path.to_string_lossy().into_owned(), detail));
-    }
-}
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panicked worker must not poison the rest of the scan.
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -188,6 +161,7 @@ struct Worker<'a> {
     counters: &'a Arc<Counters>,
     tx: &'a std::sync::mpsc::SyncSender<Entry>,
     seen: &'a Arc<Mutex<Seen>>,
+    tree: &'a Arc<Mutex<FolderTree>>,
     cancel: &'a Arc<AtomicBool>,
     mounts: &'a Arc<HashSet<(u64, u64)>>,
     issues: &'a Arc<Mutex<Vec<(String, String)>>>,
@@ -211,7 +185,7 @@ impl Worker<'_> {
         }
     }
 
-    fn handle(&self, e: Entry, parent_dev: u64) {
+    fn handle(&self, e: Entry, parent_dev: u64, sums: &mut DirSums<'_>) {
         let hidden = self.privacy.hide_details(&e.path, self.home);
         let counters = self.counters;
         counters.entries.fetch_add(1, Ordering::Relaxed);
@@ -229,17 +203,17 @@ impl Worker<'_> {
         let mut count_du = true;
         let mut count_physically = true;
         if e.kind == Kind::File && (e.nlink > 1 || e.clone_id != 0) {
-            let mut s = lock(self.seen);
-            if e.nlink > 1 && !s.hardlinks.insert((e.dev, e.ino)) {
+            let folder = (!hidden).then_some(sums.id);
+            let (new_link, new_clone) = lock(self.seen).record(&e, folder);
+            if !new_link {
                 count_du = false;
-                count_physically = false;
                 counters.hardlinks_deduped.fetch_add(1, Ordering::Relaxed);
             }
-            // Clone IDs are only unique within a volume.
-            if e.clone_id != 0 && !s.clones.insert((e.dev, e.clone_id)) {
-                count_physically = false;
-            }
+            count_physically = new_link && new_clone;
+        } else if e.kind != Kind::Dir && !hidden {
+            sums.add(&e);
         }
+        sums.withheld |= hidden && e.kind != Kind::Dir;
         if count_du {
             counters.ondisk.fetch_add(e.size_ondisk, Ordering::Relaxed);
         }
@@ -254,14 +228,16 @@ impl Worker<'_> {
             // so dev/ino cannot identify it). The device and mount-root checks
             // stay as backstops. APFS firmlinks report the same device and are
             // walked.
-            if should_prune(
+            let pruned = should_prune(
                 self.prune_mounts,
                 e.mount_point,
                 e.dev,
                 parent_dev,
                 e.ino,
                 self.mounts,
-            ) {
+            );
+            let id = lock(self.tree).add(sums.id, &e, hidden, pruned);
+            if pruned {
                 counters.mount_boundaries.fetch_add(1, Ordering::Relaxed);
                 // Still stream the mount point itself: the counters above
                 // include it, so the streamed rows must too.
@@ -273,7 +249,7 @@ impl Worker<'_> {
             let path = PathBuf::from(OsStr::from_bytes(&e.path));
             let (lock, cvar) = &**self.shared;
             let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
-            q.paths.push_back((path, e.dev));
+            q.paths.push_back((path, e.dev, id));
             q.pending += 1;
             cvar.notify_one();
         }
@@ -298,7 +274,7 @@ impl Worker<'_> {
             if self.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let (dir, dir_dev) = {
+            let (dir, dir_dev, dir_id) = {
                 let (lock, cvar) = &**self.shared;
                 let mut q = lock.lock().unwrap_or_else(|p| p.into_inner());
                 loop {
@@ -318,6 +294,7 @@ impl Worker<'_> {
             let _guard = DirGuard {
                 shared: self.shared,
             };
+            let mut sums = DirSums::new(self.tree, dir_id);
             {
                 let skipped = lock(self.skip);
                 if skipped.iter().any(|s| dir.starts_with(s)) {
@@ -348,7 +325,7 @@ impl Worker<'_> {
                     no_follow,
                     |e| {
                         any = true;
-                        self.handle(e, dir_dev);
+                        self.handle(e, dir_dev, &mut sums);
                     },
                 );
                 match bulk {
@@ -362,6 +339,10 @@ impl Worker<'_> {
                             self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
                             self.record_issue(&dir, "skipped by user".to_string());
                         }
+                        // A cancelled read also ends in Ok, so check the flag.
+                        sums.complete = out.malformed == 0
+                            && !out.stopped
+                            && !self.cancel.load(Ordering::Relaxed);
                         self.note_slow(&dir, dir_started);
                         continue;
                     }
@@ -398,6 +379,7 @@ impl Worker<'_> {
                     continue;
                 }
             };
+            let mut complete = true;
             for dirent in rd {
                 if self.cancel.load(Ordering::Relaxed) {
                     return;
@@ -408,6 +390,7 @@ impl Worker<'_> {
                 {
                     self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
                     self.record_issue(&dir, "skipped by user".to_string());
+                    complete = false;
                     break;
                 }
                 let child = match dirent {
@@ -415,6 +398,7 @@ impl Worker<'_> {
                     Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
                         self.record_issue(&dir, e.to_string());
+                        complete = false;
                         continue;
                     }
                 };
@@ -424,11 +408,13 @@ impl Worker<'_> {
                     Err(e) => {
                         self.counters.unreadable.fetch_add(1, Ordering::Relaxed);
                         self.record_issue(&child, e.to_string());
+                        complete = false;
                         continue;
                     }
                 };
-                self.handle(Entry::from_metadata(&child, &md), dir_dev);
+                self.handle(Entry::from_metadata(&child, &md), dir_dev, &mut sums);
             }
+            sums.complete = complete;
             self.note_slow(&dir, dir_started);
         }
     }
@@ -455,6 +441,19 @@ pub fn scan_with_skip<F>(
 where
     F: FnMut(&Entry) + Send + 'static,
 {
+    scan_with_folders(opts, cancel, skip, emit).0
+}
+
+/// `scan_with_skip` that also returns every folder's descendant totals.
+pub fn scan_with_folders<F>(
+    opts: &ScanOptions,
+    cancel: Arc<AtomicBool>,
+    skip: Arc<Mutex<HashSet<PathBuf>>>,
+    emit: F,
+) -> (ScanStats, FolderTree)
+where
+    F: FnMut(&Entry) + Send + 'static,
+{
     let t0 = Instant::now();
     let mounts = Arc::new(if opts.prune_mounts {
         mounts::mount_roots()
@@ -468,13 +467,15 @@ where
         .unwrap_or(0);
     let shared: Shared = Arc::new((
         Mutex::new(Queue {
-            paths: VecDeque::from([(opts.root.clone(), root_dev)]),
+            paths: VecDeque::from([(opts.root.clone(), root_dev, FolderTree::ROOT)]),
             pending: 1,
         }),
         Condvar::new(),
     ));
     let counters = Arc::new(Counters::default());
     let seen = Arc::new(Mutex::new(Seen::default()));
+    let root_bytes = opts.root.as_os_str().as_bytes().to_vec();
+    let tree = Arc::new(Mutex::new(FolderTree::new(root_bytes)));
     let issues: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = std::sync::mpsc::sync_channel::<Entry>(1024);
     let emitter_cancel = Arc::clone(&cancel);
@@ -499,6 +500,7 @@ where
         let counters = Arc::clone(&counters);
         let tx = tx.clone();
         let seen = Arc::clone(&seen);
+        let tree = Arc::clone(&tree);
         let cancel = Arc::clone(&cancel);
         let mounts = Arc::clone(&mounts);
         let issues = Arc::clone(&issues);
@@ -518,6 +520,7 @@ where
                 counters: &counters,
                 tx: &tx,
                 seen: &seen,
+                tree: &tree,
                 cancel: &cancel,
                 mounts: &mounts,
                 issues: &issues,
@@ -542,10 +545,13 @@ where
         Ok((first, hundred_k)) => (first, hundred_k, false),
         Err(_) => (0, 0, true),
     };
+    // Every worker has been joined, so the tree is ours alone.
+    let mut folders = std::mem::replace(&mut *lock(&tree), FolderTree::new(Vec::new()));
+    folders.finish(&mut lock(&seen));
     let issues_out = issues.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let cancelled = cancel.load(Ordering::Relaxed);
     let unreadable = counters.unreadable.load(Ordering::Relaxed);
-    ScanStats {
+    let stats = ScanStats {
         entries: counters.entries.load(Ordering::Relaxed),
         files: counters.files.load(Ordering::Relaxed),
         dirs: counters.dirs.load(Ordering::Relaxed),
@@ -569,7 +575,8 @@ where
         first_batch_ms,
         entries_100k_ms,
         issues: issues_out,
-    }
+    };
+    (stats, folders)
 }
 
 #[cfg(test)]

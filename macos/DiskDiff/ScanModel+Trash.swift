@@ -63,19 +63,26 @@ extension ScanModel {
             // Subtree protection can walk large trees; keep it off main.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let result = Self.partition(victims)
+                let measured = Self.measure(result.allowed)
                 DispatchQueue.main.async {
                     self?.finishTrashPrompt(
-                        allowed: result.allowed, protectedCount: result.protectedItems.count
+                        allowed: result.allowed, protectedCount: result.protectedItems.count,
+                        measured: measured
                     )
                 }
             }
             return
         }
         let result = Self.partition(victims)
-        finishTrashPrompt(allowed: result.allowed, protectedCount: result.protectedItems.count)
+        finishTrashPrompt(
+            allowed: result.allowed, protectedCount: result.protectedItems.count,
+            measured: Self.measure(result.allowed)
+        )
     }
 
-    private func finishTrashPrompt(allowed: [EntryRow], protectedCount: Int) {
+    private func finishTrashPrompt(
+        allowed: [EntryRow], protectedCount: Int, measured: TrashMeasurement?
+    ) {
         guard !running else {
             isTrashing = false
             return
@@ -86,7 +93,14 @@ extension ScanModel {
                 "Nothing to trash: all \(protectedCount) selected item(s) are protected."
             return
         }
-        guard confirm(confirmation(for: allowed, protected: protectedCount)) else {
+        // FR-042: no confirmation without real byte totals.
+        guard let measured else {
+            isTrashing = false
+            trashMessage = "Trash cancelled: the selected items could not be measured."
+            return
+        }
+        let request = confirmation(for: allowed, protected: protectedCount, size: measured.total)
+        guard confirm(request) else {
             isTrashing = false
             return
         }
@@ -99,7 +113,7 @@ extension ScanModel {
             let hasStore = store != nil
             var outcome = MoveOutcome()
             if let store {
-                outcome = Self.moveAll(allowed, store: store)
+                outcome = Self.moveAll(allowed, measured: measured.items, store: store)
                 diskscan_store_close(store)
             }
             DispatchQueue.main.async {
@@ -108,8 +122,8 @@ extension ScanModel {
                     self.trashMessage = "Trash cancelled: the audit database is unavailable."
                     return
                 }
-                self.removeMoved(outcome.moved, movedRows: outcome.movedRows)
-                self.report(moved: outcome.moved.count, failures: outcome.failures)
+                self.removeMoved(outcome.movedRows, measured: measured.items)
+                self.report(moved: outcome.movedRows.count, failures: outcome.failures)
             }
         }
     }
@@ -130,28 +144,28 @@ extension ScanModel {
         return (protectedItems, allowed)
     }
 
-    func confirmation(for allowed: [EntryRow], protected: Int) -> TrashConfirmation {
-        let bytes = allowed.reduce(UInt64(0)) { $0 + $1.ondisk }
-        let logicalBytes = allowed.reduce(UInt64(0)) { $0 + $1.logical }
+    func confirmation(
+        for allowed: [EntryRow], protected: Int, size: DiskMeasure
+    ) -> TrashConfirmation {
         let rootURL = URL(fileURLWithPath: scanRoot)
         var volume = scanRoot
         if let volumeURL = (try? rootURL.resourceValues(forKeys: [.volumeURLKey]))?.volume {
             volume = volumeURL.path
         }
         return TrashConfirmation(
-            count: allowed.count, folders: allowed.filter(\.isDir).count,
-            bytes: bytes, logicalBytes: logicalBytes,
-            protected: protected, paths: allowed.map(\.path), volume: volume
+            count: allowed.count, size: size, protected: protected,
+            paths: allowed.map(\.path), volume: volume
         )
     }
 
     struct MoveOutcome {
-        var moved = Set<String>()
         var movedRows: [EntryRow] = []
         var failures: [String] = []
     }
 
-    static func moveAll(_ allowed: [EntryRow], store: OpaquePointer) -> MoveOutcome {
+    static func moveAll(
+        _ allowed: [EntryRow], measured: [String: DiskMeasure], store: OpaquePointer
+    ) -> MoveOutcome {
         var outcome = MoveOutcome()
         for victim in allowed {
             // Revalidate direct and subtree protection immediately before
@@ -161,7 +175,8 @@ extension ScanModel {
                 continue
             }
             // Audit row first: a crash after trashItem still leaves a record.
-            let auditID = Self.beginTrash(victim, store: store)
+            let bytes = measured[victim.id]?.ondisk ?? victim.ondisk
+            let auditID = Self.beginTrash(victim, bytes: bytes, store: store)
             guard auditID > 0 else {
                 outcome.failures.append("audit log unavailable for \(victim.name); left in place")
                 continue
@@ -171,7 +186,6 @@ extension ScanModel {
                 try FileManager.default.trashItem(
                     at: victim.fileURL, resultingItemURL: &resulting
                 )
-                outcome.moved.insert(victim.id)
                 outcome.movedRows.append(victim)
                 if !Self.finishTrash(
                     auditID, trashPath: resulting?.path ?? "", restoreStatus: "pending", store: store
@@ -202,27 +216,25 @@ extension ScanModel {
         return store
     }
 
-    /// Cached descendants of a moved directory go with it.
-    func removeMoved(_ moved: Set<String>, movedRows: [EntryRow]) {
-        func keep(_ row: EntryRow) -> Bool {
-            if moved.contains(row.id) { return false }
-            for parent in movedRows where parent.isDir {
-                let parentBytes = parent.pathBytes
-                let isDescendant =
-                    row.pathBytes.count > parentBytes.count
-                        && row.pathBytes.starts(with: parentBytes)
-                        && row.pathBytes[parentBytes.count] == UInt8(ascii: "/")
-                if isDescendant { return false }
+    /// Cached descendants of a moved directory go with it, and every folder
+    /// above it gives up its size.
+    func removeMoved(_ moved: [EntryRow], measured: [String: DiskMeasure]) {
+        let removals = Self.removals(moved, measured: measured)
+        func remaining(_ list: [EntryRow]) -> [EntryRow] {
+            list.compactMap { row in
+                if moved.contains(where: { $0.id == row.id || $0.contains(row) }) { return nil }
+                guard row.isDir else { return row }
+                var row = row
+                for (item, removal) in zip(moved, removals) where row.contains(item) {
+                    row.subtract(removal)
+                }
+                return row
             }
-            return true
         }
-        // Exclude the moved paths (and descendants, via prefix) from later
-        // persisted queries for this session's snapshot.
-        for row in movedRows {
-            queryRuntime.removedPrefixes.insert(row.id)
-        }
-        rows.removeAll { !keep($0) }
-        recentRows.removeAll { !keep($0) }
+        // Later persisted queries for this session's snapshot do the same.
+        queryRuntime.removed.formUnion(removals)
+        rows = remaining(rows)
+        recentRows = remaining(recentRows)
         queryCacheKey = nil
         queryCacheRows = nil
         queryCacheTotal = 0
@@ -232,10 +244,10 @@ extension ScanModel {
         queryRuntime.failedKey = nil
     }
 
-    static func beginTrash(_ row: EntryRow, store: OpaquePointer) -> Int64 {
+    static func beginTrash(_ row: EntryRow, bytes: UInt64, store: OpaquePointer) -> Int64 {
         row.auditPath.withCString { pathC in
             "user-confirmed".withCString { ruleC in
-                diskscan_begin_trash(store, pathC, row.ondisk, ruleC)
+                diskscan_begin_trash(store, pathC, bytes, ruleC)
             }
         }
     }
@@ -253,21 +265,16 @@ extension ScanModel {
 
     struct TrashConfirmation {
         let count: Int
-        /// Folders in `count`; their contents are missing from the byte totals.
-        let folders: Int
-        let bytes: UInt64
-        let logicalBytes: UInt64
+        /// Whole selection, nested and shared content counted once.
+        let size: DiskMeasure
         let protected: Int
         let paths: [String]
         let volume: String
 
-        /// Never presents a folder's zero directory row as its size.
         var sizeSummary: String {
-            let unknown = "not computed for \(folders) folder\(folders == 1 ? "" : "s")"
-            if folders > 0, folders == count { return "Size: \(unknown)" }
-            let known = "On disk: \(ByteFormat.string(bytes))"
-                + " · Logical: \(ByteFormat.string(logicalBytes))"
-            return folders == 0 ? known : "\(known) (excluding folders; \(unknown))"
+            let least = size.partial != 0 ? "at least " : ""
+            return "On disk: \(least)\(ByteFormat.string(size.ondisk))"
+                + " · Logical: \(least)\(ByteFormat.string(size.logical))"
         }
     }
 

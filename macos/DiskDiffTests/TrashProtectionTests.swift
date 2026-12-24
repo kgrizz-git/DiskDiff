@@ -51,35 +51,6 @@ final class TrashProtectionTests: XCTestCase {
         )
     }
 
-    private func sizedRow(_ path: String, bytes: UInt64) -> EntryRow {
-        EntryRow(
-            pathBytes: Array(path.utf8), kind: 0, ondisk: bytes, logical: bytes,
-            birth: 0, mtime: 0, root: "/a"
-        )
-    }
-
-    func testFolderSizesAreNotShownAsZero() {
-        let model = makeModel()
-        let file = sizedRow("/a/f.bin", bytes: 2048)
-        let folder = dirRow(URL(fileURLWithPath: "/a/folder", isDirectory: true))
-        XCTAssertEqual(file.sizeText(.ondisk), ByteFormat.string(2048))
-        XCTAssertEqual(sizedRow("/a/empty", bytes: 0).sizeText(.logical), ByteFormat.string(0))
-        XCTAssertEqual(folder.sizeText(.ondisk), "—")
-        XCTAssertEqual(folder.sizeText(.logical), "—")
-        XCTAssertEqual(folder.sizeAccessibilityText(.ondisk), "Folder size not computed")
-
-        let known = "On disk: \(ByteFormat.string(2048)) · Logical: \(ByteFormat.string(2048))"
-        XCTAssertEqual(model.confirmation(for: [file], protected: 0).sizeSummary, known)
-        XCTAssertEqual(
-            model.confirmation(for: [folder], protected: 0).sizeSummary,
-            "Size: not computed for 1 folder"
-        )
-        XCTAssertEqual(
-            model.confirmation(for: [file, folder], protected: 0).sizeSummary,
-            "\(known) (excluding folders; not computed for 1 folder)"
-        )
-    }
-
     func testFolderWithInFlightDescendantIsProtected() throws {
         assertDisposableStore()
         let dir = try makeDir()

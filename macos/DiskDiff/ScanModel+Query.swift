@@ -31,8 +31,11 @@ final class QueryRuntime {
     var pendingKey: QueryKey?
     var failedKey: QueryKey?
     var work: DispatchWorkItem?
-    /// Hex-encoded raw path prefixes moved to Trash in this session.
-    var removedPrefixes: Set<String> = []
+    /// Items moved to Trash in this session.
+    var removed: Set<RemovedItem> = []
+
+    /// `exclude_hex` lines in a stable order.
+    var removedLines: [String] { removed.map(\.queryLine).sorted() }
 
     func reset() {
         work?.cancel()
@@ -41,7 +44,7 @@ final class QueryRuntime {
         runningKey = nil
         pendingKey = nil
         failedKey = nil
-        removedPrefixes = []
+        removed = []
     }
 }
 
@@ -102,7 +105,8 @@ let queryTrampoline: DiskBatchCb = { entries, count, user in
                 logical: record.size_logical,
                 birth: record.birth_unix_ns,
                 mtime: record.mtime_unix_ns,
-                root: collector.root
+                root: collector.root,
+                folderSize: FolderSize(rawValue: record.folder_size) ?? .unknown
             )
         )
     }
@@ -141,7 +145,7 @@ extension ScanModel {
             nameFilter: nameFilter,
             maxDepth: maxDepth,
             sortOrder: sortOrder,
-            excludes: queryRuntime.removedPrefixes.sorted(),
+            excludes: queryRuntime.removedLines,
             minute: minute
         )
     }
@@ -183,7 +187,7 @@ extension ScanModel {
             root: scanRoot,
             extensionFilter: extensionFilter,
             nameFilter: nameFilter,
-            excludeHex: queryRuntime.removedPrefixes.sorted().joined(separator: "\n"),
+            excludeHex: queryRuntime.removedLines.joined(separator: "\n"),
             snapshotId: snapshotId,
             sizeFloor: sizePreset == .all ? 0 : sizePreset.floor,
             createdCutoff: createdCutoff,

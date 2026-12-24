@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 use crate::db::{
     month_bucket, MimeBucket, SealSummary, StoreError, StoreResult, INSERT_ENTRY, INSERT_ISSUE,
     INSERT_ROLLUP, SCHEMA_VERSION,
 };
 use crate::entry::{Entry, Kind};
+use crate::folder_totals::FolderTotal;
 
 fn encode_path(raw: &[u8]) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -92,6 +93,7 @@ pub struct SnapshotWriter<'a> {
     finalization: Option<Finalization>,
     complete_on_seal: bool,
     physical_ondisk: Option<i64>,
+    root_total: Option<FolderTotal>,
     pub written: u64,
     pub rolled_up: u64,
 }
@@ -118,21 +120,40 @@ impl<'a> SnapshotWriter<'a> {
             finalization: None,
             complete_on_seal: false,
             physical_ondisk: None,
+            root_total: None,
             written: 0,
             rolled_up: 0,
         }
     }
 
     /// Insert one batch. Sub-floor files are aggregated instead of stored;
-    /// directory rows carry zero sizes (descendant sums are computed by the
-    /// consumer, SPEC §3.1).
+    /// directory rows carry zero sizes. Folders pushed here have no totals;
+    /// a scan pushes them through `push_folders` instead.
     pub fn push_batch(&mut self, entries: &[Entry]) -> StoreResult<()> {
+        self.insert(entries.iter().map(|e| (e, None)))
+    }
+
+    /// Insert folder rows with their descendant totals (SPEC §3.1).
+    pub fn push_folders(&mut self, folders: &[FolderTotal]) -> StoreResult<()> {
+        self.insert(folders.iter().map(|f| (&f.entry, Some(f.partial))))
+    }
+
+    /// The scan root has no row of its own; its total goes to the cache.
+    pub fn set_root_total(&mut self, total: FolderTotal) {
+        self.root_total = Some(total);
+    }
+
+    /// `partial` is set only for folders whose sizes are descendant totals.
+    fn insert<'e>(
+        &mut self,
+        entries: impl Iterator<Item = (&'e Entry, Option<bool>)>,
+    ) -> StoreResult<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
-            for e in entries {
+            for (e, partial) in entries {
                 let path = encode_path(&e.path);
                 // Parent and name come from the raw bytes: an invalid parent
                 // component must stay distinct, and the mime bucket must see
@@ -221,6 +242,9 @@ impl<'a> SnapshotWriter<'a> {
                         e.path.as_slice(),
                         e.birth_ns as i64,
                         e.mtime_ns as i64,
+                        partial.map(|_| e.size_logical as i64),
+                        partial.map(|_| e.size_ondisk as i64),
+                        partial.map(i64::from),
                     ])?;
                     self.written += 1;
                 }
@@ -413,84 +437,11 @@ impl<'a> SnapshotWriter<'a> {
                 summary.total_ondisk
             ],
         )?;
-        // Descendant-inclusive folder totals: own bytes per folder, then each
-        // folder's total added to every ancestor.
-        let mut own: HashMap<String, i64> = HashMap::new();
-        {
-            // Hardlinked inodes and APFS clone groups count once, matching the
-            // snapshot physical total. Seed with rollup-side files so a group
-            // spanning the floor is charged only once.
-            let mut seen: std::collections::HashSet<(i64, i64)> = self
-                .seen_small
-                .iter()
-                .map(|(dev, ino)| (*dev as i64, *ino as i64))
-                .collect();
-            let mut seen_clones: std::collections::HashSet<(i64, i64)> = self
-                .seen_small_clones
-                .iter()
-                .map(|(dev, id)| (*dev as i64, *id as i64))
-                .collect();
-            let mut stmt = tx.prepare_cached(
-                "select parent_path, dev, ino, nlink, size_ondisk, clone_id
-                 from entries where snapshot_id=?1",
-            )?;
-            let rows = stmt.query_map(params![self.snapshot_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, Option<i64>>(5)?,
-                ))
-            })?;
-            for row in rows {
-                let (p, dev, ino, nlink, bytes, clone_id) = row?;
-                if nlink > 1 && !seen.insert((dev, ino)) {
-                    continue;
-                }
-                if let Some(clone_id) = clone_id.filter(|id| *id != 0) {
-                    if !seen_clones.insert((dev, clone_id)) {
-                        continue;
-                    }
-                }
-                *own.entry(p).or_default() += bytes;
-            }
-        }
-        {
-            let mut stmt = tx.prepare_cached(
-                "select parent_path, sum(total_ondisk) from small_file_rollups where snapshot_id=?1 group by parent_path",
-            )?;
-            let rows = stmt.query_map(params![self.snapshot_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?;
-            for row in rows {
-                let (p, b) = row?;
-                *own.entry(p).or_default() += b;
-            }
-        }
-        let mut inclusive: HashMap<String, i64> = HashMap::new();
-        for (folder, bytes) in &own {
-            let mut cur: &str = folder;
-            loop {
-                *inclusive.entry(cur.to_string()).or_default() += bytes;
-                if cur == "/" || cur.is_empty() {
-                    break;
-                }
-                match cur.rfind('/') {
-                    Some(0) => cur = "/",
-                    Some(i) => cur = &cur[..i],
-                    None => break,
-                }
-            }
-        }
-        let mut folders: Vec<(&String, &i64)> = inclusive.iter().collect();
-        folders.sort();
         // Per-snapshot folder totals reuse the comparison-cache table with a
         // self pair (baseline = current = snapshot) and no excludes (the
         // snapshot already has its own excludes_json). This is a storage
         // convention for tail snapshots, not a real comparison cache entry.
-        let payload = folder_totals_json(&folders);
+        let payload = folder_totals_json(&tx, self.snapshot_id, self.root_total.as_ref())?;
         tx.execute(
             "insert or replace into rollup_cache values(?1,?1,?2,?3,?4,?5,?6)",
             params![
@@ -516,21 +467,43 @@ fn kind_str(k: Kind) -> &'static str {
     }
 }
 
-fn folder_totals_json(folders: &[(&String, &i64)]) -> String {
-    let mut out = String::with_capacity(folders.len() * 32 + 32);
-    out.push_str("{\"folders\":[");
-    for (i, (path, bytes)) in folders.iter().enumerate() {
-        if i > 0 {
+/// `{"folders":[[path, on-disk, logical, partial], ...]}`, root first.
+/// Exactly empty folders are left out to keep the cache small.
+fn folder_totals_json(
+    tx: &Transaction<'_>,
+    snapshot_id: i64,
+    root: Option<&FolderTotal>,
+) -> StoreResult<String> {
+    let mut out = String::from("{\"folders\":[");
+    let mut push = |path: &str, ondisk: i64, logical: i64, partial: bool| {
+        if !out.ends_with('[') {
             out.push(',');
         }
         out.push('[');
         escape_json_into(path, &mut out);
-        out.push(',');
-        out.push_str(&bytes.to_string());
-        out.push(']');
+        out.push_str(&format!(",{ondisk},{logical},{}]", i64::from(partial)));
+    };
+    if let Some(root) = root {
+        let e = &root.entry;
+        push(
+            &encode_path(&e.path),
+            e.size_ondisk as i64,
+            e.size_logical as i64,
+            root.partial,
+        );
+    }
+    let mut stmt = tx.prepare_cached(
+        "select path, folder_ondisk, folder_logical, folder_partial from entries
+         where snapshot_id=?1 and (folder_ondisk > 0 or folder_logical > 0 or folder_partial > 0)
+         order by path",
+    )?;
+    let mut rows = stmt.query(params![snapshot_id])?;
+    while let Some(r) = rows.next()? {
+        let path: String = r.get(0)?;
+        push(&path, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0);
     }
     out.push_str("]}");
-    out
+    Ok(out)
 }
 
 fn escape_json_into(s: &str, out: &mut String) {

@@ -7,8 +7,8 @@
 //! Q4 policy at write time: files below the size floor never get individual
 //! `entries` rows; they are aggregated into `small_file_rollups` keyed by
 //! `(parent_path, created month, mime bucket)`. Directory rows carry zero
-//! sizes: folder totals come from descendants (SPEC §3.1), never from
-//! directory `st_size`/`st_blocks`.
+//! `size_*` values; their descendant totals (SPEC §3.1) live in the
+//! `folder_*` columns, never taken from directory `st_size`/`st_blocks`.
 
 use std::fmt;
 use std::path::Path;
@@ -61,7 +61,7 @@ impl From<rusqlite::Error> for StoreError {
 pub type StoreResult<T> = Result<T, StoreError>;
 
 pub(crate) const INSERT_ENTRY: &str = "insert or ignore into entries values(
-  ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)";
+  ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)";
 
 pub(crate) const INSERT_ROLLUP: &str = "insert or replace into small_file_rollups
   values(?1,?2,?3,?4,?5,?6,?7,?8,?9)";

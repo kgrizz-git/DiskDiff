@@ -33,14 +33,16 @@ fn read_transaction_keeps_status_and_entries_consistent() {
              create table entries(snapshot_id integer, raw_path blob, path text,
                kind text, dev integer, ino integer, clone_id integer, nlink integer,
                size_logical integer, size_ondisk integer, birth integer, mtime integer,
-               birth_ns integer, mtime_ns integer);
+               birth_ns integer, mtime_ns integer, folder_logical integer,
+               folder_ondisk integer, folder_partial integer);
              insert into snapshots(id, complete, entries_retained) values(1, 1, 1);",
         )
         .unwrap();
     writer
         .execute(
             "insert into entries values(1, ?1, ?2, 'file', 1, 2, 0, 1, 4096, 4096,
-             1700000000, 1700000000, 1700000000000000000, 1700000000000000000)",
+             1700000000, 1700000000, 1700000000000000000, 1700000000000000000,
+             null, null, null)",
             rusqlite::params![entry_text.as_bytes(), entry_text],
         )
         .unwrap();

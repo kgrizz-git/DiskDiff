@@ -147,12 +147,15 @@ final class ScanModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var stats = DiskStats()
             let waitResult = diskscan_scan_wait(scanHandle, &stats)
+            let folders = waitResult == 0
+                ? Self.folderRows(handle: scanHandle, root: root) : nil
             DispatchQueue.main.async {
                 diskscan_scan_free(scanHandle)
                 self.handle = nil
                 self.running = false
                 self.isScanning = false
                 self.flushPending()
+                if let folders { self.applyFolderTotals(folders) }
                 self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
             }
@@ -256,8 +259,6 @@ final class ScanModel: ObservableObject {
         }
         return mergedCache
     }
-
-    private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
 
     /// Called on an engine worker thread with a batch of entries.
     func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {

@@ -6,7 +6,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 use crate::abi_types::DiskEntry;
-use crate::entry::Entry;
+use crate::entry::{Entry, Kind};
 use crate::{Cb, DbMsg};
 
 pub(crate) struct Batch {
@@ -31,6 +31,7 @@ impl Batch {
             path: path.as_ptr(),
             path_len: path.as_bytes().len() as u32,
             kind: e.kind as u8,
+            folder_size: 0,
             dev: e.dev,
             ino: e.ino,
             clone_id: e.clone_id,
@@ -41,7 +42,8 @@ impl Batch {
             mtime_unix_ns: e.mtime_ns,
         });
         self.paths.push(path);
-        if self.db_tx.is_some() {
+        // Folders reach the store after the walk, together with their totals.
+        if self.db_tx.is_some() && e.kind != Kind::Dir {
             self.rust_entries.push(e.clone());
         }
     }
