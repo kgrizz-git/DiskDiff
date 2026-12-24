@@ -228,7 +228,8 @@ fn current_user_alias_streams_raw_alias_paths() {
 
 #[test]
 fn unresolvable_root_hides_scan_details_and_saved_query() {
-    let missing = scratch("missing-parent").join("does-not-exist");
+    let missing_parent = scratch("missing-parent");
+    let missing = missing_parent.join("does-not-exist");
     let seen = Arc::new(AtomicU64::new(0));
     let count = Arc::clone(&seen);
     let stats = scan(
@@ -258,6 +259,7 @@ fn unresolvable_root_hides_scan_details_and_saved_query() {
     assert!(rows.is_empty());
     fs::remove_dir_all(&work).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
+    fs::remove_dir_all(&missing_parent).unwrap();
 }
 
 #[test]

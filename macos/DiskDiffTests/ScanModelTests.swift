@@ -125,6 +125,39 @@ final class ScanModelTests: XCTestCase {
         XCTAssertNil(model.queryRuntime.pendingKey)
     }
 
+    func testCachedActiveCompletionClearsAbandonedPendingKey() {
+        let model = ScanModel()
+        model.persisted = 1
+        model.snapshotId = 1
+        model.scanRoot = "/tmp/diskdiff-query-test"
+        model.createdWindow = .all
+        model.modifiedWindow = .all
+        model.nameFilter = "A"
+        let keyA = model.activeQueryKey
+        model.nameFilter = "C"
+        let keyC = model.activeQueryKey
+        model.nameFilter = "B"
+        let keyB = model.activeQueryKey
+        for pending in [keyC, keyB] {
+            model.nameFilter = "B"
+            model.queryCacheKey = keyB
+            model.queryCacheRows = []
+            model.queryCacheTotal = 0
+            model.queryRuntime.runningKey = keyA
+            model.queryRuntime.pendingKey = pending
+            model.queryRuntime.attemptKey = nil
+            model.finishStoredQuery(key: keyA, result: nil)
+            XCTAssertNil(model.queryRuntime.pendingKey)
+            XCTAssertNil(model.queryRuntime.runningKey)
+            XCTAssertEqual(model.queryCacheKey, keyB)
+        }
+        model.nameFilter = "C"
+        XCTAssertNil(model.queryFilteredRows())
+        XCTAssertEqual(model.queryRuntime.attemptKey, model.activeQueryKey)
+        model.queryRuntime.work?.cancel()
+        model.queryRuntime.reset()
+    }
+
     func testStaleMinuteQueryReschedulesCurrentKey() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskDiffStaleQuery-\(UUID().uuidString)")

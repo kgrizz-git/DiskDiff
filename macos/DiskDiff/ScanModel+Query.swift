@@ -240,7 +240,7 @@ extension ScanModel {
         }
     }
 
-    private func finishStoredQuery(key: QueryKey, result: (rows: [EntryRow], total: Int)?) {
+    func finishStoredQuery(key: QueryKey, result: (rows: [EntryRow], total: Int)?) {
         guard hasStoredFilterQuery else { return }
         let runtime = queryRuntime
         if runtime.runningKey == key {
@@ -265,7 +265,10 @@ extension ScanModel {
             return
         }
         // Drop the stale result, then run the latest stable key immediately.
-        guard queryCacheKey != active else { return }
+        guard queryCacheKey != active else {
+            runtime.pendingKey = nil
+            return
+        }
         if let pending = runtime.pendingKey {
             runtime.pendingKey = nil
             if pending == active, runtime.failedKey != pending {

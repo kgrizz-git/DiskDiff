@@ -49,7 +49,7 @@ fn skip_set_prunes_a_subtree() {
     use std::sync::atomic::AtomicBool;
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
-        .join("skip");
+        .join(format!("skip-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("keep")).unwrap();
     fs::create_dir_all(dir.join("drop")).unwrap();
@@ -74,7 +74,7 @@ fn skip_set_does_not_prune_prefix_sibling() {
     use std::sync::atomic::AtomicBool;
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
-        .join("skip-sibling");
+        .join(format!("skip-sibling-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("Docs")).unwrap();
     fs::create_dir_all(dir.join("Documents")).unwrap();
@@ -99,7 +99,7 @@ fn skipping_an_active_directory_counts_once() {
     use std::sync::atomic::AtomicBool;
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
-        .join("skip-active");
+        .join(format!("skip-active-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     for i in 0..4000 {

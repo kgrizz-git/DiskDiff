@@ -1,6 +1,6 @@
 # Decision Log — Large File Finder
 
-Last reviewed: 2026-12-23
+Last reviewed: 2026-12-24
 
 **Date:** 2026-12-05
 **Source:** user answers to §9 ("Open questions for the user") of `BRAINSTORM-2026-12-05T1400-step5.md` (batch 1: Q1–Q7, batch 2: Q8–Q21, both 2026-12-05). Recommendations are Step 5's unless noted.
@@ -65,3 +65,4 @@ Last reviewed: 2026-12-23
 | 2026-12-23 | 1A whole-bundle Trash refusal | **1A refuses Trash of a nonempty `.app` bundle root** | Direct denylist allows the bundle root, but the subtree walk treats `.app` as a protected ancestor, so ordinary bundle contents refuse the whole move. This conservative 1A refusal is intentional. 1B may allow whole-bundle root Trash with a context-aware subtree denylist that still blocks nested bundles, media libraries, and other protected descendants. |
 | 2026-12-23 | APFS clone allocation for shared clone IDs | **Shared `cp -c` clone groups keep equal `DATAALLOCSIZE`; first-seen on-disk size is representative** | Measured on this Mac 2026-12-23: fresh clones (including 3-way) share clone ID, refcnt > 1, and equal allocation. Truncate, append, or overwrite splits the mutated file onto a new clone ID with refcnt 1, which the engine already zeros. Scanner and seal passes may keep first-seen size for a shared clone ID. |
 | 2026-12-23 | Schema v6: retained-entry flag for saved queries | **Additive `snapshots.entries_retained` (default 1); retention marks rollup-only tails 0; query ABI rejects non-retained snapshots** | Prevents saved queries from returning a false empty success after retention deletes a tail snapshot’s individual entries while `complete=1`. Migration marks old complete snapshots with `entry_count > 0` and no entry rows as non-retained; legacy empty scans stay queryable. |
+| 2026-12-24 | FR-052 mounted-volume ancestor scans | **Allow ancestor scans when the configured TM destination is a real mount root skipped by `prune_mounts`; destination/descendants and folder destinations stay refused** | A configured destination is treated as separately mounted only when its symlink-resolved standardized path equals its `.volumeURLKey` path; unresolvable/missing destinations fail closed as not mounted. Scanning the destination itself, its volume, its descendants, or any ancestor of a folder destination remains refused. Crossing an ancestor of a real mount root is safe because mount pruning skips the mount; firmlinks/Data aliases are traversed by the engine and are not a safety rationale. |

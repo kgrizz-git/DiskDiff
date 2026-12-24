@@ -6,7 +6,7 @@ use std::collections::BinaryHeap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
@@ -236,6 +236,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
 }
 
 fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
+    run_query_after_status(opts, || {})
+}
+
+fn run_query_after_status<F: FnOnce()>(
+    opts: &DiskQueryOptions,
+    after_status: F,
+) -> Result<(Vec<Entry>, u64), QueryError> {
     let db_path = c_text(opts.db_path)?;
     let root = c_text(opts.root)?;
     let extension_filter = c_text(opts.extension)?;
@@ -249,11 +256,16 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
         let bytes = hex_bytes(part).ok_or(QueryError::BadArg)?;
         excluded.push(bytes);
     }
-    let conn = Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut conn =
+        Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    // Hold one read transaction across the retained-entry check and entry
+    // enumeration so concurrent retention cannot turn the entry read into a
+    // false empty success. WAL fixes the snapshot at the first read.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
     // Only sealed snapshots whose individual entry rows are still retained
     // are queryable; retention leaves complete rollup-only tails behind.
-    let queryable: Option<(i64, i64)> = conn
+    let queryable: Option<(i64, i64)> = tx
         .query_row(
             "select complete, entries_retained from snapshots where id=?1",
             [opts.snapshot_id as i64],
@@ -263,111 +275,116 @@ fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
     if queryable != Some((1, 1)) {
         return Err(QueryError::BadArg);
     }
+    after_status();
     // Unresolvable roots hide every saved row (fail closed) without erroring.
     let privacy = PrivacyMap::resolve(Path::new(&root));
     if privacy.fail_closed() {
         return Ok((Vec::new(), 0));
     }
-    let mut stmt = conn.prepare(
-        "select raw_path, path, kind, dev, ino, clone_id,
-                nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
-         from entries where snapshot_id=?1",
-    )?;
-    let mut rows = stmt.query([opts.snapshot_id as i64])?;
-    let limit = if opts.limit == 0 {
-        20_000
-    } else {
-        opts.limit as usize
-    };
-    // Empty raw extension stays unrestricted. A normalized "." (or " . ")
-    // selects extensionless names, matching the live Swift filter.
-    let ext_active = !extension_filter.is_empty();
-    let wanted_ext = extension_filter
-        .trim_matches(|c: char| c == ' ' || c == '.')
-        .to_lowercase();
-    let wanted_name = name_filter.to_lowercase();
-    let root_bytes = root.as_bytes();
-    let home = home_dir().as_bytes();
-    let mut total = 0u64;
-    let mut heap: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
-    while let Some(r) = rows.next()? {
-        let Some(ParsedRow {
-            path,
-            entry,
-            birth_ns,
-            mtime_ns,
-        }) = row(r)?
-        else {
-            continue;
-        };
-        if privacy.hide_details(&path, home) {
-            continue;
-        }
-        if excluded.iter().any(|p| is_or_under(&path, p)) {
-            continue;
-        }
-        let created = if birth_ns > 0 { birth_ns } else { mtime_ns };
-        let is_dir = entry.kind == Kind::Dir;
-        if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
-            continue;
-        }
-        if cutoff_excludes(created, opts.created_cutoff_ns) {
-            continue;
-        }
-        if cutoff_excludes(mtime_ns, opts.modified_cutoff_ns) {
-            continue;
-        }
-        let size_value = if opts.size_basis == 1 {
-            entry.size_logical
+    let result = {
+        let mut stmt = tx.prepare(
+            "select raw_path, path, kind, dev, ino, clone_id,
+                    nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
+             from entries where snapshot_id=?1",
+        )?;
+        let mut rows = stmt.query([opts.snapshot_id as i64])?;
+        let limit = if opts.limit == 0 {
+            20_000
         } else {
-            entry.size_ondisk
+            opts.limit as usize
         };
-        if opts.size_floor != 0 && size_value <= opts.size_floor {
-            continue;
-        }
-        let rel = relative(&path, root_bytes);
-        if opts.max_depth > 0 {
-            let depth = rel.split(|b| *b == b'/').filter(|s| !s.is_empty()).count();
-            if depth > opts.max_depth as usize {
-                continue;
-            }
-        }
-        let rel_text = String::from_utf8_lossy(rel);
-        match rules::junk_class(&rel_text, entry.kind) {
-            rules::JunkClass::Metadata if opts.show_metadata == 0 => continue,
-            rules::JunkClass::LikelyJunk if opts.show_likely_junk == 0 => continue,
-            _ => {}
-        }
-        let name = display(last_component(&path));
-        if ext_active && extension(&name) != wanted_ext {
-            continue;
-        }
-        if !wanted_name.is_empty() && !name.to_lowercase().contains(&wanted_name) {
-            continue;
-        }
-        total += 1;
-        let key = match opts.sort_order {
-            1 => created,
-            2 => mtime_ns,
-            _ => size_value,
-        };
-        if heap.len() >= limit {
-            let Some(Reverse(worst)) = heap.peek() else {
+        // Empty raw extension stays unrestricted. A normalized "." (or " . ")
+        // selects extensionless names, matching the live Swift filter.
+        let ext_active = !extension_filter.is_empty();
+        let wanted_ext = extension_filter
+            .trim_matches(|c: char| c == ' ' || c == '.')
+            .to_lowercase();
+        let wanted_name = name_filter.to_lowercase();
+        let root_bytes = root.as_bytes();
+        let home = home_dir().as_bytes();
+        let mut total = 0u64;
+        let mut heap: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
+        while let Some(r) = rows.next()? {
+            let Some(ParsedRow {
+                path,
+                entry,
+                birth_ns,
+                mtime_ns,
+            }) = row(r)?
+            else {
                 continue;
             };
-            let better =
-                key > worst.key || (key == worst.key && path.as_slice() < worst.path.as_slice());
-            if !better {
+            if privacy.hide_details(&path, home) {
                 continue;
             }
-            heap.pop();
+            if excluded.iter().any(|p| is_or_under(&path, p)) {
+                continue;
+            }
+            let created = if birth_ns > 0 { birth_ns } else { mtime_ns };
+            let is_dir = entry.kind == Kind::Dir;
+            if (opts.kind_filter == 1 && is_dir) || (opts.kind_filter == 2 && !is_dir) {
+                continue;
+            }
+            if cutoff_excludes(created, opts.created_cutoff_ns) {
+                continue;
+            }
+            if cutoff_excludes(mtime_ns, opts.modified_cutoff_ns) {
+                continue;
+            }
+            let size_value = if opts.size_basis == 1 {
+                entry.size_logical
+            } else {
+                entry.size_ondisk
+            };
+            if opts.size_floor != 0 && size_value <= opts.size_floor {
+                continue;
+            }
+            let rel = relative(&path, root_bytes);
+            if opts.max_depth > 0 {
+                let depth = rel.split(|b| *b == b'/').filter(|s| !s.is_empty()).count();
+                if depth > opts.max_depth as usize {
+                    continue;
+                }
+            }
+            let rel_text = String::from_utf8_lossy(rel);
+            match rules::junk_class(&rel_text, entry.kind) {
+                rules::JunkClass::Metadata if opts.show_metadata == 0 => continue,
+                rules::JunkClass::LikelyJunk if opts.show_likely_junk == 0 => continue,
+                _ => {}
+            }
+            let name = display(last_component(&path));
+            if ext_active && extension(&name) != wanted_ext {
+                continue;
+            }
+            if !wanted_name.is_empty() && !name.to_lowercase().contains(&wanted_name) {
+                continue;
+            }
+            total += 1;
+            let key = match opts.sort_order {
+                1 => created,
+                2 => mtime_ns,
+                _ => size_value,
+            };
+            if heap.len() >= limit {
+                let Some(Reverse(worst)) = heap.peek() else {
+                    continue;
+                };
+                let better = key > worst.key
+                    || (key == worst.key && path.as_slice() < worst.path.as_slice());
+                if !better {
+                    continue;
+                }
+                heap.pop();
+            }
+            heap.push(Reverse(Ranked { key, path, entry }));
         }
-        heap.push(Reverse(Ranked { key, path, entry }));
-    }
-    let mut best: Vec<Ranked> = heap.into_iter().map(|Reverse(r)| r).collect();
-    best.sort_by(|a, b| b.cmp(a));
-    let entries = best.into_iter().map(|r| r.entry).collect();
-    Ok((entries, total))
+        let mut best: Vec<Ranked> = heap.into_iter().map(|Reverse(r)| r).collect();
+        best.sort_by(|a, b| b.cmp(a));
+        let entries = best.into_iter().map(|r| r.entry).collect();
+        (entries, total)
+    };
+    tx.commit()?;
+    Ok(result)
 }
 
 /// Filtered, sorted query over a sealed snapshot's stored entries.
@@ -493,3 +510,7 @@ mod tests {
         assert_eq!(None::<i64>.map(bits_u64).unwrap_or(0), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "query_tests.rs"]
+mod query_tests;

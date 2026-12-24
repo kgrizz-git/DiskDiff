@@ -1,6 +1,6 @@
 # DiskDiff
 
-Last reviewed: 2026-12-23
+Last reviewed: 2026-12-24
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
@@ -22,6 +22,8 @@ Last reviewed: 2026-12-23
 Prerequisites (macOS):
 
 - **Xcode** (latest stable) and the Rust toolchain (`rustup`, cargo, rustfmt, clippy — verified on the maintainer's machine).
+- **XcodeGen** (`brew install xcodegen`) — regenerate `macos/DiskDiff.xcodeproj` after editing `project.yml`.
+- **cargo-llvm-cov** (`cargo install cargo-llvm-cov --locked`) — coverage gate command.
 - **SwiftLint and SwiftFormat** — CI's slow lane pins versions and checksums; install matching versions locally for the lint gates.
 - **pre-commit** (`pip install pre-commit`) — the hooks are the local gate; CI mirrors them.
 - **gitleaks** (`brew install gitleaks`) — the secret-scan hook runs it directly; CI installs a pinned copy on the fast lane.
@@ -39,8 +41,8 @@ cargo llvm-cov --workspace --fail-under-lines 85
 ```
 
 ```bash
-cd macos && xcodegen generate   # after editing project.yml
-xcodebuild test -scheme DiskDiff -destination 'platform=macOS'
+(cd macos && xcodegen generate)   # after editing project.yml
+(cd macos && xcodebuild test -scheme DiskDiff -destination 'platform=macOS')
 swiftlint lint --strict
 swiftformat --lint .
 ```

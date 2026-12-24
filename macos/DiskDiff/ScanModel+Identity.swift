@@ -43,17 +43,34 @@ extension ScanModel {
     static func timeMachineVolumeReason(
         volumePath: String, destinations: [String]?, scanPath: String? = nil
     ) -> String? {
+        timeMachineVolumeReason(
+            volumePath: volumePath,
+            destinations: destinations,
+            scanPath: scanPath,
+            mountedVolumeCheck: isSeparatelyMountedVolume
+        )
+    }
+
+    static func timeMachineVolumeReason(
+        volumePath: String, destinations: [String]?, scanPath: String?,
+        mountedVolumeCheck: (String) -> Bool
+    ) -> String? {
         let normalized = normalizedPath(volumePath)
         let scan = normalizedPath(scanPath ?? volumePath)
         let matchesDestination = destinations?.contains(where: { destination in
-            let normalizedDestination = normalizedPath(destination)
-            return normalizedDestination == normalized
-                || pathOverlaps(scan, normalizedDestination)
+            destinationConflicts(
+                normalizedScan: scan,
+                normalizedDestination: normalizedPath(destination),
+                normalizedScanVolume: normalized,
+                destinationIsMountedVolume: mountedVolumeCheck(destination)
+            )
         }) ?? false
         if matchesDestination {
-            // APFS Time Machine volumes keep machine directories at the root
-            // with no backup store: match configured destinations (queried off
-            // the main thread), including folder destinations and ancestors.
+            // Configured TM destinations are refused when scanned, inside a
+            // folder destination, or on the destination volume. Ancestor
+            // scans stay allowed only for a real mount-root destination that
+            // `prune_mounts` skips; firmlinks/Data aliases are traversed and
+            // are not a safety rationale.
             return "Time Machine destination volume"
         }
         // Marker checks still apply when tmutil knows other destinations (or
@@ -77,13 +94,37 @@ extension ScanModel {
         return nil
     }
 
-    /// True when normalized absolute paths are equal or one contains the other.
-    static func pathOverlaps(_ first: String, _ second: String) -> Bool {
-        func isSameOrInside(_ child: String, _ parent: String) -> Bool {
-            if parent == "/" { return child.hasPrefix("/") }
-            return child == parent || child.hasPrefix(parent + "/")
+    /// Conflict matrix for one configured destination; paths are normalized.
+    static func destinationConflicts(
+        normalizedScan: String,
+        normalizedDestination: String,
+        normalizedScanVolume: String,
+        destinationIsMountedVolume: Bool
+    ) -> Bool {
+        if normalizedDestination == normalizedScanVolume { return true }
+        if isSameOrInside(normalizedScan, normalizedDestination) { return true }
+        if isSameOrInside(normalizedDestination, normalizedScan) {
+            return !destinationIsMountedVolume
         }
-        return isSameOrInside(first, second) || isSameOrInside(second, first)
+        return false
+    }
+
+    /// True when `path` resolves to a real volume mount root whose volume URL
+    /// is that same path. Missing/unresolvable paths fail closed (false).
+    static func isSeparatelyMountedVolume(_ path: String) -> Bool {
+        let resolved = URL(fileURLWithPath: path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        guard let volume = try? resolved.resourceValues(forKeys: [.volumeURLKey]).volume else {
+            return false
+        }
+        return normalizedPath(resolved.path) == normalizedPath(volume.path)
+    }
+
+    /// True when normalized paths are equal or one contains the other.
+    private static func isSameOrInside(_ child: String, _ parent: String) -> Bool {
+        if parent == "/" { return child.hasPrefix("/") }
+        return child == parent || child.hasPrefix(parent + "/")
     }
 
     /// Standardized, symlink-resolved, case-folded path for comparison.

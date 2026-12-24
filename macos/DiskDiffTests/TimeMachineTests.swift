@@ -125,6 +125,83 @@ final class TimeMachineTests: XCTestCase {
         )
     }
 
+    func testDestinationConflictMatrix() {
+        let root = "/"
+        let volumes = "/volumes"
+        let tmPath = "/volumes/tm"
+        // A mounted destination inside the scan is skipped by mount pruning.
+        XCTAssertFalse(ScanModel.destinationConflicts(
+            normalizedScan: root, normalizedDestination: tmPath,
+            normalizedScanVolume: root, destinationIsMountedVolume: true
+        ))
+        XCTAssertFalse(ScanModel.destinationConflicts(
+            normalizedScan: volumes, normalizedDestination: tmPath,
+            normalizedScanVolume: root, destinationIsMountedVolume: true
+        ))
+        // A folder destination must still block ancestor scans.
+        XCTAssertTrue(ScanModel.destinationConflicts(
+            normalizedScan: root, normalizedDestination: tmPath,
+            normalizedScanVolume: root, destinationIsMountedVolume: false
+        ))
+        // The destination itself, descendants, and a scan on its volume refuse.
+        XCTAssertTrue(ScanModel.destinationConflicts(
+            normalizedScan: tmPath, normalizedDestination: tmPath,
+            normalizedScanVolume: tmPath, destinationIsMountedVolume: true
+        ))
+        XCTAssertTrue(ScanModel.destinationConflicts(
+            normalizedScan: tmPath + "/sub", normalizedDestination: tmPath,
+            normalizedScanVolume: tmPath, destinationIsMountedVolume: true
+        ))
+        XCTAssertTrue(ScanModel.destinationConflicts(
+            normalizedScan: "/users", normalizedDestination: "/users/me/tm",
+            normalizedScanVolume: "/", destinationIsMountedVolume: false
+        ))
+        // Unrelated trees do not conflict.
+        XCTAssertFalse(ScanModel.destinationConflicts(
+            normalizedScan: "/users", normalizedDestination: tmPath,
+            normalizedScanVolume: "/", destinationIsMountedVolume: false
+        ))
+    }
+
+    func testMountedDestinationCheckIsUsedForAncestorScans() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTM-\(UUID().uuidString)")
+        let dest = base.appendingPathComponent("TM", isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        XCTAssertEqual(
+            ScanModel.timeMachineVolumeReason(
+                volumePath: base.path, destinations: [dest.path], scanPath: base.path,
+                mountedVolumeCheck: { _ in false }
+            ),
+            "Time Machine destination volume"
+        )
+        XCTAssertNil(
+            ScanModel.timeMachineVolumeReason(
+                volumePath: base.path, destinations: [dest.path], scanPath: base.path,
+                mountedVolumeCheck: { _ in true }
+            )
+        )
+    }
+
+    func testSeparatelyMountedVolumeDetection() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffTM-\(UUID().uuidString)")
+        let folder = base.appendingPathComponent("folder", isDirectory: true)
+        let folderLink = base.appendingPathComponent("folder-link")
+        let rootLink = base.appendingPathComponent("root-link")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folderLink, withDestinationURL: folder)
+        try FileManager.default.createSymbolicLink(
+            at: rootLink, withDestinationURL: URL(fileURLWithPath: "/")
+        )
+        defer { try? FileManager.default.removeItem(at: base) }
+        XCTAssertFalse(ScanModel.isSeparatelyMountedVolume(folder.path))
+        XCTAssertFalse(ScanModel.isSeparatelyMountedVolume(folderLink.path))
+        XCTAssertTrue(ScanModel.isSeparatelyMountedVolume("/"))
+        XCTAssertTrue(ScanModel.isSeparatelyMountedVolume(rootLink.path))
+    }
+
     func testSymlinkRootOntoBackupBundleRefusesByComponent() throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskDiffTM-\(UUID().uuidString)")
