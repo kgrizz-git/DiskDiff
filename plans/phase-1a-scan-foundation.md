@@ -37,12 +37,18 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 ## Remaining required work and recorded follow-ups
 
 - **Required 1A work (blocking exit):** checkpoint/resume; scan-state D1 conformance (including NFR-004 ≥10,000-row virtualization + VoiceOver/keyboard parity — the current Top-500 display cap needs an explicit conformance decision); and the <60 s full-scan timing gate. Remaining 1A scope UI items: FR-014 cold-start snapshot reload/what's-new, FR-010 bundle collapse, and FR-029 content-kind/glob/custom-range UI filters.
-- **Required 1A work (blocking exit) — static folder sizes (SPEC §3.1):** compute each folder's current logical and on-disk totals from its included descendants once, and use them everywhere a folder size appears:
+- **Required 1A work (blocking exit) — static folder sizes (SPEC §3.1):** compute each folder's logical and on-disk totals from its included descendants as of the scan, and use the same totals everywhere a folder size appears. After a Trash move, ancestor totals must not stay stale. Uses:
   - the results list size columns (FR-011, FR-033), replacing the interim `—` / "not computed" label;
   - size filters and descending size sorting (FR-025), in both the live and saved-query paths. Both currently treat folders as 0 bytes, so Folders with "> 1 GB" returns an empty list and folders sort last;
   - every Trash confirmation (FR-042), replacing the interim "not computed" text;
   - the Trash audit log (FR-045), where `beginTrash` currently records 0 bytes for a folder.
-  - Prerequisites: `rollup_cache` holds on-disk descendant totals only, so logical totals need new aggregation. Its attribution for clone/hardlink groups spanning the 10 MiB floor must also be fixed: it charges the sub-floor member's parent (group counted once), so the large member's parent can undercount.
+
+  Prerequisites for all of the above:
+
+  - **Partial scans:** cancelled scans and scans with unreadable paths are never sealed, so they have no `rollup_cache` row, and the app holds only capped rows. The engine must compute totals from the full entry stream for these scans too, labeled partial.
+  - **Logical totals:** `rollup_cache` holds on-disk descendant totals only, so logical totals need new aggregation.
+  - **Counting basis (open; needs a DECISIONS.md entry before implementation):** choose whether a hardlink or clone group counts once per folder or once per snapshot, and state the basis for logical totals. FR-009 already requires hardlinks to count once. `rollup_cache` currently counts each group once per snapshot and, for groups spanning the 10 MiB floor, charges the sub-floor member's parent, so the large member's parent can undercount. Once per folder is recommended, because each folder's size then stands on its own. The AC4 `du` gate keeps its per-path clone basis (DECISIONS.md 2026-12-19).
+
 - **1B/master-plan follow-ups:** the IOKit volume picker, baseline export/import, and the explained TM per-volume opt-in.
 - **Recorded non-blocking follow-ups:**
 - Growth folder roll-ups (FR-020, P2) stay deferred to Phase 2 behind the FR-021 move tests. This covers folder deltas and deleted-child negatives only, not the static folder sizes required above.
