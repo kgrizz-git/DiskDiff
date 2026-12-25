@@ -121,7 +121,7 @@ pub struct DiskQueryOptions {
     pub sort_order: i32,
     pub max_depth: i32,
     pub limit: u32,
-    pub reserved: u32,
+    pub sort_ascending: u32,
     pub exclude_hex: *const c_char,
 }
 
@@ -143,7 +143,7 @@ impl Default for DiskQueryOptions {
             sort_order: 0,
             max_depth: 0,
             limit: 0,
-            reserved: 0,
+            sort_ascending: 0,
             exclude_hex: std::ptr::null(),
         }
     }

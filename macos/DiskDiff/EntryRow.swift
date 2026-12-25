@@ -175,13 +175,6 @@ enum KindFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum SortOrder: String, CaseIterable, Identifiable {
-    case size = "Size"
-    case created = "Created"
-    case modified = "Modified"
-    var id: String { rawValue }
-}
-
 enum SizeBasis: String, CaseIterable, Identifiable {
     case ondisk = "On disk"
     case logical = "Logical"
@@ -190,7 +183,7 @@ enum SizeBasis: String, CaseIterable, Identifiable {
 }
 
 enum SizePreset: String, CaseIterable, Identifiable {
-    case all = "Any size"
+    case all = "Any"
     case mb100 = "> 100 MB"
     case gb1 = "> 1 GB"
     case gb10 = "> 10 GB"

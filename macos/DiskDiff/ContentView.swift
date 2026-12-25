@@ -94,16 +94,9 @@ struct ContentView: View {
 
     private var whatsNew: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("What's new")
+            Text(model.createdWindow == .all ? "All items" : "What's new")
                 .font(.system(size: 15, weight: .semibold))
-            Text(createdPill)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
             Spacer()
         }
-    }
-
-    private var createdPill: String {
-        "Created · \(model.createdWindow.label) ▾"
     }
 }

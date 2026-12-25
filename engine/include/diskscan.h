@@ -89,11 +89,16 @@ typedef struct {
     int32_t kind_filter;    /* 0 = all, 1 = files, 2 = folders */
     int32_t show_metadata;  /* non-zero = show metadata junk */
     int32_t show_likely_junk;
-    int32_t size_basis;     /* 0 = on disk, 1 = logical */
-    int32_t sort_order;     /* 0 = size, 1 = created, 2 = modified (desc) */
+    int32_t size_basis;     /* for size_floor and sort 0: 0 = on disk,
+                               1 = logical */
+    int32_t sort_order;     /* 0 = size by size_basis, 1 = created,
+                               2 = modified, 3 = on-disk size, 4 = logical
+                               size, 5 = name (case-insensitive), 6 = path,
+                               7 = kind. Descending unless sort_ascending.
+                               Unknown dates and sizes come last. */
     int32_t max_depth;      /* 0 = any */
     uint32_t limit;         /* 0 = 20000 */
-    uint32_t reserved;
+    uint32_t sort_ascending; /* non-zero = ascending */
     const char *exclude_hex; /* items moved since the scan, one per line:
                                 "hexpath[ logical ondisk shared]". The subtree
                                 is omitted and the sizes leave every folder

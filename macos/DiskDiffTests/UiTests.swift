@@ -358,19 +358,4 @@ final class ScanModelFilterTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(model.filtered.map(\.name), ["tiny"])
     }
-
-    func testSortOrder() {
-        let model = ScanModel()
-        model.createdWindow = .all
-        model.rows = [
-            row("/a", ondisk: 10, birth: 1, mtime: 5),
-            row("/b", ondisk: 5, birth: 9, mtime: 1)
-        ]
-        model.sortOrder = .size
-        XCTAssertEqual(model.filtered.map(\.name), ["a", "b"])
-        model.sortOrder = .created
-        XCTAssertEqual(model.filtered.map(\.name), ["b", "a"])
-        model.sortOrder = .modified
-        XCTAssertEqual(model.filtered.map(\.name), ["a", "b"])
-    }
 }

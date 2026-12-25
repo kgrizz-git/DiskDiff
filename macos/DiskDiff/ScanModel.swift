@@ -18,7 +18,7 @@ final class ScanModel: ObservableObject {
         didSet { mergedDirty = true }
     }
 
-    @Published var sortOrder: SortOrder = .size
+    @Published var sort = RowSort(.ondisk)
     private var mergedCache: [EntryRow] = []
     private var mergedDirty = true
     @Published var entries: UInt64 = 0

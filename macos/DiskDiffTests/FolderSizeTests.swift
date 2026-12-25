@@ -48,6 +48,7 @@ final class FolderSizeTests: XCTestCase {
         let model = ScanModel()
         model.createdWindow = .all
         model.sizeBasis = .logical
+        model.sort = RowSort(.logical)
         let done = expectation(description: "scan")
         model.start(root: dir.path) { done.fulfill() }
         wait(for: [done], timeout: 30)

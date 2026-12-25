@@ -15,7 +15,7 @@ struct QueryKey: Hashable {
     let extensionFilter: String
     let nameFilter: String
     let maxDepth: Int
-    let sortOrder: SortOrder
+    let sort: RowSort
     let excludes: [String]
     /// Present only for relative date windows; all-time keys omit it.
     let minute: Int?
@@ -60,7 +60,7 @@ struct StoredQueryRequest {
     let createdCutoff: Int64
     let modifiedCutoff: Int64
     let kindValue: Int32
-    let sortValue: Int32
+    let sort: RowSort
     let showMetadata: Int32
     let showLikelyJunk: Int32
     let sizeBasis: Int32
@@ -144,7 +144,7 @@ extension ScanModel {
             extensionFilter: extensionFilter,
             nameFilter: nameFilter,
             maxDepth: maxDepth,
-            sortOrder: sortOrder,
+            sort: sort,
             excludes: queryRuntime.removedLines,
             minute: minute
         )
@@ -177,11 +177,6 @@ extension ScanModel {
         case .folders: 2
         default: 0
         }
-        let sortValue: Int32 = switch sortOrder {
-        case .created: 1
-        case .modified: 2
-        default: 0
-        }
         return StoredQueryRequest(
             dbPath: Self.storeURL.path,
             root: scanRoot,
@@ -193,7 +188,7 @@ extension ScanModel {
             createdCutoff: createdCutoff,
             modifiedCutoff: modifiedCutoff,
             kindValue: kindValue,
-            sortValue: sortValue,
+            sort: sort,
             showMetadata: showMetadataJunk ? 1 : 0,
             showLikelyJunk: showLikelyJunk ? 1 : 0,
             sizeBasis: sizeBasis == .logical ? 1 : 0,
@@ -330,10 +325,10 @@ extension ScanModel {
         opts.show_metadata = request.showMetadata
         opts.show_likely_junk = request.showLikelyJunk
         opts.size_basis = request.sizeBasis
-        opts.sort_order = request.sortValue
+        opts.sort_order = request.sort.column.rawValue
         opts.max_depth = request.maxDepth
         opts.limit = request.limit
-        opts.reserved = 0
+        opts.sort_ascending = request.sort.order == .forward ? 1 : 0
         return opts
     }
 }

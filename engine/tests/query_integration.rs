@@ -48,7 +48,9 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn snapshot(dir: &std::path::Path) -> (PathBuf, u64, String) {
-    let db_dir = scratch("query-db");
+    // One store per test: tests in this file run in parallel.
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    let db_dir = scratch(&format!("{name}-db"));
     let db = db_dir.join("index.sqlite3");
     let root = CString::new(dir.to_str().unwrap()).unwrap();
     let db_c = CString::new(db.to_str().unwrap()).unwrap();
@@ -310,4 +312,43 @@ fn query_abi_filters_and_sorts_saved_entries() {
     );
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn saved_entries_sort_by_every_column_in_both_directions() {
+    let dir = scratch("query-sort");
+    fs::create_dir_all(dir.join("m")).unwrap();
+    fs::write(dir.join("m/Beta"), vec![1u8; 9000]).unwrap();
+    fs::write(dir.join("alpha"), vec![1u8; 100]).unwrap();
+    fs::write(dir.join("Gamma"), vec![1u8; 30_000]).unwrap();
+    let (db, snap, root) = snapshot(&dir);
+    let sorted = |sort_order, sort_ascending, kind_filter, limit| -> Vec<String> {
+        let o = DiskQueryOptions {
+            sort_order,
+            sort_ascending,
+            kind_filter,
+            limit,
+            ..DiskQueryOptions::default()
+        };
+        let (rows, _, rc) = query(&db, &root, snap, o);
+        assert_eq!(rc, 0);
+        names(&rows)
+            .iter()
+            .map(|p| p.rsplit('/').next().unwrap().to_string())
+            .collect()
+    };
+    for size in [0, 3, 4] {
+        assert_eq!(sorted(size, 0, 1, 0), ["Gamma", "Beta", "alpha"]);
+        assert_eq!(sorted(size, 1, 1, 0), ["alpha", "Beta", "Gamma"]);
+    }
+    assert_eq!(sorted(5, 1, 1, 0), ["alpha", "Beta", "Gamma"]);
+    assert_eq!(sorted(5, 0, 1, 0), ["Gamma", "Beta", "alpha"]);
+    // Byte order for paths: "/Gamma" < "/alpha" < "/m/Beta".
+    assert_eq!(sorted(6, 1, 1, 0), ["Gamma", "alpha", "Beta"]);
+    assert_eq!(sorted(6, 0, 1, 0), ["Beta", "alpha", "Gamma"]);
+    assert_eq!(sorted(7, 0, 0, 1), ["m"], "the root itself is not listed");
+    // The limit keeps the best rows for the requested direction.
+    assert_eq!(sorted(4, 1, 1, 1), ["alpha"]);
+    assert_eq!(sorted(5, 0, 1, 1), ["Gamma"]);
+    fs::remove_dir_all(&dir).unwrap();
 }

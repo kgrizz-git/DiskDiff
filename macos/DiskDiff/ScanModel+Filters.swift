@@ -21,7 +21,7 @@ extension ScanModel {
         let modifiedCutoff: UInt64? = modifiedWindow == .all
             ? nil
             : now - UInt64(modifiedWindow.rawValue) * 86_400_000_000_000
-        return mergedRows.filter { row in
+        return sort.sorted(mergedRows.filter { row in
             if let cutoff, row.createdStamp < cutoff { return false }
             if let modifiedCutoff, row.mtime < modifiedCutoff { return false }
             if row.junk == .metadata, !showMetadataJunk { return false }
@@ -43,13 +43,34 @@ extension ScanModel {
             }
             if sizePreset != .all, sizeBasis.value(row) <= sizePreset.floor { return false }
             return true
-        }.sorted {
-            switch sortOrder {
-            case .size: return sizeBasis.value($0) > sizeBasis.value($1)
-            case .created: return $0.createdStamp > $1.createdStamp
-            case .modified: return $0.mtime > $1.mtime
-            }
-        }
+        })
+    }
+
+    /// Filters that may be hiding items, named as in the filter row. Metadata
+    /// files are hidden by default (FR-008) and have their own checkbox.
+    var activeFilters: [String] {
+        [
+            ("Created", createdWindow != .all),
+            ("Modified", modifiedWindow != .all),
+            ("Kind", kindFilter != .all),
+            ("Size", sizePreset != .all),
+            ("Depth", maxDepth != 0),
+            ("Extension", !extensionFilter.isEmpty),
+            ("Name", !nameFilter.isEmpty),
+            ("Likely junk", !showLikelyJunk)
+        ].filter(\.1).map(\.0)
+    }
+
+    /// Show everything except metadata files; the sort order is kept.
+    func clearFilters() {
+        createdWindow = .all
+        modifiedWindow = .all
+        kindFilter = .all
+        sizePreset = .all
+        maxDepth = 0
+        extensionFilter = ""
+        nameFilter = ""
+        showLikelyJunk = true
     }
 
     var displayRows: [EntryRow] { Array(filtered.prefix(Self.displayCap)) }

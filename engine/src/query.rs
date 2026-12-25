@@ -57,8 +57,37 @@ impl Removed {
     }
 }
 
+/// Position in the requested order; the greatest key is listed first, so
+/// unknown values always end up last.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Unknown,
+    High(u64),
+    Low(Reverse<u64>),
+    Last(Vec<u8>),
+    First(Reverse<Vec<u8>>),
+}
+
+impl SortKey {
+    fn number(value: u64, known: bool, ascending: bool) -> Self {
+        match (known, ascending) {
+            (false, _) => SortKey::Unknown,
+            (true, true) => SortKey::Low(Reverse(value)),
+            (true, false) => SortKey::High(value),
+        }
+    }
+
+    fn text(value: Vec<u8>, ascending: bool) -> Self {
+        if ascending {
+            SortKey::First(Reverse(value))
+        } else {
+            SortKey::Last(value)
+        }
+    }
+}
+
 struct Ranked {
-    key: u64,
+    key: SortKey,
     path: Vec<u8>,
     entry: Entry,
     folder_size: u8,
@@ -415,10 +444,17 @@ fn run_query_after_status<F: FnOnce()>(
                 continue;
             }
             total += 1;
+            let up = opts.sort_ascending != 0;
+            let size_known = !is_dir || folder_size != 0;
             let key = match opts.sort_order {
-                1 => created,
-                2 => mtime_ns,
-                _ => size_value,
+                1 => SortKey::number(created, created > 0, up),
+                2 => SortKey::number(mtime_ns, mtime_ns > 0, up),
+                3 => SortKey::number(entry.size_ondisk, size_known, up),
+                4 => SortKey::number(entry.size_logical, size_known, up),
+                5 => SortKey::text(name.to_lowercase().into_bytes(), up),
+                6 => SortKey::text(path.clone(), up),
+                7 => SortKey::number(entry.kind as u64, true, up),
+                _ => SortKey::number(size_value, size_known, up),
             };
             if heap.len() >= limit {
                 let Some(Reverse(worst)) = heap.peek() else {
@@ -563,6 +599,15 @@ mod tests {
         assert!(!cutoff_excludes(1, 0));
         assert!(!cutoff_excludes(1, -5));
         assert!(cutoff_excludes(1, 2));
+    }
+
+    #[test]
+    fn unknown_sort_values_rank_last_in_both_directions() {
+        for ascending in [false, true] {
+            let unknown = SortKey::number(0, false, ascending);
+            assert!(unknown < SortKey::number(0, true, ascending));
+            assert!(unknown < SortKey::number(u64::MAX, true, ascending));
+        }
     }
 
     #[test]
