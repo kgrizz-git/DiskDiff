@@ -15,10 +15,22 @@ struct QueryKey: Hashable {
     let extensionFilter: String
     let nameFilter: String
     let maxDepth: Int
-    let sort: RowSort
+    var sort: RowSort
     let excludes: [String]
     /// Present only for relative date windows; all-time keys omit it.
-    let minute: Int?
+    var minute: Int?
+}
+
+/// The filtered and sorted live rows, valid for one key, root and revision.
+struct LiveResult {
+    let key: QueryKey
+    let root: String
+    let revision: Int
+    let rows: [EntryRow]
+
+    func matches(_ key: QueryKey, _ root: String, _ revision: Int) -> Bool {
+        self.revision == revision && self.root == root && self.key == key
+    }
 }
 
 /// Runtime state for the asynchronous persisted query (main-thread owned).
@@ -31,6 +43,8 @@ final class QueryRuntime {
     var pendingKey: QueryKey?
     var failedKey: QueryKey?
     var work: DispatchWorkItem?
+    var live: LiveResult?
+    var rowsRevision = 0
     /// Items moved to Trash in this session.
     var removed: Set<RemovedItem> = []
 
@@ -160,6 +174,14 @@ extension ScanModel {
             return rows
         }
         scheduleStoredQueryIfNeeded(key: key)
+        // When only the order (or the minute) changed, keep the last saved rows
+        // until the new ones arrive. The loaded rows are only a subset, so they
+        // would briefly show the wrong items as smallest or first.
+        if queryRuntime.failedKey != key, var last = queryCacheKey {
+            last.sort = key.sort
+            last.minute = key.minute
+            if last == key { return queryCacheRows }
+        }
         return nil
     }
 

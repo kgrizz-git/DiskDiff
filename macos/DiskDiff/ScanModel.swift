@@ -9,18 +9,18 @@ final class ScanModel: ObservableObject {
     static let displayCap = 500
 
     @Published var rows: [EntryRow] = [] {
-        didSet { mergedDirty = true }
+        didSet { rowsChanged() }
     }
 
     /// The largest 20k by size plus the most recent 20k by date are kept, so
     /// the "What's new" window is not limited to large files.
     @Published var recentRows: [EntryRow] = [] {
-        didSet { mergedDirty = true }
+        didSet { rowsChanged() }
     }
 
     @Published var sort = RowSort(.ondisk)
     private var mergedCache: [EntryRow] = []
-    private var mergedDirty = true
+    var mergedDirty = true
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
     @Published var dirs: UInt64 = 0

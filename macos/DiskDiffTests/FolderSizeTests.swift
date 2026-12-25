@@ -108,6 +108,37 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertEqual(model.recentRows.count, 4)
     }
 
+    func testSavedResultsFollowTheSortDirection() throws {
+        try write("Beta/f", bytes: 300_000)
+        try write("alpha/f", bytes: 100_000)
+        try write("Gamma/f", bytes: 200_000)
+        let model = scan()
+        model.kindFilter = .folders
+        func settle() {
+            waitUntil {
+                _ = model.filtered
+                return model.queryCacheKey == model.activeQueryKey
+            }
+        }
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["Beta", "Gamma", "alpha"])
+
+        // Until the new order arrives, the saved rows stay in place.
+        model.rows = []
+        model.recentRows = []
+        model.sort = RowSort(.logical, order: .forward)
+        XCTAssertEqual(model.filtered.map(\.name), ["Beta", "Gamma", "alpha"])
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Gamma", "Beta"])
+        model.sort = RowSort(.name)
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Beta", "Gamma"])
+
+        // A changed filter must not reuse them.
+        model.nameFilter = "a"
+        XCTAssertTrue(model.filtered.isEmpty)
+    }
+
     func testNestedRemovalsAreNotSubtractedTwice() {
         let child = row("/a/b/c", bytes: 30)
         let parent = row("/a/b", bytes: 100, kind: 1, size: .total)

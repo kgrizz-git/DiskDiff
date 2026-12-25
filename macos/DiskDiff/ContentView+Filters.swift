@@ -6,6 +6,11 @@ extension ContentView {
         VStack(alignment: .leading, spacing: 8) {
             filterMenus
             filterFields
+            if model.loadedRowsAreCapped, !model.usesSavedQueryResults {
+                Text("Showing and sorting only the largest and newest items loaded, not the whole scan")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Graphite.warning)
+            }
             if !model.activeFilters.isEmpty {
                 HStack(spacing: 8) {
                     Text("Filters may be hiding items: \(model.activeFilters.joined(separator: ", "))")
@@ -66,9 +71,9 @@ extension ContentView {
             Spacer()
             Text(
                 model.usesSavedQueryResults
-                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching (saved results)"
+                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching (saved; files under 10 MiB not listed)"
                     : "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
-                    + "\(model.mergedRows.count) loaded (cap \(ScanModel.rowCap))"
+                    + "\(model.mergedRows.count) loaded"
             )
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
@@ -83,12 +88,18 @@ extension ContentView {
             .lineLimit(3)
     }
 
+    /// The size basis matters only while the Size filter is on.
+    private var sizeFilterText: String {
+        guard model.sizePreset != .all else { return "" }
+        return " · size filter: \(model.sizeBasis.rawValue.lowercased()) \(model.sizePreset.rawValue)"
+    }
+
     var provenanceText: String {
         if !model.hasScanned && model.status != "idle" {
             return model.status
         }
         if model.running {
-            return "Scanning \(model.scanRoot) · size basis: \(model.sizeBasis.rawValue.lowercased())"
+            return "Scanning \(model.scanRoot)\(sizeFilterText)"
                 + " · partial results stream live"
         }
         if !model.hasScanned {
@@ -102,8 +113,7 @@ extension ContentView {
         let when = model.scannedAt.map {
             $0.formatted(date: .abbreviated, time: .shortened)
         } ?? "unknown time"
-        return "Scanned \(model.scanRoot) · \(when) · size basis: "
-            + "\(model.sizeBasis.rawValue.lowercased()) · \(model.status)"
+        return "Scanned \(model.scanRoot) · \(when)\(sizeFilterText) · \(model.status)"
             + " · \(model.unreadable) unreadable paths · \(model.mountBoundaries) mount points"
             + " skipped · \(persisted) · created: \(model.createdWindow.label)"
             + " · metadata junk: \(model.showMetadataJunk ? "shown" : "hidden")"

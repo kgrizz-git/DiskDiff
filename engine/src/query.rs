@@ -1,13 +1,14 @@
 //! Persisted-entry filtered query (FR-025..FR-031 over the full saved
 //! scan). Used by the app after a complete snapshot is sealed.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
+use crate::query_sort::{Ranked, SortKey};
 use crate::abi_types::{folder_size_state, DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
 use crate::privacy::PrivacyMap;
@@ -54,64 +55,6 @@ impl Removed {
             ondisk,
             shared,
         })
-    }
-}
-
-/// Position in the requested order; the greatest key is listed first, so
-/// unknown values always end up last.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum SortKey {
-    Unknown,
-    High(u64),
-    Low(Reverse<u64>),
-    Last(Vec<u8>),
-    First(Reverse<Vec<u8>>),
-}
-
-impl SortKey {
-    fn number(value: u64, known: bool, ascending: bool) -> Self {
-        match (known, ascending) {
-            (false, _) => SortKey::Unknown,
-            (true, true) => SortKey::Low(Reverse(value)),
-            (true, false) => SortKey::High(value),
-        }
-    }
-
-    fn text(value: Vec<u8>, ascending: bool) -> Self {
-        if ascending {
-            SortKey::First(Reverse(value))
-        } else {
-            SortKey::Last(value)
-        }
-    }
-}
-
-struct Ranked {
-    key: SortKey,
-    path: Vec<u8>,
-    entry: Entry,
-    folder_size: u8,
-}
-
-impl PartialEq for Ranked {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.path == other.path
-    }
-}
-
-impl Eq for Ranked {}
-
-impl Ord for Ranked {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key
-            .cmp(&other.key)
-            .then_with(|| other.path.cmp(&self.path))
-    }
-}
-
-impl PartialOrd for Ranked {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -599,15 +542,6 @@ mod tests {
         assert!(!cutoff_excludes(1, 0));
         assert!(!cutoff_excludes(1, -5));
         assert!(cutoff_excludes(1, 2));
-    }
-
-    #[test]
-    fn unknown_sort_values_rank_last_in_both_directions() {
-        for ascending in [false, true] {
-            let unknown = SortKey::number(0, false, ascending);
-            assert!(unknown < SortKey::number(0, true, ascending));
-            assert!(unknown < SortKey::number(u64::MAX, true, ascending));
-        }
     }
 
     #[test]

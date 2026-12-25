@@ -77,6 +77,34 @@ final class ListControlTests: XCTestCase {
         XCTAssertEqual(model.sort, RowSort(.name))
     }
 
+    func testLiveRowsRefreshAfterEveryChange() {
+        let model = model([row("/r/b", ondisk: 2), row("/r/a", ondisk: 1)])
+        XCTAssertEqual(model.filtered.map(\.name), ["b", "a"])
+        model.rows.append(row("/r/c", ondisk: 3))
+        XCTAssertEqual(model.filtered.map(\.name), ["c", "b", "a"])
+        model.nameFilter = "c"
+        XCTAssertEqual(model.filtered.map(\.name), ["c"])
+        XCTAssertFalse(model.loadedRowsAreCapped)
+    }
+
+    func testStatusNamesTheSizeBasisOnlyWhileFilteringBySize() {
+        let model = model([])
+        model.hasScanned = true
+        model.sizeBasis = .logical
+        XCTAssertFalse(ContentView(model: model).provenanceText.contains("logical"))
+        model.sizePreset = .gb1
+        XCTAssertTrue(ContentView(model: model).provenanceText.contains("size filter: logical > 1 GB"))
+    }
+
+    func testSortingAFullListIsQuick() {
+        let rows = (0 ..< 40000).map { row("/r/folder/Some File Name \($0 * 7919 % 40000).dat") }
+        let started = Date()
+        XCTAssertEqual(RowSort(.name).sorted(rows).count, 40000)
+        let elapsed = Date().timeIntervalSince(started)
+        print("SORT40K \(elapsed)")
+        XCTAssertLessThan(elapsed, 5, "generous: CI machines run unoptimized builds")
+    }
+
     private func tables(in view: NSView) -> [NSTableView] {
         (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables)
     }

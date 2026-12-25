@@ -28,7 +28,7 @@ struct RowSort: SortComparator {
     private enum Key {
         case unknown
         case number(UInt64)
-        case text([UInt8])
+        case text(String)
     }
 
     private func key(_ row: EntryRow) -> Key {
@@ -37,8 +37,8 @@ struct RowSort: SortComparator {
         case .modified: row.mtime > 0 ? .number(row.mtime) : .unknown
         case .ondisk: row.sizeKnown ? .number(row.ondisk) : .unknown
         case .logical: row.sizeKnown ? .number(row.logical) : .unknown
-        case .name: .text(Array(row.name.lowercased().utf8))
-        case .path: .text(row.pathBytes)
+        case .name: .text(row.name.lowercased())
+        case .path: .text(row.id) // hex of the raw bytes sorts like the bytes
         case .kind: .number(UInt64(row.kind))
         }
     }
@@ -55,7 +55,7 @@ struct RowSort: SortComparator {
             ascending = left < right
         case let (.text(left), .text(right)):
             if left == right { return .orderedSame }
-            ascending = left.lexicographicallyPrecedes(right)
+            ascending = left < right
         default: return .orderedSame
         }
         return ascending == (order == .forward) ? .orderedAscending : .orderedDescending
@@ -71,7 +71,7 @@ struct RowSort: SortComparator {
             switch compareKeys($0.key, $1.key) {
             case .orderedAscending: true
             case .orderedDescending: false
-            case .orderedSame: $0.row.pathBytes.lexicographicallyPrecedes($1.row.pathBytes)
+            case .orderedSame: $0.row.id < $1.row.id
             }
         }.map(\.row)
     }

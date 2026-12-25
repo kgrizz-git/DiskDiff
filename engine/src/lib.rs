@@ -18,6 +18,7 @@ mod measure;
 mod mounts;
 mod privacy;
 mod query;
+mod query_sort;
 pub mod rules;
 pub mod scan;
 mod schema;

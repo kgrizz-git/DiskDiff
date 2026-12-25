@@ -321,6 +321,15 @@ fn saved_entries_sort_by_every_column_in_both_directions() {
     fs::write(dir.join("m/Beta"), vec![1u8; 9000]).unwrap();
     fs::write(dir.join("alpha"), vec![1u8; 100]).unwrap();
     fs::write(dir.join("Gamma"), vec![1u8; 30_000]).unwrap();
+    // Largest logically, smallest on disk.
+    let sparse = fs::File::create(dir.join("sparse")).unwrap();
+    sparse.set_len(1 << 20).unwrap();
+    // Oldest first; APFS moves the creation date back with the modified one.
+    for (days, name) in [(4, "m/Beta"), (3, "sparse"), (2, "alpha"), (1, "Gamma")] {
+        let age = std::time::Duration::from_secs(days * 86_400);
+        let file = fs::File::options().write(true).open(dir.join(name)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - age).unwrap();
+    }
     let (db, snap, root) = snapshot(&dir);
     let sorted = |sort_order, sort_ascending, kind_filter, limit| -> Vec<String> {
         let o = DiskQueryOptions {
@@ -337,18 +346,25 @@ fn saved_entries_sort_by_every_column_in_both_directions() {
             .map(|p| p.rsplit('/').next().unwrap().to_string())
             .collect()
     };
-    for size in [0, 3, 4] {
-        assert_eq!(sorted(size, 0, 1, 0), ["Gamma", "Beta", "alpha"]);
-        assert_eq!(sorted(size, 1, 1, 0), ["alpha", "Beta", "Gamma"]);
+    // Byte order for paths: "/Gamma" < "/alpha" < "/m/Beta" < "/sparse".
+    let ascending = [
+        (1, ["Beta", "sparse", "alpha", "Gamma"]),
+        (2, ["Beta", "sparse", "alpha", "Gamma"]),
+        (3, ["sparse", "alpha", "Beta", "Gamma"]),
+        (4, ["alpha", "Beta", "Gamma", "sparse"]),
+        (5, ["alpha", "Beta", "Gamma", "sparse"]),
+        (6, ["Gamma", "alpha", "Beta", "sparse"]),
+    ];
+    for (code, expected) in ascending {
+        assert_eq!(sorted(code, 1, 1, 0), expected, "sort {code} ascending");
+        // The limit keeps the best rows for the requested direction.
+        assert_eq!(sorted(code, 1, 1, 1), expected[..1]);
+        let mut reversed = expected;
+        reversed.reverse();
+        assert_eq!(sorted(code, 0, 1, 0), reversed, "sort {code} descending");
+        assert_eq!(sorted(code, 0, 1, 1), reversed[..1]);
     }
-    assert_eq!(sorted(5, 1, 1, 0), ["alpha", "Beta", "Gamma"]);
-    assert_eq!(sorted(5, 0, 1, 0), ["Gamma", "Beta", "alpha"]);
-    // Byte order for paths: "/Gamma" < "/alpha" < "/m/Beta".
-    assert_eq!(sorted(6, 1, 1, 0), ["Gamma", "alpha", "Beta"]);
-    assert_eq!(sorted(6, 0, 1, 0), ["Beta", "alpha", "Gamma"]);
-    assert_eq!(sorted(7, 0, 0, 1), ["m"], "the root itself is not listed");
-    // The limit keeps the best rows for the requested direction.
-    assert_eq!(sorted(4, 1, 1, 1), ["alpha"]);
-    assert_eq!(sorted(5, 0, 1, 1), ["Gamma"]);
+    assert_eq!(sorted(0, 0, 1, 0), sorted(3, 0, 1, 0));
+    assert_eq!(sorted(7, 0, 0, 1), ["m"], "folders rank above files");
     fs::remove_dir_all(&dir).unwrap();
 }

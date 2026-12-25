@@ -12,9 +12,31 @@ extension ScanModel {
         return legacyFiltered.count
     }
 
-    /// Live/partial result filtering over the capped in-memory rows.
+    func rowsChanged() {
+        mergedDirty = true
+        queryRuntime.rowsRevision += 1
+    }
+
+    /// True when the loaded rows are only the largest and newest of the scan.
+    var loadedRowsAreCapped: Bool {
+        rows.count >= Self.rowCap || recentRows.count >= Self.rowCap
+    }
+
+    /// Live/partial results, computed once per change: a render reads them
+    /// several times.
     private var legacyFiltered: [EntryRow] {
-        let now = UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let runtime = queryRuntime
+        let key = activeQueryKey
+        if let live = runtime.live, live.matches(key, scanRoot, runtime.rowsRevision) {
+            return live.rows
+        }
+        let rows = filteredLoadedRows
+        runtime.live = LiveResult(key: key, root: scanRoot, revision: runtime.rowsRevision, rows: rows)
+        return rows
+    }
+
+    private var filteredLoadedRows: [EntryRow] {
+        let now = UInt64(Self.queryNow().timeIntervalSince1970 * 1_000_000_000)
         let cutoff: UInt64? = createdWindow == .all
             ? nil
             : now - UInt64(createdWindow.rawValue) * 86_400_000_000_000
