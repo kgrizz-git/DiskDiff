@@ -20,6 +20,8 @@ struct Sums {
     logical: u64,
     ondisk: u64,
     groups: HashMap<GroupKey, (u64, u64)>,
+    /// Sum over `groups`.
+    grouped: (u64, u64),
     partial: bool,
 }
 
@@ -50,28 +52,36 @@ impl Sums {
 
     fn add_group(&mut self, key: GroupKey, size: (u64, u64)) {
         let g = self.groups.entry(key).or_default();
-        *g = (g.0.max(size.0), g.1.max(size.1));
+        let grown = (g.0.max(size.0), g.1.max(size.1));
+        self.grouped.0 = self.grouped.0.saturating_add(grown.0 - g.0);
+        self.grouped.1 = self.grouped.1.saturating_add(grown.1 - g.1);
+        *g = grown;
     }
 
-    fn merge(&mut self, other: &Sums) {
-        self.logical = self.logical.saturating_add(other.logical);
-        self.ondisk = self.ondisk.saturating_add(other.ondisk);
+    /// Add `other`, with `own` as its unshared bytes not counted before.
+    fn merge(&mut self, other: &Sums, own: (u64, u64)) {
+        self.logical = self.logical.saturating_add(own.0);
+        self.ondisk = self.ondisk.saturating_add(own.1);
         self.partial |= other.partial;
         for (key, size) in &other.groups {
             self.add_group(*key, *size);
         }
     }
 
-    fn result(&self) -> DiskMeasure {
-        let (logical, ondisk) = self
-            .groups
-            .values()
-            .fold((self.logical, self.ondisk), |t, g| {
-                (t.0.saturating_add(g.0), t.1.saturating_add(g.1))
-            });
+    /// (logical, on-disk) with every shared group counted once.
+    fn sizes(&self) -> (u64, u64) {
+        (
+            self.logical.saturating_add(self.grouped.0),
+            self.ondisk.saturating_add(self.grouped.1),
+        )
+    }
+
+    fn result(&self, added_ondisk: u64) -> DiskMeasure {
+        let (logical, ondisk) = self.sizes();
         DiskMeasure {
             logical,
             ondisk,
+            added_ondisk,
             partial: self.partial.into(),
             shared: (!self.groups.is_empty()).into(),
         }
@@ -95,38 +105,57 @@ fn walk(dir: &Path) -> Sums {
     out
 }
 
-/// Clone IDs come only from a bulk directory read, so look the wanted files up
-/// through their parents, stopping once all are found.
-#[cfg(target_os = "macos")]
-fn bulk_files(files: &[PathBuf]) -> HashMap<PathBuf, Entry> {
-    use std::cell::RefCell;
-
-    let mut by_parent: HashMap<&Path, HashSet<&Path>> = HashMap::new();
-    for f in files {
-        if let Some(parent) = f.parent() {
-            by_parent.entry(parent).or_default().insert(f);
+/// One selected non-folder. Clone IDs are missing from lstat; without them a
+/// clone could be counted twice, so that result is not claimed as exact.
+fn single(path: &Path, md: &std::fs::Metadata) -> Sums {
+    let mut one = Sums::default();
+    #[cfg(target_os = "macos")]
+    match crate::bulk::read_one(path) {
+        Ok(e) => {
+            one.add(&e);
+            return one;
         }
+        Err(_) => one.partial = md.is_file(),
     }
-    let mut found = HashMap::new();
-    let mut buf = Vec::new();
-    for (parent, wanted) in by_parent {
-        let left = RefCell::new(wanted);
-        let stop = || left.borrow().is_empty();
-        let cancel = AtomicBool::new(false);
-        // Errors are fine here: missing files fall back to lstat.
-        let _ = crate::bulk::read_dir(parent, &mut buf, &cancel, &stop, false, |e| {
-            let path = Path::new(OsStr::from_bytes(&e.path));
-            if left.borrow_mut().remove(path) {
-                found.insert(path.to_path_buf(), e);
-            }
-        });
-    }
-    found
+    one.add(&Entry::from_metadata(path, md));
+    one
 }
 
-#[cfg(not(target_os = "macos"))]
-fn bulk_files(_files: &[PathBuf]) -> HashMap<PathBuf, Entry> {
-    HashMap::new()
+/// The selection so far. Every path counts once, inside its outermost
+/// selected folder, whichever of the two comes first.
+#[derive(Default)]
+struct Selection<'a> {
+    folders: HashSet<&'a Path>,
+    done: HashSet<&'a Path>,
+    /// Unshared bytes already counted below a folder that comes later.
+    counted_below: HashMap<&'a Path, (u64, u64)>,
+    total: Sums,
+}
+
+impl<'a> Selection<'a> {
+    /// Returns the on-disk bytes `path` adds to the selection.
+    fn add(&mut self, path: &'a Path, sums: &Sums) -> u64 {
+        let above: Vec<&Path> = path
+            .ancestors()
+            .skip(1)
+            .filter(|a| self.folders.contains(a))
+            .collect();
+        if !self.done.insert(path) || above.iter().any(|a| self.done.contains(a)) {
+            return 0;
+        }
+        let below = self.counted_below.get(path).copied().unwrap_or_default();
+        let own = (
+            sums.logical.saturating_sub(below.0),
+            sums.ondisk.saturating_sub(below.1),
+        );
+        for folder in above {
+            let below = self.counted_below.entry(folder).or_default();
+            *below = (below.0.saturating_add(own.0), below.1.saturating_add(own.1));
+        }
+        let before = self.total.sizes().1;
+        self.total.merge(sums, own);
+        self.total.sizes().1.saturating_sub(before)
+    }
 }
 
 /// Per-path results plus the total for the whole selection.
@@ -135,44 +164,37 @@ pub(crate) fn measure(raw: &[Vec<u8>]) -> (Vec<DiskMeasure>, DiskMeasure) {
         .iter()
         .map(|p| PathBuf::from(OsStr::from_bytes(p)))
         .collect();
-    // A selected symlink is moved itself, so it is never followed.
+    // A selected symlink is moved itself, so it is never followed and does
+    // not cover paths that lead through it.
     let metadata: Vec<_> = paths
         .iter()
         .map(|p| std::fs::symlink_metadata(p).ok())
         .collect();
-    let files: Vec<PathBuf> = paths
-        .iter()
-        .zip(&metadata)
-        .filter(|(_, md)| md.as_ref().is_some_and(|m| m.is_file()))
-        .map(|(p, _)| p.clone())
-        .collect();
-    let bulk = bulk_files(&files);
-    let selected: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let mut total = Sums::default();
+    let mut selection = Selection {
+        folders: paths
+            .iter()
+            .zip(&metadata)
+            .filter(|(_, md)| md.as_ref().is_some_and(|m| m.is_dir()))
+            .map(|(p, _)| p.as_path())
+            .collect(),
+        ..Selection::default()
+    };
     let mut items = Vec::with_capacity(paths.len());
     for (path, md) in paths.iter().zip(&metadata) {
         let sums = match md {
             Some(md) if md.is_dir() => walk(path),
-            Some(md) => {
-                let mut one = Sums::default();
-                match bulk.get(path) {
-                    Some(e) => one.add(e),
-                    None => one.add(&Entry::from_metadata(path, md)),
-                }
-                one
-            }
+            Some(md) => single(path, md),
             None => Sums {
                 partial: true,
                 ..Sums::default()
             },
         };
-        // Items inside another selected folder are already part of it.
-        if !path.ancestors().skip(1).any(|a| selected.contains(a)) {
-            total.merge(&sums);
-        }
-        items.push(sums.result());
+        let added = selection.add(path, &sums);
+        items.push(sums.result(added));
     }
-    (items, total.result())
+    let total = selection.total;
+    let all = total.sizes().1;
+    (items, total.result(all))
 }
 
 #[cfg(test)]

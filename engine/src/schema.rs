@@ -114,8 +114,8 @@ update snapshots set entries_retained = 0
 
 /// v7: descendant totals on folder rows. NULL means not computed (older
 /// snapshots); `size_logical`/`size_ondisk` stay zero for folders, so sums
-/// over `entries` still count every file once. `folder_partial` marks a lower
-/// bound.
+/// over `entries` still count every file once. `folder_partial` holds
+/// `FolderTotal::flags`: bit 0 = lower bound, bit 1 = shared content.
 pub const SCHEMA_V7: &str = r#"
 alter table entries add column folder_logical integer;
 alter table entries add column folder_ondisk integer;

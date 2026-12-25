@@ -135,7 +135,7 @@ impl<'a> SnapshotWriter<'a> {
 
     /// Insert folder rows with their descendant totals (SPEC §3.1).
     pub fn push_folders(&mut self, folders: &[FolderTotal]) -> StoreResult<()> {
-        self.insert(folders.iter().map(|f| (&f.entry, Some(f.partial))))
+        self.insert(folders.iter().map(|f| (&f.entry, Some(f.flags()))))
     }
 
     /// The scan root has no row of its own; its total goes to the cache.
@@ -143,17 +143,17 @@ impl<'a> SnapshotWriter<'a> {
         self.root_total = Some(total);
     }
 
-    /// `partial` is set only for folders whose sizes are descendant totals.
+    /// `FolderTotal::flags`, only for folders whose sizes are descendant totals.
     fn insert<'e>(
         &mut self,
-        entries: impl Iterator<Item = (&'e Entry, Option<bool>)>,
+        entries: impl Iterator<Item = (&'e Entry, Option<i64>)>,
     ) -> StoreResult<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare_cached(INSERT_ENTRY)?;
-            for (e, partial) in entries {
+            for (e, folder_flags) in entries {
                 let path = encode_path(&e.path);
                 // Parent and name come from the raw bytes: an invalid parent
                 // component must stay distinct, and the mime bucket must see
@@ -242,9 +242,9 @@ impl<'a> SnapshotWriter<'a> {
                         e.path.as_slice(),
                         e.birth_ns as i64,
                         e.mtime_ns as i64,
-                        partial.map(|_| e.size_logical as i64),
-                        partial.map(|_| e.size_ondisk as i64),
-                        partial.map(i64::from),
+                        folder_flags.map(|_| e.size_logical as i64),
+                        folder_flags.map(|_| e.size_ondisk as i64),
+                        folder_flags,
                     ])?;
                     self.written += 1;
                 }
@@ -500,7 +500,7 @@ fn folder_totals_json(
     let mut rows = stmt.query(params![snapshot_id])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(0)?;
-        push(&path, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0);
+        push(&path, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? & 1 != 0);
     }
     out.push_str("]}");
     Ok(out)

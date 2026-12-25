@@ -8,7 +8,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-use crate::abi_types::{folder_size_state, DiskBatchCb, DiskEntry, DiskQueryOptions};
+use crate::abi_types::{
+    folder_size_state, DiskBatchCb, DiskEntry, DiskQueryOptions, FOLDER_SHARED,
+};
 use crate::entry::{Entry, Kind};
 use crate::privacy::PrivacyMap;
 use crate::query_sort::{Ranked, SortKey};
@@ -214,7 +216,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     let kind = kind_of(&kind_text);
     let (logical, ondisk, folder_size) = match (folder_logical, folder_ondisk) {
         (Some(l), Some(o)) if kind == Kind::Dir => {
-            (l, o, folder_size_state(folder_partial != Some(0)))
+            let flags = folder_partial.unwrap_or(1);
+            (l, o, folder_size_state(flags & 1 != 0, flags & 2 != 0))
         }
         _ => (logical, ondisk, 0),
     };
@@ -298,12 +301,23 @@ fn run_query_after_status<F: FnOnce()>(
         return Ok((Vec::new(), 0));
     }
     let result = {
-        let mut stmt = tx.prepare(
+        // This connection never migrates: before v7 folder sizes are unknown.
+        let has_totals: bool = tx.query_row(
+            "select count(*) from pragma_table_info('entries') where name='folder_partial'",
+            [],
+            |r| r.get(0),
+        )?;
+        let totals = if has_totals {
+            "folder_logical, folder_ondisk, folder_partial"
+        } else {
+            "null, null, null"
+        };
+        let mut stmt = tx.prepare(&format!(
             "select raw_path, path, kind, dev, ino, clone_id,
                     nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns,
-                    folder_logical, folder_ondisk, folder_partial
-             from entries where snapshot_id=?1",
-        )?;
+                    {totals}
+             from entries where snapshot_id=?1"
+        ))?;
         let mut rows = stmt.query([opts.snapshot_id as i64])?;
         let limit = if opts.limit == 0 {
             20_000
@@ -343,7 +357,7 @@ fn run_query_after_status<F: FnOnce()>(
                     entry.size_logical = entry.size_logical.saturating_sub(r.logical);
                     entry.size_ondisk = entry.size_ondisk.saturating_sub(r.ondisk);
                     if r.shared {
-                        folder_size = folder_size_state(true);
+                        folder_size = folder_size_state(true, folder_size & FOLDER_SHARED != 0);
                     }
                 }
             }

@@ -84,7 +84,7 @@ final class FolderSizeTests: XCTestCase {
     func testConfirmationStatesMeasuredTotals() {
         let model = ScanModel()
         let items = [row("/a/d", bytes: 0, kind: 1)]
-        var size = DiskMeasure(logical: 4000, ondisk: 8192, partial: 0, shared: 0)
+        var size = DiskMeasure(logical: 4000, ondisk: 8192, added_ondisk: 8192, partial: 0, shared: 0)
         let exact = model.confirmation(for: items, protected: 0, size: size).sizeSummary
         XCTAssertEqual(
             exact, "On disk: \(ByteFormat.string(8192)) · Logical: \(ByteFormat.string(4000))"
@@ -145,7 +145,7 @@ final class FolderSizeTests: XCTestCase {
     func testNestedRemovalsAreNotSubtractedTwice() {
         let child = row("/a/b/c", bytes: 30)
         let parent = row("/a/b", bytes: 100, kind: 1, size: .total)
-        let exact = DiskMeasure(logical: 1, ondisk: 1, partial: 0, shared: 0)
+        let exact = DiskMeasure(logical: 1, ondisk: 1, added_ondisk: 1, partial: 0, shared: 0)
         let removals = ScanModel.removals(
             [child, parent], measured: [child.id: exact, parent.id: exact]
         )
@@ -210,14 +210,56 @@ final class FolderSizeTests: XCTestCase {
         waitUntil { !model.isTrashing && model.trashMessage != nil }
         XCTAssertTrue(model.rows.isEmpty)
 
+        XCTAssertGreaterThanOrEqual(try auditedBytes(folder.path), 200_000)
+    }
+
+    private func auditedBytes(_ path: String) throws -> Int64 {
         var database: OpaquePointer?
         XCTAssertEqual(sqlite3_open(ScanModel.storeURL.path, &database), SQLITE_OK)
         defer { sqlite3_close(database) }
         var statement: OpaquePointer?
-        let sql = "select bytes from trash_log where path = '\(folder.path)'"
+        let sql = "select bytes from trash_log where path = '\(path)'"
         XCTAssertEqual(sqlite3_prepare_v2(database, sql, -1, &statement, nil), SQLITE_OK)
         defer { sqlite3_finalize(statement) }
         XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
-        XCTAssertGreaterThanOrEqual(sqlite3_column_int64(statement, 0), 200_000)
+        return sqlite3_column_int64(statement, 0)
+    }
+
+    func testAuditCountsNestedSelectionOnce() throws {
+        try write("folder/data.bin", bytes: 200_000)
+        try write("folder/rest.bin", bytes: 100_000)
+        let model = scan()
+        let folder = try XCTUnwrap(find("folder", in: model.rows))
+        let file = try XCTUnwrap(find("folder/data.bin", in: model.rows))
+        let measured = try XCTUnwrap(ScanModel.measure([file, folder]))
+        let store = try XCTUnwrap(ScanModel.openStore())
+        defer { diskscan_store_close(store) }
+        let outcome = ScanModel.moveAll([file, folder], measured: measured.items, store: store)
+        XCTAssertEqual(outcome.movedRows.count, 2, "\(outcome.failures)")
+        let audited = try [file, folder].map { try auditedBytes($0.path) }
+        XCTAssertGreaterThanOrEqual(audited[0], 200_000)
+        XCTAssertEqual(audited[0] + audited[1], Int64(measured.total.ondisk))
+    }
+
+    func testReplacedHardlinkStillLeavesLowerBound() throws {
+        try write("dir/one.bin", bytes: 100_000)
+        try write("dir/own.bin", bytes: 50000)
+        let link = dir.appendingPathComponent("dir/two.bin")
+        try FileManager.default.linkItem(
+            at: dir.appendingPathComponent("dir/one.bin"), to: link
+        )
+        let model = scan()
+        XCTAssertEqual(find("dir", in: model.rows)?.logical, 150_000)
+        XCTAssertEqual(find("dir", in: model.rows)?.shared, true)
+        try FileManager.default.removeItem(at: link)
+        try write("dir/two.bin", bytes: 100_000)
+
+        let item = try XCTUnwrap(find("dir/two.bin", in: model.rows))
+        let measured = try XCTUnwrap(ScanModel.measure([item])).items
+        XCTAssertEqual(measured[item.id]?.shared, 0)
+        model.removeMoved([item], measured: measured)
+        XCTAssertEqual(find("dir", in: model.rows)?.folderSize, .atLeast)
+        waitUntil { model.usesSavedQueryResults }
+        XCTAssertEqual(find("dir", in: model.displayRows)?.folderSize, .atLeast)
     }
 }

@@ -167,7 +167,8 @@ extension ScanModel {
                 continue
             }
             // Audit row first: a crash after trashItem still leaves a record.
-            let bytes = measured[victim.id]?.ondisk ?? victim.ondisk
+            // Its share of the selection, so the batch's rows add up.
+            let bytes = measured[victim.id]?.added_ondisk ?? victim.ondisk
             let auditID = Self.beginTrash(victim, bytes: bytes, store: store)
             guard auditID > 0 else {
                 outcome.failures.append("audit log unavailable for \(victim.name); left in place")

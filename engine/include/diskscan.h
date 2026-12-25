@@ -21,7 +21,9 @@ typedef struct {
     uint32_t path_len; /* bytes, excluding the NUL */
     uint8_t kind;     /* 0=file 1=dir 2=symlink 3=other */
     uint8_t folder_size; /* folders: 0=size unknown, 1=descendant total,
-                            2=total is a lower bound; 0 for other kinds */
+                            2=total is a lower bound; +4 when a known total
+                            includes hardlinked or cloned files;
+                            0 for other kinds */
     uint64_t dev;
     uint64_t ino;
     uint64_t clone_id; /* APFS clone group, 0 = none/unknown */
@@ -152,11 +154,13 @@ int diskscan_trash_denylisted_lexical(const char *path, int32_t kind);
 typedef struct {
     uint64_t logical;
     uint64_t ondisk;
+    uint64_t added_ondisk; /* on-disk bytes added beyond the items before it;
+                              adds up to the selection total */
     int32_t partial; /* non-zero: something was unreadable; lower bounds */
     int32_t shared;  /* non-zero: contains hardlinked or cloned files */
 } DiskMeasure;
 /* `out_items` gets one result per path. `out_total` covers the selection,
- * counting nested paths and each hardlink/clone group once. Blocks while
+ * counting repeated and nested paths and each hardlink/clone group once. Blocks while
  * walking folders: call it off the main thread. Returns 0, -1 on bad args. */
 int diskscan_measure(const char *const *paths, size_t n, DiskMeasure *out_items,
                      DiskMeasure *out_total);
@@ -219,7 +223,7 @@ DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, limit) == 88, "DiskQueryOption
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, exclude_hex) == 96, "DiskQueryOptions.exclude offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, folder_size) == 13, "DiskEntry.folder_size offset drift");
-DISKSCAN_STATIC_ASSERT(sizeof(DiskMeasure) == 24, "DiskMeasure layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskMeasure) == 32, "DiskMeasure layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");
