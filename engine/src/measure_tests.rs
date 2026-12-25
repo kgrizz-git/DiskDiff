@@ -38,6 +38,20 @@ fn selection_counts_shared_and_nested_content_once() {
     assert!(total.ondisk > 0 && total.ondisk < items[0].ondisk + items[1].ondisk);
     assert_eq!((items[0].shared, items[2].shared), (1, 0));
     assert_eq!(total.partial, 0);
+    let added = |items: &[DiskMeasure]| items.iter().map(|i| i.added_ondisk).collect::<Vec<_>>();
+    assert_eq!(added(&items), [items[0].ondisk, 0, 0]);
+    assert_eq!(total.added_ondisk, total.ondisk);
+
+    // The same items count the same bytes with the nested one first.
+    let (own, big) = (a.join("own"), a.join("big"));
+    let (items, again) = run(&[own.clone(), b.clone(), a.clone()]);
+    assert_eq!(again, total);
+    assert_eq!(added(&items), [items[0].ondisk, items[1].ondisk, 0]);
+
+    // Repeated paths count once but still get a result each.
+    let (items, total) = run(&[own.clone(), own, big]);
+    assert_eq!(items[0].logical, items[1].logical);
+    assert_eq!((items[1].added_ondisk, total.logical), (0, 45_000));
 
     // Directly selected links share their group with folders too.
     let (_, total) = run(&[b.join("big-link"), a]);
@@ -57,10 +71,18 @@ fn directly_selected_clones_count_once() {
         .status()
         .unwrap();
     assert!(status.success());
-    let (items, total) = run(&[orig, copy]);
-    assert_eq!(items[0].ondisk, 1 << 20);
-    assert_eq!(items[1].ondisk, 1 << 20);
-    assert_eq!((total.logical, total.ondisk), (1 << 20, 1 << 20));
+    let check = || {
+        let (items, total) = run(&[orig.clone(), copy.clone()]);
+        assert_eq!((items[0].ondisk, items[1].ondisk), (1 << 20, 1 << 20));
+        assert_eq!((total.logical, total.ondisk), (1 << 20, 1 << 20));
+        assert_eq!((total.shared, total.partial), (1, 0));
+    };
+    check();
+    // Clones are recognized in a folder that may be entered but not listed.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    check();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -72,9 +94,14 @@ fn symlinks_are_not_followed_and_missing_paths_are_partial() {
     fs::write(target.join("f"), vec![1u8; 50_000]).unwrap();
     let link = dir.join("link");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let (items, total) = run(&[link, dir.join("gone")]);
+    let (items, total) = run(&[link.clone(), dir.join("gone")]);
     assert!(items[0].logical < 1_000);
     assert_eq!((items[0].partial, items[1].partial), (0, 1));
     assert_eq!(total.partial, 1);
+
+    // The link's target is not part of it, so a path through it counts.
+    let (items, total) = run(&[link.clone(), link.join("f")]);
+    assert_eq!(items[1].logical, 50_000);
+    assert_eq!(total.logical, items[0].logical + 50_000);
     fs::remove_dir_all(&dir).unwrap();
 }

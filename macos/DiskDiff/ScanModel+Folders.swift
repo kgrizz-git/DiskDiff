@@ -8,7 +8,7 @@ struct RemovedItem: Hashable {
     let id: String
     let logical: UInt64
     let ondisk: UInt64
-    /// Contained hardlinked or cloned files.
+    /// Contained hardlinked or cloned files, at the scan or when moved.
     let shared: Bool
 
     /// One `DiskQueryOptions.exclude_hex` line.
@@ -77,8 +77,10 @@ extension ScanModel {
                 id: row.id,
                 logical: row.sizeKnown ? row.logical : current?.logical ?? 0,
                 ondisk: row.sizeKnown ? row.ondisk : current?.ondisk ?? 0,
-                // Without a measurement, assume the cautious answer.
-                shared: current.map { $0.shared != 0 } ?? true
+                // The scanned size leaves the totals, so its sharing counts
+                // even if the item was replaced since. Without a measurement,
+                // assume the cautious answer.
+                shared: row.shared || current.map { $0.shared != 0 } ?? true
             )
             done.append((row, item))
         }

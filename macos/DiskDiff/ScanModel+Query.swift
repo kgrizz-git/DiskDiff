@@ -91,24 +91,9 @@ let queryTrampoline: DiskBatchCb = { entries, count, user in
     let collector = Unmanaged<QueryCollector>.fromOpaque(user).takeUnretainedValue()
     collector.rows.reserveCapacity(collector.rows.count + count)
     for index in 0 ..< count {
-        let record = entries[index]
-        guard let rawPath = record.path else { continue }
-        let pathBytes = UnsafeBufferPointer(
-            start: UnsafeRawPointer(rawPath).assumingMemoryBound(to: UInt8.self),
-            count: Int(record.path_len)
-        ).map { $0 }
-        collector.rows.append(
-            EntryRow(
-                pathBytes: pathBytes,
-                kind: record.kind,
-                ondisk: record.size_ondisk,
-                logical: record.size_logical,
-                birth: record.birth_unix_ns,
-                mtime: record.mtime_unix_ns,
-                root: collector.root,
-                folderSize: FolderSize(rawValue: record.folder_size) ?? .unknown
-            )
-        )
+        if let row = EntryRow(entries[index], root: collector.root) {
+            collector.rows.append(row)
+        }
     }
     return 0
 }

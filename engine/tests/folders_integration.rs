@@ -152,6 +152,46 @@ fn saved_queries_filter_and_sort_folders_by_descendants() {
 }
 
 #[test]
+fn shared_content_is_flagged_and_old_schemas_stay_readable() {
+    let dir = scratch("folder-shared");
+    let db = scratch("folder-shared-db").join("index.sqlite3");
+    fs::create_dir_all(dir.join("links")).unwrap();
+    fs::create_dir_all(dir.join("plain")).unwrap();
+    fs::write(dir.join("links/a"), vec![1u8; 2_000]).unwrap();
+    fs::hard_link(dir.join("links/a"), dir.join("links/b")).unwrap();
+    fs::write(dir.join("plain/c"), vec![1u8; 1_000]).unwrap();
+    let at = |p: &str| dir.join(p).to_str().unwrap().to_string();
+    let out = scan(&dir, &db);
+    let snap = out.stats.snapshot_id;
+    let expected = [(at("links"), 2_000, 1 | 4), (at("plain"), 1_000, 1)];
+    assert!(expected.iter().all(|row| out.folders.contains(row)));
+    assert_eq!(query(&dir, &db, snap, 0, ""), expected);
+    // Uncertainty is added without losing the shared mark.
+    let gone = format!("{} 500 500 1", hex(&dir.join("links/a")));
+    assert_eq!(
+        query(&dir, &db, snap, 0, &gone)[0],
+        (at("links"), 1_500, 2 | 4)
+    );
+
+    // Queries never migrate, so a v6 database has no folder columns.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "alter table entries drop column folder_logical;
+             alter table entries drop column folder_ondisk;
+             alter table entries drop column folder_partial;
+             pragma user_version = 6;",
+        )
+        .unwrap();
+    let old = query(&dir, &db, snap, 0, "");
+    assert_eq!(old.len(), 2);
+    assert!(old.iter().all(|r| (r.1, r.2) == (0, 0)));
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(db.parent().unwrap());
+}
+
+#[test]
 fn incomplete_scans_still_return_folder_totals() {
     use std::os::unix::fs::PermissionsExt;
     if unsafe { geteuid() } == 0 {

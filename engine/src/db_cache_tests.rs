@@ -74,11 +74,13 @@ fn folder_cache_stores_pushed_totals() {
     w.push_folders(&[FolderTotal {
         entry: entry("/a", Kind::Dir, 20 << 20),
         partial: true,
+        shared: true,
     }])
     .unwrap();
     w.set_root_total(FolderTotal {
         entry: entry("/", Kind::Dir, 25 << 20),
         partial: false,
+        shared: true,
     });
     let sealed = w.seal().unwrap();
     // Folder totals never leak into the snapshot's own byte sums.

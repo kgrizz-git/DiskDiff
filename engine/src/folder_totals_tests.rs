@@ -108,8 +108,49 @@ fn partial_marks_only_the_affected_branch() {
     let t = by_path(&tree);
     assert!(!t["/ok"].2);
     assert!(t["/bad"].2, "never read");
-    assert!(!t["/mnt"].2, "other volumes are out of scope");
+    assert!(t["/mnt"].2, "its contents were not read");
     assert!(t["/"].2);
+}
+
+#[test]
+fn a_mounted_volume_is_out_of_scope_for_its_parent() {
+    let tree = Mutex::new(FolderTree::new(b"/Volumes".to_vec()));
+    let drive = entry("/Volumes/usb", Kind::Dir, 0);
+    tree.lock().unwrap().add(0, &drive, false, true);
+    DirSums::new(&tree, 0).complete = true;
+    let mut tree = tree.into_inner().unwrap();
+    tree.finish(&mut Seen::default());
+    let t = by_path(&tree);
+    assert_eq!(t["/Volumes/usb"], (0, 0, true));
+    assert_eq!(t["/Volumes"], (0, 0, false));
+}
+
+/// A directory read without clone IDs files an inode by its links alone.
+#[test]
+fn link_and_clone_groups_of_one_inode_are_merged() {
+    let mut tree = FolderTree::new(b"/r".to_vec());
+    let plain = tree.add(0, &entry("/r/plain", Kind::Dir, 0), false, false);
+    let bulk = tree.add(0, &entry("/r/bulk", Kind::Dir, 0), false, false);
+    let other = tree.add(0, &entry("/r/other", Kind::Dir, 0), false, false);
+    let file = |ino, nlink, clone_id| Entry {
+        ino,
+        nlink,
+        clone_id,
+        ..entry("/x", Kind::File, 100)
+    };
+    let mut seen = Seen::default();
+    seen.record(&file(1, 2, 0), Some(plain));
+    seen.record(&file(2, 1, 5), Some(bulk));
+    seen.record(&file(1, 2, 5), Some(bulk));
+    // The replaced group stays reachable through the inode.
+    seen.record(&file(1, 2, 0), Some(plain));
+    tree.finish(&mut seen);
+    let t = by_path(&tree);
+    for folder in ["/r", "/r/plain", "/r/bulk"] {
+        assert_eq!(t[folder].0, 100, "{folder}");
+    }
+    let shared = |id| tree.total(id).shared;
+    assert!(shared(0) && shared(plain) && shared(bulk) && !shared(other));
 }
 
 #[test]

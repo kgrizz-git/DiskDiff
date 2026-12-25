@@ -32,6 +32,8 @@ struct EntryRow: Identifiable, Equatable {
     private(set) var ondisk: UInt64
     private(set) var logical: UInt64
     private(set) var folderSize: FolderSize
+    /// The scanned size includes hardlinked or cloned content.
+    let shared: Bool
     let birth: UInt64
     let mtime: UInt64
     let junk: JunkClass
@@ -112,7 +114,7 @@ struct EntryRow: Identifiable, Equatable {
 
     init(
         pathBytes: [UInt8], kind: UInt8, ondisk: UInt64, logical: UInt64, birth: UInt64,
-        mtime: UInt64, root: String, folderSize: FolderSize = .unknown
+        mtime: UInt64, root: String, folderSize: FolderSize = .unknown, shared: Bool = false
     ) {
         self.pathBytes = pathBytes
         path = Self.display(pathBytes)
@@ -121,6 +123,7 @@ struct EntryRow: Identifiable, Equatable {
         self.ondisk = ondisk
         self.logical = logical
         self.folderSize = folderSize
+        self.shared = shared
         self.birth = birth
         self.mtime = mtime
         id = pathBytes.map { String(format: "%02x", $0) }.joined()
@@ -165,6 +168,30 @@ struct EntryRow: Identifiable, Equatable {
         var rel = path.dropFirst(base.count)
         if rel.first == UInt8(ascii: "/") { rel = rel.dropFirst() }
         return rel.isEmpty ? path : Array(rel)
+    }
+}
+
+extension EntryRow {
+    /// `DiskEntry.folder_size` bit: the folder's total includes shared content.
+    private static let folderShared: UInt8 = 4
+
+    /// Copy one engine record; nil without a path.
+    init?(_ record: DiskEntry, root: String) {
+        guard let rawPath = record.path else { return nil }
+        let isDir = record.kind == 1
+        self.init(
+            pathBytes: Array(UnsafeRawBufferPointer(start: rawPath, count: Int(record.path_len))),
+            kind: record.kind,
+            ondisk: record.size_ondisk,
+            logical: record.size_logical,
+            birth: record.birth_unix_ns,
+            mtime: record.mtime_unix_ns,
+            root: root,
+            folderSize: FolderSize(rawValue: record.folder_size & ~Self.folderShared) ?? .unknown,
+            shared: isDir
+                ? record.folder_size & Self.folderShared != 0
+                : record.kind == 0 && (record.nlink > 1 || record.clone_id != 0)
+        )
     }
 }
 

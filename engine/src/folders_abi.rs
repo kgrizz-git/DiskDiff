@@ -44,7 +44,7 @@ fn deliver(rows: &[FolderTotal], cb: DiskBatchCb, user: *mut c_void) -> bool {
                 path: p.as_ptr() as *const c_char,
                 path_len: f.entry.path.len() as u32,
                 kind: f.entry.kind as u8,
-                folder_size: folder_size_state(f.partial),
+                folder_size: folder_size_state(f.partial, f.shared),
                 dev: f.entry.dev,
                 ino: f.entry.ino,
                 clone_id: 0,

@@ -23,6 +23,8 @@ pub(crate) struct Seen {
     /// (logical, on-disk) per group. Members of a clone group report equal
     /// sizes; the maximum keeps the result independent of walk order.
     sizes: Vec<(u64, u64)>,
+    /// Groups found to be the same content: replaced group -> its replacement.
+    merged: HashMap<u32, u32>,
     /// (group, containing folder)
     members: Vec<(u32, u32)>,
 }
@@ -33,11 +35,12 @@ impl Seen {
     pub(crate) fn record(&mut self, e: &Entry, folder: Option<u32>) -> (bool, bool) {
         let clone_key = (e.clone_id != 0).then_some((e.dev, e.clone_id));
         let link_key = (e.nlink > 1).then_some((e.dev, e.ino));
-        let known = clone_key
-            .and_then(|k| self.clones.get(&k))
-            .or_else(|| link_key.and_then(|k| self.hardlinks.get(&k)))
-            .copied();
-        let group = known.unwrap_or_else(|| {
+        let by_clone = clone_key.and_then(|k| self.clones.get(&k)).copied();
+        let by_link = link_key.and_then(|k| self.hardlinks.get(&k)).copied();
+        if let (Some(a), Some(b)) = (by_clone, by_link) {
+            self.merge(a, b);
+        }
+        let group = by_clone.or(by_link).unwrap_or_else(|| {
             self.sizes.push((0, 0));
             (self.sizes.len() - 1) as u32
         });
@@ -52,6 +55,41 @@ impl Seen {
             }
         }
         (new_link, new_clone)
+    }
+
+    /// One inode can sit in two groups: a directory read without clone IDs
+    /// files it by inode, a later bulk read by an existing clone group.
+    fn merge(&mut self, a: u32, b: u32) {
+        let (keep, gone) = (self.resolve(a), self.resolve(b));
+        if keep != gone {
+            let size = self.sizes[gone as usize];
+            let kept = &mut self.sizes[keep as usize];
+            *kept = (kept.0.max(size.0), kept.1.max(size.1));
+            self.merged.insert(gone, keep);
+        }
+    }
+
+    fn resolve(&self, mut group: u32) -> u32 {
+        while let Some(next) = self.merged.get(&group) {
+            group = *next;
+        }
+        group
+    }
+
+    /// Point every member at its final group, sorted by group.
+    fn settle(&mut self) {
+        if !self.merged.is_empty() {
+            let mut members = std::mem::take(&mut self.members);
+            for (group, _) in &mut members {
+                let last = self.resolve(*group);
+                let size = self.sizes[*group as usize];
+                let kept = &mut self.sizes[last as usize];
+                *kept = (kept.0.max(size.0), kept.1.max(size.1));
+                *group = last;
+            }
+            self.members = members;
+        }
+        self.members.sort_unstable();
     }
 }
 
@@ -71,6 +109,10 @@ struct Node {
     hidden: bool,
     /// Some descendant bytes are missing from the totals.
     partial: bool,
+    /// The totals include a hardlink or clone group.
+    shared: bool,
+    /// Another volume is mounted here; its contents are not walked.
+    mount_point: bool,
     dataless: bool,
     dev: u64,
     ino: u64,
@@ -87,8 +129,18 @@ struct Node {
 pub struct FolderTotal {
     pub entry: Entry,
     /// The totals are a lower bound: something below was unreadable, skipped,
-    /// private to another user, or not reached before cancellation.
+    /// private to another user, on another volume mounted at this folder, or
+    /// not reached before cancellation.
     pub partial: bool,
+    /// The totals include hardlinked or cloned files.
+    pub shared: bool,
+}
+
+impl FolderTotal {
+    /// `entries.folder_partial`: bit 0 = lower bound, bit 1 = shared content.
+    pub(crate) fn flags(&self) -> i64 {
+        i64::from(self.partial) | i64::from(self.shared) << 1
+    }
 }
 
 /// Every folder of one scan. Node 0 is the scan root; a parent's id is always
@@ -109,6 +161,8 @@ impl FolderTree {
                 parent: 0,
                 hidden: false,
                 partial: true,
+                shared: false,
+                mount_point: false,
                 dataless: false,
                 dev: 0,
                 ino: 0,
@@ -123,14 +177,17 @@ impl FolderTree {
     }
 
     /// Register a discovered folder. It stays partial until it has been read
-    /// completely; `mount_point` folders are out of scope, hence not partial.
+    /// completely. A `mount_point` folder is never read, so its own size stays
+    /// a lower bound, but other volumes are out of scope for its parents.
     pub(crate) fn add(&mut self, parent: u32, e: &Entry, hidden: bool, mount_point: bool) -> u32 {
         let start = e.path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
         self.nodes.push(Node {
             name: e.path[start..].into(),
             parent,
             hidden,
-            partial: !mount_point,
+            partial: true,
+            shared: false,
+            mount_point,
             dataless: e.dataless,
             dev: e.dev,
             ino: e.ino,
@@ -150,14 +207,19 @@ impl FolderTree {
         for id in (1..self.nodes.len()).rev() {
             let (parent, logical, ondisk, partial) = {
                 let n = &self.nodes[id];
-                (n.parent as usize, n.logical, n.ondisk, n.partial)
+                (
+                    n.parent as usize,
+                    n.logical,
+                    n.ondisk,
+                    n.partial && !n.mount_point,
+                )
             };
             let p = &mut self.nodes[parent];
             p.logical = p.logical.saturating_add(logical);
             p.ondisk = p.ondisk.saturating_add(ondisk);
             p.partial |= partial;
         }
-        seen.members.sort_unstable();
+        seen.settle();
         let mut visited = vec![u32::MAX; self.nodes.len()];
         for &(group, folder) in &seen.members {
             let (logical, ondisk) = seen.sizes[group as usize];
@@ -167,6 +229,7 @@ impl FolderTree {
                 let n = &mut self.nodes[id as usize];
                 n.logical = n.logical.saturating_add(logical);
                 n.ondisk = n.ondisk.saturating_add(ondisk);
+                n.shared = true;
                 id = n.parent; // the root is its own parent
             }
         }
@@ -210,6 +273,7 @@ impl FolderTree {
                 mount_point: false,
             },
             partial: n.partial,
+            shared: n.shared,
         }
     }
 

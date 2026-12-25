@@ -54,12 +54,16 @@ pub struct DiskStats {
     pub run_id: i64,
 }
 
+/// Set in `DiskEntry::folder_size` when the total includes shared content.
+pub(crate) const FOLDER_SHARED: u8 = 4;
+
 /// `DiskEntry::folder_size` for a computed total.
-pub(crate) fn folder_size_state(partial: bool) -> u8 {
-    if partial {
-        2
+pub(crate) fn folder_size_state(partial: bool, shared: bool) -> u8 {
+    let state = if partial { 2 } else { 1 };
+    if shared {
+        state | FOLDER_SHARED
     } else {
-        1
+        state
     }
 }
 
@@ -69,6 +73,9 @@ pub(crate) fn folder_size_state(partial: bool) -> u8 {
 pub struct DiskMeasure {
     pub logical: u64,
     pub ondisk: u64,
+    /// On-disk bytes this item adds to the selection beyond the items before
+    /// it, so these add up to the selection total. In `out_total`: `ondisk`.
+    pub added_ondisk: u64,
     /// Non-zero: some content could not be read, so the sizes are lower bounds.
     pub partial: c_int,
     /// Non-zero: contains hardlinked or cloned files.
@@ -191,7 +198,7 @@ const _: () = {
     assert!(std::mem::size_of::<DiskStats>() == 160);
     assert!(std::mem::size_of::<DiskOptions>() == 48);
     assert!(std::mem::offset_of!(DiskEntry, folder_size) == 13);
-    assert!(std::mem::size_of::<DiskMeasure>() == 24);
+    assert!(std::mem::size_of::<DiskMeasure>() == 32);
     assert!(std::mem::offset_of!(DiskEntry, dev) == 16);
     assert!(std::mem::offset_of!(DiskEntry, birth_unix_ns) == 64);
     assert!(std::mem::offset_of!(DiskStats, cancelled) == 88);
