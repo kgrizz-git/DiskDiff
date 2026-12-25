@@ -8,10 +8,10 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-use crate::query_sort::{Ranked, SortKey};
 use crate::abi_types::{folder_size_state, DiskBatchCb, DiskEntry, DiskQueryOptions};
 use crate::entry::{Entry, Kind};
 use crate::privacy::PrivacyMap;
+use crate::query_sort::{Ranked, SortKey};
 use crate::rules;
 use crate::util::home_dir;
 

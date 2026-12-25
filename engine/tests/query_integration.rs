@@ -327,8 +327,12 @@ fn saved_entries_sort_by_every_column_in_both_directions() {
     // Oldest first; APFS moves the creation date back with the modified one.
     for (days, name) in [(4, "m/Beta"), (3, "sparse"), (2, "alpha"), (1, "Gamma")] {
         let age = std::time::Duration::from_secs(days * 86_400);
-        let file = fs::File::options().write(true).open(dir.join(name)).unwrap();
-        file.set_modified(std::time::SystemTime::now() - age).unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(dir.join(name))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
     }
     let (db, snap, root) = snapshot(&dir);
     let sorted = |sort_order, sort_ascending, kind_filter, limit| -> Vec<String> {

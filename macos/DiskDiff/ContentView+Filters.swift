@@ -71,7 +71,8 @@ extension ContentView {
             Spacer()
             Text(
                 model.usesSavedQueryResults
-                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching (saved; files under 10 MiB not listed)"
+                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching "
+                    + "(saved; files under 10 MiB not listed)"
                     : "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
                     + "\(model.mergedRows.count) loaded"
             )
