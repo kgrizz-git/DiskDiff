@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::abi_types::DiskMeasure;
 use crate::entry::{Entry, Kind};
-use crate::scan::{scan, ScanOptions};
+use crate::scan::{scan_with_folders, ScanOptions};
 
 type GroupKey = (bool, u64, u64);
 
@@ -88,7 +88,8 @@ impl Sums {
     }
 }
 
-fn walk(dir: &Path) -> Sums {
+/// One selected folder, plus the mount points its walk did not enter.
+fn walk(dir: &Path) -> (Sums, Vec<PathBuf>) {
     let sums = Arc::new(Mutex::new(Sums::default()));
     let sink = Arc::clone(&sums);
     let opts = ScanOptions {
@@ -97,12 +98,17 @@ fn walk(dir: &Path) -> Sums {
         prune_mounts: true,
         slow_threshold_ms: 0,
     };
-    let stats = scan(&opts, Arc::new(AtomicBool::new(false)), move |e| {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (stats, folders) = scan_with_folders(&opts, cancel, Arc::default(), move |e| {
         sink.lock().unwrap_or_else(|p| p.into_inner()).add(e);
     });
     let mut out = std::mem::take(&mut *sums.lock().unwrap_or_else(|p| p.into_inner()));
     out.partial = !stats.complete;
-    out
+    let mounts = folders
+        .mount_points()
+        .map(|p| PathBuf::from(OsStr::from_bytes(&p)))
+        .collect();
+    (out, mounts)
 }
 
 /// One selected non-folder.
@@ -125,11 +131,13 @@ fn single(path: &Path, md: &std::fs::Metadata) -> Sums {
     one
 }
 
-/// The selection so far. Every path counts once, inside its outermost
-/// selected folder, whichever of the two comes first.
+/// The selection so far. Every path counts once, inside the outermost
+/// selected folder whose walk reaches it, whichever of the two comes first.
 #[derive(Default)]
 struct Selection<'a> {
     folders: HashSet<&'a Path>,
+    /// Mount points that the walks of selected folders did not enter.
+    mounts: HashSet<&'a Path>,
     done: HashSet<&'a Path>,
     /// Unshared bytes already counted below a folder that comes later.
     counted_below: HashMap<&'a Path, (u64, u64)>,
@@ -137,13 +145,27 @@ struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
+    /// The selected folders whose walks include `path`. A walk stops at mount
+    /// points, so folders above one do not.
+    fn covering(&self, path: &'a Path) -> Vec<&'a Path> {
+        let mut found = Vec::new();
+        if self.mounts.contains(path) {
+            return found;
+        }
+        for above in path.ancestors().skip(1) {
+            if self.folders.contains(above) {
+                found.push(above);
+            }
+            if self.mounts.contains(above) {
+                break;
+            }
+        }
+        found
+    }
+
     /// Returns the on-disk bytes `path` adds to the selection.
     fn add(&mut self, path: &'a Path, sums: &Sums) -> u64 {
-        let above: Vec<&Path> = path
-            .ancestors()
-            .skip(1)
-            .filter(|a| self.folders.contains(a))
-            .collect();
+        let above = self.covering(path);
         if !self.done.insert(path) || above.iter().any(|a| self.done.contains(a)) {
             return 0;
         }
@@ -162,17 +184,47 @@ impl<'a> Selection<'a> {
     }
 }
 
+/// `path` with symlinks above its last component resolved, so that one item
+/// has one path. The item itself is never followed.
+fn located(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => match parent.canonicalize() {
+            Ok(parent) => parent.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Per-path results plus the total for the whole selection.
 pub(crate) fn measure(raw: &[Vec<u8>]) -> (Vec<DiskMeasure>, DiskMeasure) {
     let paths: Vec<PathBuf> = raw
         .iter()
-        .map(|p| PathBuf::from(OsStr::from_bytes(p)))
+        .map(|p| located(Path::new(OsStr::from_bytes(p))))
         .collect();
-    // A selected symlink is moved itself, so it is never followed and does
-    // not cover paths that lead through it.
+    // A selected symlink is moved itself, so it is never followed.
     let metadata: Vec<_> = paths
         .iter()
         .map(|p| std::fs::symlink_metadata(p).ok())
+        .collect();
+    // Walk everything first: a path's place in the selection depends on where
+    // the walks of the folders above it stopped, also when those come later.
+    let mut mounts = Vec::new();
+    let measured: Vec<Sums> = paths
+        .iter()
+        .zip(&metadata)
+        .map(|(path, md)| match md {
+            Some(md) if md.is_dir() => {
+                let (sums, skipped) = walk(path);
+                mounts.extend(skipped);
+                sums
+            }
+            Some(md) => single(path, md),
+            None => Sums {
+                partial: true,
+                ..Sums::default()
+            },
+        })
         .collect();
     let mut selection = Selection {
         folders: paths
@@ -181,19 +233,12 @@ pub(crate) fn measure(raw: &[Vec<u8>]) -> (Vec<DiskMeasure>, DiskMeasure) {
             .filter(|(_, md)| md.as_ref().is_some_and(|m| m.is_dir()))
             .map(|(p, _)| p.as_path())
             .collect(),
+        mounts: mounts.iter().map(PathBuf::as_path).collect(),
         ..Selection::default()
     };
     let mut items = Vec::with_capacity(paths.len());
-    for (path, md) in paths.iter().zip(&metadata) {
-        let sums = match md {
-            Some(md) if md.is_dir() => walk(path),
-            Some(md) => single(path, md),
-            None => Sums {
-                partial: true,
-                ..Sums::default()
-            },
-        };
-        let added = selection.add(path, &sums);
+    for (path, sums) in paths.iter().zip(&measured) {
+        let added = selection.add(path, sums);
         items.push(sums.result(added));
     }
     let total = selection.total;

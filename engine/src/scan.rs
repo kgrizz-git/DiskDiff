@@ -412,7 +412,11 @@ impl Worker<'_> {
                         continue;
                     }
                 };
-                self.handle(Entry::from_metadata(&child, &md), dir_dev, &mut sums);
+                #[allow(unused_mut)]
+                let mut entry = Entry::from_metadata(&child, &md);
+                #[cfg(target_os = "macos")]
+                crate::bulk::add_clone_id(&mut entry, &child);
+                self.handle(entry, dir_dev, &mut sums);
             }
             sums.complete = complete;
             self.note_slow(&dir, dir_started);

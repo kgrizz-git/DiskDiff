@@ -286,6 +286,13 @@ impl FolderTree {
         self.visible().map(|id| self.total(id))
     }
 
+    /// Folders the walk did not enter because another volume is mounted there.
+    pub(crate) fn mount_points(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        (1..self.nodes.len() as u32)
+            .filter(|id| self.nodes[*id as usize].mount_point)
+            .map(|id| self.path(id))
+    }
+
     fn visible(&self) -> impl Iterator<Item = u32> + '_ {
         (1..self.nodes.len() as u32).filter(|id| !self.nodes[*id as usize].hidden)
     }

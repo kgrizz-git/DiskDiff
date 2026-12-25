@@ -305,6 +305,19 @@ pub fn read_one(path: &Path) -> std::io::Result<Entry> {
     Ok(entry)
 }
 
+/// Fill in the clone ID that `lstat` cannot report, so a directory read
+/// without bulk metadata still groups its clones.
+pub fn add_clone_id(e: &mut Entry, path: &Path) {
+    if e.kind != Kind::File {
+        return;
+    }
+    if let Ok(one) = read_one(path) {
+        if (one.dev, one.ino) == (e.dev, e.ino) {
+            e.clone_id = one.clone_id;
+        }
+    }
+}
+
 /// Stream the entries of one directory through `f` using bulk metadata.
 pub fn read_dir<F: FnMut(Entry)>(
     dir: &Path,
@@ -516,6 +529,13 @@ mod tests {
             ids[0].0 != 0 && ids[0].0 == ids[1].0,
             "one clone group: {ids:?}"
         );
+        for file in &files {
+            let path = Path::new(OsStr::from_bytes(&file.path));
+            let mut e = Entry::from_metadata(path, &fs::symlink_metadata(path).unwrap());
+            assert_eq!(e.clone_id, 0);
+            add_clone_id(&mut e, path);
+            assert_eq!(e.clone_id, file.clone_id, "lstat entry joins its group");
+        }
         // Fresh `cp -c` clones that still share a clone ID also share
         // DATAALLOCSIZE on this APFS volume (measured 2026-12-23).
         assert_eq!(
