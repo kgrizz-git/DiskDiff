@@ -105,18 +105,22 @@ fn walk(dir: &Path) -> Sums {
     out
 }
 
-/// One selected non-folder. Clone IDs are missing from lstat; without them a
-/// clone could be counted twice, so that result is not claimed as exact.
+/// One selected non-folder.
+#[cfg(target_os = "macos")]
+fn single(path: &Path, _md: &std::fs::Metadata) -> Sums {
+    let mut one = Sums::default();
+    match crate::bulk::read_one(path) {
+        Ok(e) => one.add(&e),
+        // lstat has no clone ID, so its size could count a clone twice. Leave
+        // the item out: the total stays a true lower bound.
+        Err(_) => one.partial = true,
+    }
+    one
+}
+
+#[cfg(not(target_os = "macos"))]
 fn single(path: &Path, md: &std::fs::Metadata) -> Sums {
     let mut one = Sums::default();
-    #[cfg(target_os = "macos")]
-    match crate::bulk::read_one(path) {
-        Ok(e) => {
-            one.add(&e);
-            return one;
-        }
-        Err(_) => one.partial = md.is_file(),
-    }
     one.add(&Entry::from_metadata(path, md));
     one
 }
