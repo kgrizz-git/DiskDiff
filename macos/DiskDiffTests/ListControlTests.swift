@@ -56,6 +56,14 @@ final class ListControlTests: XCTestCase {
         XCTAssertEqual(model.filtered.map(\.name), ["a", "b", "big", "pending"])
     }
 
+    func testNamesSortByBytesLikeTheEngine() {
+        let model = model([row("/r/zebra"), row("/r/e\u{301}clair")])
+        model.sort = RowSort(.name)
+        XCTAssertEqual(model.filtered.first?.path, "/r/e\u{301}clair")
+        model.rows = [row("/r/zebra"), row("/r/\u{e9}clair")]
+        XCTAssertEqual(model.filtered.first?.path, "/r/zebra")
+    }
+
     func testClearFiltersShowsEverythingAndKeepsTheSort() {
         let model = ScanModel()
         XCTAssertEqual(model.activeFilters, ["Created"], "the launch view shows recent items only")
@@ -101,7 +109,6 @@ final class ListControlTests: XCTestCase {
         let started = Date()
         XCTAssertEqual(RowSort(.name).sorted(rows).count, 40000)
         let elapsed = Date().timeIntervalSince(started)
-        print("SORT40K \(elapsed)")
         XCTAssertLessThan(elapsed, 5, "generous: CI machines run unoptimized builds")
     }
 

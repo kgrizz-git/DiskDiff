@@ -165,7 +165,6 @@ final class ScanModel: ObservableObject {
     private func resetState() {
         rows = []
         recentRows = []
-        mergedDirty = true
         pending = []
         entries = 0
         files = 0
@@ -233,11 +232,12 @@ final class ScanModel: ObservableObject {
         pending.removeAll(keepingCapacity: true)
 
         rows.append(contentsOf: batch)
+        recentRows.append(contentsOf: batch)
+        if max(rows.count, recentRows.count) > Self.rowCap { queryRuntime.rowsTrimmed = true }
         if rows.count > Self.rowCap {
             rows.sort { Self.sortValue($0) > Self.sortValue($1) }
             rows.removeLast(rows.count - Self.rowCap)
         }
-        recentRows.append(contentsOf: batch)
         if recentRows.count > Self.rowCap {
             recentRows.sort { $0.createdStamp > $1.createdStamp }
             recentRows.removeLast(recentRows.count - Self.rowCap)

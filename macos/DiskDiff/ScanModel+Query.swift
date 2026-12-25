@@ -45,6 +45,8 @@ final class QueryRuntime {
     var work: DispatchWorkItem?
     var live: LiveResult?
     var rowsRevision = 0
+    /// Rows were dropped to respect the cap during this scan.
+    var rowsTrimmed = false
     /// Items moved to Trash in this session.
     var removed: Set<RemovedItem> = []
 
@@ -58,6 +60,7 @@ final class QueryRuntime {
         runningKey = nil
         pendingKey = nil
         failedKey = nil
+        rowsTrimmed = false
         removed = []
     }
 }

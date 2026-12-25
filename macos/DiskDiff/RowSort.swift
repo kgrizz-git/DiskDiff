@@ -28,7 +28,7 @@ struct RowSort: SortComparator {
     private enum Key {
         case unknown
         case number(UInt64)
-        case text(String)
+        case text([UInt8])
     }
 
     private func key(_ row: EntryRow) -> Key {
@@ -37,10 +37,17 @@ struct RowSort: SortComparator {
         case .modified: row.mtime > 0 ? .number(row.mtime) : .unknown
         case .ondisk: row.sizeKnown ? .number(row.ondisk) : .unknown
         case .logical: row.sizeKnown ? .number(row.logical) : .unknown
-        case .name: .text(row.name.lowercased())
-        case .path: .text(row.id) // hex of the raw bytes sorts like the bytes
+        case .name: .text(Array(row.name.lowercased().utf8))
+        case .path: .text(row.pathBytes)
         case .kind: .number(UInt64(row.kind))
         }
+    }
+
+    /// Negative when `lhs` sorts first. memcmp, because comparing arrays element
+    /// by element makes sorting a full list about ten times slower.
+    private static func byteOrder(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
+        let order = memcmp(lhs, rhs, min(lhs.count, rhs.count))
+        return order == 0 ? lhs.count - rhs.count : Int(order)
     }
 
     /// Unknown values come last in both directions.
@@ -54,8 +61,10 @@ struct RowSort: SortComparator {
             if left == right { return .orderedSame }
             ascending = left < right
         case let (.text(left), .text(right)):
-            if left == right { return .orderedSame }
-            ascending = left < right
+            // Bytes, like the engine: String order treats é and e + ´ as equal.
+            let bytes = Self.byteOrder(left, right)
+            if bytes == 0 { return .orderedSame }
+            ascending = bytes < 0
         default: return .orderedSame
         }
         return ascending == (order == .forward) ? .orderedAscending : .orderedDescending
@@ -71,7 +80,7 @@ struct RowSort: SortComparator {
             switch compareKeys($0.key, $1.key) {
             case .orderedAscending: true
             case .orderedDescending: false
-            case .orderedSame: $0.row.id < $1.row.id
+            case .orderedSame: Self.byteOrder($0.row.pathBytes, $1.row.pathBytes) < 0
             }
         }.map(\.row)
     }

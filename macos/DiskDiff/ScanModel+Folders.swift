@@ -39,6 +39,8 @@ extension ScanModel {
     /// every large file has folders above it that are at least as large, so a
     /// shared cap would push files out of the list.
     func applyFolderTotals(_ folders: [EntryRow], cap: Int = ScanModel.rowCap) {
+        // The engine returns at least `cap` folders whenever it left some out.
+        if folders.count >= cap { queryRuntime.rowsTrimmed = true }
         rows = rows.filter { !$0.isDir }
             + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
         recentRows = recentRows.filter { !$0.isDir }

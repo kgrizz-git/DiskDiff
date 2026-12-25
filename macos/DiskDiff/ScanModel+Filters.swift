@@ -18,9 +18,7 @@ extension ScanModel {
     }
 
     /// True when the loaded rows are only the largest and newest of the scan.
-    var loadedRowsAreCapped: Bool {
-        rows.count >= Self.rowCap || recentRows.count >= Self.rowCap
-    }
+    var loadedRowsAreCapped: Bool { queryRuntime.rowsTrimmed }
 
     /// Live/partial results, computed once per change: a render reads them
     /// several times.

@@ -106,6 +106,9 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.name), ["f1", "f2", "d4", "d3"])
         XCTAssertEqual(model.recentRows.filter { !$0.isDir }, files)
         XCTAssertEqual(model.recentRows.count, 4)
+        model.rows.removeAll()
+        model.recentRows.removeAll()
+        XCTAssertTrue(model.loadedRowsAreCapped, "moving items to Trash does not load the rest")
     }
 
     func testSavedResultsFollowTheSortDirection() throws {
