@@ -45,7 +45,7 @@ pub use abi_types::{
 };
 pub use entry::{Entry, Kind};
 pub use folder_totals::{FolderTotal, FolderTree};
-pub use folders_abi::{diskscan_measure, diskscan_scan_folders};
+pub use folders_abi::{diskscan_measure, diskscan_scan_folders, diskscan_scan_folders_visible};
 pub use query::diskscan_query_entries;
 pub use scan::{ScanOptions, ScanStats};
 pub use store_abi::*;

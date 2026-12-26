@@ -62,7 +62,7 @@ final class EngineTests: XCTestCase {
         let folders = Counter()
         var visible: UInt32 = 0
         XCTAssertEqual(
-            diskscan_scan_folders(
+            diskscan_scan_folders_visible(
                 handle, 0, Self.countingCallback,
                 Unmanaged.passUnretained(folders).toOpaque(), &visible
             ),

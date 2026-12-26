@@ -64,17 +64,33 @@ fn deliver(rows: &[FolderTotal], cb: DiskBatchCb, user: *mut c_void) -> bool {
 
 /// Folder totals of a finished scan, complete or not: the `limit` largest and
 /// the `limit` most recently created folders (0 = 20000), without duplicates.
-/// `out_visible`, if non-null, receives how many folders the scan may list.
-/// That count can exceed the rows returned, and it can equal `limit` when
-/// nothing was left out. Call between `diskscan_scan_wait` and
-/// `diskscan_scan_free`. Returns 0, or -1 on bad arguments, an unfinished
-/// scan, or a callback abort.
+/// Call between `diskscan_scan_wait` and `diskscan_scan_free`. Returns 0, or
+/// -1 on bad arguments, an unfinished scan, or a callback abort.
+///
+/// The four-argument symbol is the one `main` shipped. The visible count is
+/// `diskscan_scan_folders_visible`, so an older caller still links.
+///
+/// # Safety
+/// `handle` must be valid; `cb` receives entries valid only during the call.
+#[no_mangle]
+pub unsafe extern "C" fn diskscan_scan_folders(
+    handle: *mut ScanHandle,
+    limit: u32,
+    cb: Option<DiskBatchCb>,
+    user: *mut c_void,
+) -> c_int {
+    diskscan_scan_folders_visible(handle, limit, cb, user, std::ptr::null_mut())
+}
+
+/// Same rows as [`diskscan_scan_folders`]. `out_visible`, if non-null, receives
+/// how many folders the scan may list. That count can exceed the rows returned,
+/// and it can equal `limit` when nothing was left out.
 ///
 /// # Safety
 /// `handle` must be valid; `cb` receives entries valid only during the call;
 /// `out_visible` must be null or point to a writable `u32`.
 #[no_mangle]
-pub unsafe extern "C" fn diskscan_scan_folders(
+pub unsafe extern "C" fn diskscan_scan_folders_visible(
     handle: *mut ScanHandle,
     limit: u32,
     cb: Option<DiskBatchCb>,

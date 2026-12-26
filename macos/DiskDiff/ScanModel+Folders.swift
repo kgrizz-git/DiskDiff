@@ -29,7 +29,9 @@ extension ScanModel {
         let collector = QueryCollector(root: root)
         let user = Unmanaged.passUnretained(collector).toOpaque()
         var visible: UInt32 = 0
-        guard diskscan_scan_folders(handle, UInt32(rowCap), queryTrampoline, user, &visible) == 0
+        guard diskscan_scan_folders_visible(
+            handle, UInt32(rowCap), queryTrampoline, user, &visible
+        ) == 0
         else {
             return nil
         }
