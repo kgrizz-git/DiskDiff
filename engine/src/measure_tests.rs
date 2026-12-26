@@ -99,6 +99,12 @@ fn symlinks_are_not_followed_and_missing_paths_are_partial() {
     assert_eq!((items[0].partial, items[1].partial), (0, 1));
     assert_eq!(total.partial, 1);
 
+    // A missing item marks the total before and after its folder.
+    let gone = dir.join("gone");
+    for paths in [[dir.clone(), gone.clone()], [gone, dir.clone()]] {
+        assert_eq!(run(&paths).1.partial, 1, "{paths:?}");
+    }
+
     // The link's target is not part of it, so a path through it counts.
     let (items, total) = run(&[link.clone(), link.join("f")]);
     assert_eq!(items[1].logical, 50_000);
