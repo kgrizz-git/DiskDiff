@@ -159,3 +159,24 @@ fn a_walk_reports_the_mounts_it_skipped() {
     let (_, mounts) = walk(Path::new("/System/Volumes"));
     assert!(mounts.contains(&PathBuf::from("/System/Volumes/Data")));
 }
+
+#[test]
+fn relative_paths_count_like_absolute_ones() {
+    // Tests run in the crate folder, where `src` is a bare relative name.
+    let (dir, file) = (PathBuf::from("src"), PathBuf::from("src/measure.rs"));
+    let alone = run(std::slice::from_ref(&dir)).1;
+    assert!(alone.logical > 0);
+    let absolute = dir.canonicalize().unwrap();
+    for paths in [
+        [dir.clone(), file.clone()],
+        [file, dir.clone()],
+        [dir.clone(), absolute],
+    ] {
+        assert_eq!(run(&paths).1.logical, alone.logical, "{paths:?}");
+    }
+    let above = PathBuf::from("src/..");
+    let whole = run(std::slice::from_ref(&above)).1.logical;
+    for paths in [[above.clone(), dir.clone()], [dir, above]] {
+        assert_eq!(run(&paths).1.logical, whole, "{paths:?}");
+    }
+}
