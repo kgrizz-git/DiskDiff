@@ -7,6 +7,15 @@ enum JunkClass: Int32 {
     case likely = 2
 }
 
+/// What a folder row's sizes mean (`DiskEntry.folder_size`).
+enum FolderSize: UInt8 {
+    /// Not computed yet (the scan is still running), or not a folder.
+    case unknown = 0
+    case total = 1
+    /// Something below was unreadable, skipped, private or not reached.
+    case atLeast = 2
+}
+
 /// One row shown in the list.
 ///
 /// Identity is the raw path bytes (hex), never the lossy display string:
@@ -19,8 +28,12 @@ struct EntryRow: Identifiable, Equatable {
     let path: String
     let name: String
     let kind: UInt8
-    let ondisk: UInt64
-    let logical: UInt64
+    /// Folders: descendant totals, meaningful unless `folderSize` is unknown.
+    private(set) var ondisk: UInt64
+    private(set) var logical: UInt64
+    private(set) var folderSize: FolderSize
+    /// The scanned size includes hardlinked or cloned content.
+    let shared: Bool
     let birth: UInt64
     let mtime: UInt64
     let junk: JunkClass
@@ -32,17 +45,46 @@ struct EntryRow: Identifiable, Equatable {
     var approximateDate: Bool { birth == 0 }
     var createdStamp: UInt64 { birth > 0 ? birth : mtime }
 
-    /// Directory rows carry zero bytes by rule (SPEC 3.1) and descendant totals
-    /// are not surfaced yet, so a folder size is unknown, never "0 B".
+    /// False only for folders whose totals have not arrived yet.
+    var sizeKnown: Bool { !isDir || folderSize != .unknown }
+
+    /// A folder's streamed zero is never shown as its size.
     func sizeText(_ basis: SizeBasis) -> String {
-        isDir ? "—" : ByteFormat.string(basis.value(self))
+        guard sizeKnown else { return "—" }
+        let text = ByteFormat.string(basis.value(self))
+        return folderSize == .atLeast ? "≥ \(text)" : text
     }
 
     func sizeAccessibilityText(_ basis: SizeBasis) -> String {
-        isDir ? "Folder size not computed" : sizeText(basis)
+        guard sizeKnown else { return "Folder size not computed yet" }
+        let text = ByteFormat.string(basis.value(self))
+        return folderSize == .atLeast ? "At least \(text)" : text
     }
 
-    var sizeHelp: String { isDir ? "Folder size not computed yet" : "" }
+    var sizeHelp: String {
+        guard isDir else { return "" }
+        switch folderSize {
+        case .unknown: return "Folder sizes appear when the scan ends"
+        case .total: return "Includes everything inside this folder"
+        case .atLeast: return "At least this much: some contents could not be counted"
+        }
+    }
+
+    /// Take a removed descendant out of this folder's totals. Shared content
+    /// may still exist elsewhere in the folder, leaving a lower bound.
+    mutating func subtract(_ removed: RemovedItem) {
+        guard isDir, folderSize != .unknown else { return }
+        ondisk -= min(ondisk, removed.ondisk)
+        logical -= min(logical, removed.logical)
+        if removed.shared { folderSize = .atLeast }
+    }
+
+    /// True when `other` lies strictly below this path.
+    func contains(_ other: EntryRow) -> Bool {
+        other.pathBytes.count > pathBytes.count
+            && other.pathBytes.starts(with: pathBytes)
+            && other.pathBytes[pathBytes.count] == UInt8(ascii: "/")
+    }
 
     var kindLabel: String {
         switch kind {
@@ -72,7 +114,7 @@ struct EntryRow: Identifiable, Equatable {
 
     init(
         pathBytes: [UInt8], kind: UInt8, ondisk: UInt64, logical: UInt64, birth: UInt64,
-        mtime: UInt64, root: String
+        mtime: UInt64, root: String, folderSize: FolderSize = .unknown, shared: Bool = false
     ) {
         self.pathBytes = pathBytes
         path = Self.display(pathBytes)
@@ -80,6 +122,8 @@ struct EntryRow: Identifiable, Equatable {
         self.kind = kind
         self.ondisk = ondisk
         self.logical = logical
+        self.folderSize = folderSize
+        self.shared = shared
         self.birth = birth
         self.mtime = mtime
         id = pathBytes.map { String(format: "%02x", $0) }.joined()
@@ -124,6 +168,30 @@ struct EntryRow: Identifiable, Equatable {
         var rel = path.dropFirst(base.count)
         if rel.first == UInt8(ascii: "/") { rel = rel.dropFirst() }
         return rel.isEmpty ? path : Array(rel)
+    }
+}
+
+extension EntryRow {
+    /// `DiskEntry.folder_size` bit: the folder's total includes shared content.
+    private static let folderShared: UInt8 = 4
+
+    /// Copy one engine record; nil without a path.
+    init?(_ record: DiskEntry, root: String) {
+        guard let rawPath = record.path else { return nil }
+        let isDir = record.kind == 1
+        self.init(
+            pathBytes: Array(UnsafeRawBufferPointer(start: rawPath, count: Int(record.path_len))),
+            kind: record.kind,
+            ondisk: record.size_ondisk,
+            logical: record.size_logical,
+            birth: record.birth_unix_ns,
+            mtime: record.mtime_unix_ns,
+            root: root,
+            folderSize: FolderSize(rawValue: record.folder_size & ~Self.folderShared) ?? .unknown,
+            shared: isDir
+                ? record.folder_size & Self.folderShared != 0
+                : record.kind == 0 && (record.nlink > 1 || record.clone_id != 0)
+        )
     }
 }
 

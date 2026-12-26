@@ -1,20 +1,20 @@
 # DiskDiff — Master Plan
 
-Last reviewed: 2026-12-19
+Last reviewed: 2026-12-24
 
-**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 signed off 2026-12-18; no code yet)
+**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 signed off 2026-12-18; Phase 1A in progress, first implementation merged 2026-12-24 in PR #10)
 **Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, signed off 2026-12-18) → `dev-docs/brainstorms/`.
 
 ## Where we are
 
-Research, 21 decisions, a signed-off spec (2026-12-18), and two hygiene reviews are done (in `dev-docs/` and the plans). This repo starts empty of code by design. Each step below begins **only on explicit user go-ahead** — finishing a step never auto-starts the next.
+Research, 21 decisions, a signed-off spec (2026-12-18), and two hygiene reviews are done (in `dev-docs/` and the plans). Phase 0 is reported in `dev-docs/spikes/`, and Phase 1A is being built on `main` through PRs. Each step below begins **only on explicit user go-ahead** — finishing a step never auto-starts the next.
 
 ## Steps
 
 | # | Step | Detail plan | Gate to proceed |
 |---|---|---|---|
 | 0 | Repo setup: license, README, agent rules, hooks, CI skeleton | `plans/archive/repo-setup.md` (complete) | Done 2026-12-12 (PR #2) |
-| 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Sign-off done 2026-12-18; user go remains |
+| 1 | Phase-0 spikes (+ exFAT GO/NO-GO, Q4 decision, P0 proofs) | `plans/phase-0-spikes.md` | Reports done 2026-12-19; HFS+ and bundle ID remain user decisions |
 | 2 | Phase-1A scan foundation (no baselines UI; independently exitable) | `plans/phase-1a-scan-foundation.md` | P0 GO + user go |
 | 3 | Phase-1B baselines + trust extras (releasable MVP) | `plans/phase-1b-baseline-release.md` | 1A exit + user go |
 | 4 | Phase-2 growth release + attribution | `plans/phase-2-growth-attribution.md` | 1B exit + user go |

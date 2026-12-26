@@ -8,7 +8,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-use crate::abi_types::{DiskBatchCb, DiskEntry, DiskQueryOptions};
+use crate::abi_types::{
+    folder_size_state, DiskBatchCb, DiskEntry, DiskQueryOptions, FOLDER_SHARED,
+};
 use crate::entry::{Entry, Kind};
 use crate::privacy::PrivacyMap;
 use crate::rules;
@@ -26,10 +28,42 @@ impl From<rusqlite::Error> for QueryError {
     }
 }
 
+/// An item moved to the Trash since the scan: its subtree is omitted and its
+/// size leaves every folder above it.
+struct Removed {
+    path: Vec<u8>,
+    logical: u64,
+    ondisk: u64,
+    /// It held hardlinked or cloned files, which may also exist elsewhere in
+    /// those folders, so what remains is a lower bound.
+    shared: bool,
+}
+
+impl Removed {
+    /// Parse `hexpath[ logical ondisk shared]`.
+    fn parse(line: &str) -> Option<Removed> {
+        let mut parts = line.split(' ');
+        let path = hex_bytes(parts.next()?)?;
+        let fields: Vec<u64> = parts.map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        let (logical, ondisk, shared) = match fields[..] {
+            [] => (0, 0, false),
+            [logical, ondisk, shared] => (logical, ondisk, shared != 0),
+            _ => return None,
+        };
+        Some(Removed {
+            path,
+            logical,
+            ondisk,
+            shared,
+        })
+    }
+}
+
 struct Ranked {
     key: u64,
     path: Vec<u8>,
     entry: Entry,
+    folder_size: u8,
 }
 
 impl PartialEq for Ranked {
@@ -155,6 +189,8 @@ fn kind_of(text: &str) -> Kind {
 struct ParsedRow {
     path: Vec<u8>,
     entry: Entry,
+    /// `DiskEntry::folder_size`.
+    folder_size: u8,
     birth_ns: u64,
     mtime_ns: u64,
 }
@@ -202,6 +238,17 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     let mtime: i64 = r.get(10)?;
     let birth_ns: Option<i64> = r.get(11)?;
     let mtime_ns: Option<i64> = r.get(12)?;
+    let folder_logical: Option<i64> = r.get(13)?;
+    let folder_ondisk: Option<i64> = r.get(14)?;
+    let folder_partial: Option<i64> = r.get(15)?;
+    let kind = kind_of(&kind_text);
+    let (logical, ondisk, folder_size) = match (folder_logical, folder_ondisk) {
+        (Some(l), Some(o)) if kind == Kind::Dir => {
+            let flags = folder_partial.unwrap_or(1);
+            (l, o, folder_size_state(flags & 1 != 0, flags & 2 != 0))
+        }
+        _ => (logical, ondisk, 0),
+    };
     let path = match raw.filter(|p| !p.is_empty()) {
         Some(raw_path) => raw_path,
         None => match decode_encoded_path(&encoded) {
@@ -216,7 +263,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
         dev: bits_u64(dev),
         ino: bits_u64(ino),
         clone_id: clone_id.map(bits_u64).unwrap_or(0),
-        kind: kind_of(&kind_text),
+        kind,
         nlink: nlink.max(0) as u64,
         size_logical: logical.max(0) as u64,
         size_ondisk: ondisk.max(0) as u64,
@@ -230,19 +277,20 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ParsedRow>> {
     Ok(Some(ParsedRow {
         path,
         entry,
+        folder_size,
         birth_ns,
         mtime_ns,
     }))
 }
 
-fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<Entry>, u64), QueryError> {
+fn run_query(opts: &DiskQueryOptions) -> Result<(Vec<(Entry, u8)>, u64), QueryError> {
     run_query_after_status(opts, || {})
 }
 
 fn run_query_after_status<F: FnOnce()>(
     opts: &DiskQueryOptions,
     after_status: F,
-) -> Result<(Vec<Entry>, u64), QueryError> {
+) -> Result<(Vec<(Entry, u8)>, u64), QueryError> {
     let db_path = c_text(opts.db_path)?;
     let root = c_text(opts.root)?;
     let extension_filter = c_text(opts.extension)?;
@@ -253,8 +301,7 @@ fn run_query_after_status<F: FnOnce()>(
     }
     let mut excluded = Vec::new();
     for part in exclude_text.split('\n').filter(|s| !s.is_empty()) {
-        let bytes = hex_bytes(part).ok_or(QueryError::BadArg)?;
-        excluded.push(bytes);
+        excluded.push(Removed::parse(part).ok_or(QueryError::BadArg)?);
     }
     let mut conn =
         Connection::open_with_flags(Path::new(&db_path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -282,11 +329,23 @@ fn run_query_after_status<F: FnOnce()>(
         return Ok((Vec::new(), 0));
     }
     let result = {
-        let mut stmt = tx.prepare(
-            "select raw_path, path, kind, dev, ino, clone_id,
-                    nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns
-             from entries where snapshot_id=?1",
+        // This connection never migrates: before v7 folder sizes are unknown.
+        let has_totals: bool = tx.query_row(
+            "select count(*) from pragma_table_info('entries') where name='folder_partial'",
+            [],
+            |r| r.get(0),
         )?;
+        let totals = if has_totals {
+            "folder_logical, folder_ondisk, folder_partial"
+        } else {
+            "null, null, null"
+        };
+        let mut stmt = tx.prepare(&format!(
+            "select raw_path, path, kind, dev, ino, clone_id,
+                    nlink, size_logical, size_ondisk, birth, mtime, birth_ns, mtime_ns,
+                    {totals}
+             from entries where snapshot_id=?1"
+        ))?;
         let mut rows = stmt.query([opts.snapshot_id as i64])?;
         let limit = if opts.limit == 0 {
             20_000
@@ -307,7 +366,8 @@ fn run_query_after_status<F: FnOnce()>(
         while let Some(r) = rows.next()? {
             let Some(ParsedRow {
                 path,
-                entry,
+                mut entry,
+                mut folder_size,
                 birth_ns,
                 mtime_ns,
             }) = row(r)?
@@ -317,8 +377,17 @@ fn run_query_after_status<F: FnOnce()>(
             if privacy.hide_details(&path, home) {
                 continue;
             }
-            if excluded.iter().any(|p| is_or_under(&path, p)) {
+            if excluded.iter().any(|r| is_or_under(&path, &r.path)) {
                 continue;
+            }
+            if folder_size != 0 {
+                for r in excluded.iter().filter(|r| is_or_under(&r.path, &path)) {
+                    entry.size_logical = entry.size_logical.saturating_sub(r.logical);
+                    entry.size_ondisk = entry.size_ondisk.saturating_sub(r.ondisk);
+                    if r.shared {
+                        folder_size = folder_size_state(true, folder_size & FOLDER_SHARED != 0);
+                    }
+                }
             }
             let created = if birth_ns > 0 { birth_ns } else { mtime_ns };
             let is_dir = entry.kind == Kind::Dir;
@@ -376,11 +445,16 @@ fn run_query_after_status<F: FnOnce()>(
                 }
                 heap.pop();
             }
-            heap.push(Reverse(Ranked { key, path, entry }));
+            heap.push(Reverse(Ranked {
+                key,
+                path,
+                entry,
+                folder_size,
+            }));
         }
         let mut best: Vec<Ranked> = heap.into_iter().map(|Reverse(r)| r).collect();
         best.sort_by(|a, b| b.cmp(a));
-        let entries = best.into_iter().map(|r| r.entry).collect();
+        let entries = best.into_iter().map(|r| (r.entry, r.folder_size)).collect();
         (entries, total)
     };
     tx.commit()?;
@@ -411,7 +485,7 @@ pub unsafe extern "C" fn diskscan_query_entries(
             // excludes the terminator; keep owned buffers alive for the call.
             let c_paths: Vec<Vec<u8>> = entries
                 .iter()
-                .map(|e| {
+                .map(|(e, _)| {
                     let mut p = e.path.clone();
                     p.push(0);
                     p
@@ -420,10 +494,11 @@ pub unsafe extern "C" fn diskscan_query_entries(
             let rows: Vec<DiskEntry> = entries
                 .iter()
                 .zip(c_paths.iter())
-                .map(|(e, p)| DiskEntry {
+                .map(|((e, folder_size), p)| DiskEntry {
                     path: p.as_ptr() as *const c_char,
                     path_len: e.path.len() as u32,
                     kind: e.kind as u8,
+                    folder_size: *folder_size,
                     dev: e.dev,
                     ino: e.ino,
                     clone_id: e.clone_id,

@@ -1,0 +1,89 @@
+import DiskScan
+import Foundation
+
+/// An item moved to the Trash since the scan, with the size it had in the
+/// totals of the folders above it.
+struct RemovedItem: Hashable {
+    /// Hex-encoded raw path bytes.
+    let id: String
+    let logical: UInt64
+    let ondisk: UInt64
+    /// Contained hardlinked or cloned files, at the scan or when moved.
+    let shared: Bool
+
+    /// One `DiskQueryOptions.exclude_hex` line.
+    var queryLine: String { "\(id) \(logical) \(ondisk) \(shared ? 1 : 0)" }
+}
+
+/// Current on-disk size of a Trash selection.
+struct TrashMeasurement {
+    var items: [String: DiskMeasure] = [:]
+    var total = DiskMeasure()
+}
+
+extension ScanModel {
+    /// Folder totals of a finished scan, complete or partial; nil on failure.
+    /// Call after wait and before free, off the main thread.
+    static func folderRows(handle: OpaquePointer, root: String) -> [EntryRow]? {
+        let collector = QueryCollector(root: root)
+        let user = Unmanaged.passUnretained(collector).toOpaque()
+        guard diskscan_scan_folders(handle, UInt32(rowCap), queryTrampoline, user) == 0 else {
+            return nil
+        }
+        return collector.rows
+    }
+
+    static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
+
+    /// Replace the streamed, size-less folder rows. Folders get their own cap:
+    /// every large file has folders above it that are at least as large, so a
+    /// shared cap would push files out of the list.
+    func applyFolderTotals(_ folders: [EntryRow], cap: Int = ScanModel.rowCap) {
+        rows = rows.filter { !$0.isDir }
+            + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
+        recentRows = recentRows.filter { !$0.isDir }
+            + folders.sorted { $0.createdStamp > $1.createdStamp }.prefix(cap)
+    }
+
+    /// Measure a selection as it is on disk now; nil if the engine refuses.
+    static func measure(_ items: [EntryRow]) -> TrashMeasurement? {
+        let paths = items.map { item in EntryRow.withCString(item.pathBytes) { strdup($0) } }
+        defer { paths.forEach { free($0) } }
+        let pointers = paths.map { UnsafePointer($0) }
+        var results = [DiskMeasure](repeating: DiskMeasure(), count: items.count)
+        var measurement = TrashMeasurement()
+        guard diskscan_measure(pointers, items.count, &results, &measurement.total) == 0 else {
+            return nil
+        }
+        for (item, result) in zip(items, results) {
+            measurement.items[item.id] = result
+        }
+        return measurement
+    }
+
+    /// What each moved item contributed to the folders above it. The scanned
+    /// size is what those totals include; the measured one is a fallback.
+    /// Items moved earlier in the same batch already left their parents.
+    static func removals(
+        _ moved: [EntryRow], measured: [String: DiskMeasure]
+    ) -> [RemovedItem] {
+        var done: [(row: EntryRow, item: RemovedItem)] = []
+        for var row in moved {
+            for earlier in done where row.contains(earlier.row) {
+                row.subtract(earlier.item)
+            }
+            let current = measured[row.id]
+            let item = RemovedItem(
+                id: row.id,
+                logical: row.sizeKnown ? row.logical : current?.logical ?? 0,
+                ondisk: row.sizeKnown ? row.ondisk : current?.ondisk ?? 0,
+                // The scanned size leaves the totals, so its sharing counts
+                // even if the item was replaced since. Without a measurement,
+                // assume the cautious answer.
+                shared: row.shared || current.map { $0.shared != 0 } ?? true
+            )
+            done.append((row, item))
+        }
+        return done.map(\.item)
+    }
+}

@@ -10,6 +10,9 @@ pub struct DiskEntry {
     pub path: *const c_char,
     pub path_len: u32,
     pub kind: u8,
+    /// For folders: 0 = size unknown, 1 = descendant total, 2 = the total is a
+    /// lower bound. Always 0 for other kinds.
+    pub folder_size: u8,
     pub dev: u64,
     pub ino: u64,
     pub clone_id: u64,
@@ -49,6 +52,34 @@ pub struct DiskStats {
     pub skipped_dirs: u64,
     /// Scan run row for the issues/finalization recorded by this scan.
     pub run_id: i64,
+}
+
+/// Set in `DiskEntry::folder_size` when the total includes shared content.
+pub(crate) const FOLDER_SHARED: u8 = 4;
+
+/// `DiskEntry::folder_size` for a computed total.
+pub(crate) fn folder_size_state(partial: bool, shared: bool) -> u8 {
+    let state = if partial { 2 } else { 1 };
+    if shared {
+        state | FOLDER_SHARED
+    } else {
+        state
+    }
+}
+
+/// Measured size of Trash candidates (see `diskscan_measure`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskMeasure {
+    pub logical: u64,
+    pub ondisk: u64,
+    /// On-disk bytes this item adds to the selection beyond the items before
+    /// it, so these add up to the selection total. In `out_total`: `ondisk`.
+    pub added_ondisk: u64,
+    /// Non-zero: some content could not be read, so the sizes are lower bounds.
+    pub partial: c_int,
+    /// Non-zero: contains hardlinked or cloned files.
+    pub shared: c_int,
 }
 
 impl From<ScanStats> for DiskStats {
@@ -166,6 +197,8 @@ const _: () = {
     assert!(std::mem::size_of::<DiskEntry>() == 80);
     assert!(std::mem::size_of::<DiskStats>() == 160);
     assert!(std::mem::size_of::<DiskOptions>() == 48);
+    assert!(std::mem::offset_of!(DiskEntry, folder_size) == 13);
+    assert!(std::mem::size_of::<DiskMeasure>() == 32);
     assert!(std::mem::offset_of!(DiskEntry, dev) == 16);
     assert!(std::mem::offset_of!(DiskEntry, birth_unix_ns) == 64);
     assert!(std::mem::offset_of!(DiskStats, cancelled) == 88);

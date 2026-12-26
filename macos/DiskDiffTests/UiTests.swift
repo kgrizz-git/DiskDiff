@@ -210,6 +210,13 @@ final class ScanModelFilterTests: XCTestCase {
         XCTAssertEqual(dated.createdStamp, 123)
     }
 
+    private func waitForTrash(_ model: ScanModel) {
+        let idle = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !model.isTrashing }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 5), .completed)
+    }
+
     func testTrashFlowIsConfirmedAndAudited() throws {
         let model = ScanModel()
         let dir = FileManager.default.temporaryDirectory
@@ -222,6 +229,8 @@ final class ScanModelFilterTests: XCTestCase {
         model.rows = [target]
         model.confirmTrash = { _ in false }
         model.trash(selection: [target.id])
+        waitForTrash(model)
+        XCTAssertNil(model.trashMessage)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) // declined
 
         model.confirmTrash = { _ in true }
@@ -250,6 +259,7 @@ final class ScanModelFilterTests: XCTestCase {
         model.rows = [target]
         model.confirmTrash = { _ in true }
         model.trash(selection: [target.id])
+        waitForTrash(model)
         XCTAssertTrue(FileManager.default.fileExists(atPath: vmImage.path))
         XCTAssertTrue(model.trashMessage?.contains("protected") ?? false)
         XCTAssertFalse(model.rows.isEmpty)

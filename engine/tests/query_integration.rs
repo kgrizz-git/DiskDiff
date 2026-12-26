@@ -112,26 +112,27 @@ fn legacy_rows_decode_encoded_paths_and_skip_unrecoverable() {
          create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
          size_ondisk integer, birth integer, mtime integer, raw_path blob,
-         birth_ns integer, mtime_ns integer);
+         birth_ns integer, mtime_ns integer,
+           folder_logical integer, folder_ondisk integer, folder_partial integer);
          insert into snapshots(id, complete, entries_retained)
            values(1, 1, 1), (2, 1, 1), (3, 0, 1), (4, 1, 0);",
     )
     .unwrap();
     con.execute(
         "insert into entries values(1, '/tmp/a\u{200B}\u{200B}b', 'file', 1, 2, 0, 1,
-         2048, 4096, 0, 1700000000, null, null, null)",
+         2048, 4096, 0, 1700000000, null, null, null, null, null, null)",
         [],
     )
     .unwrap();
     con.execute(
         "insert into entries values(1, '/tmp/bad\u{FFFD}\u{200B}[0123456789abcdef]',
-         'file', 1, 3, 0, 1, 2048, 4096, 0, 1700000000, null, null, null)",
+         'file', 1, 3, 0, 1, 2048, 4096, 0, 1700000000, null, null, null, null, null, null)",
         [],
     )
     .unwrap();
     con.execute(
         "insert into entries values(2, '/Users/definitely-other-user-xyz/file', 'file',
-         1, 4, 0, 1, 2048, 4096, 0, 1700000000, null, null, null)",
+         1, 4, 0, 1, 2048, 4096, 0, 1700000000, null, null, null, null, null, null)",
         [],
     )
     .unwrap();

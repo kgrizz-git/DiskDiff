@@ -275,6 +275,49 @@ pub struct BulkOutcome {
     pub malformed: u64,
 }
 
+/// Metadata of one path, never following a final symlink. Works when the
+/// parent directory cannot be listed.
+pub fn read_one(path: &Path) -> std::io::Result<Entry> {
+    let c_path = std::ffi::CString::new(path_bytes(path))?;
+    let mut al = attrlist();
+    // Fixed attributes plus one name (at most 255 UTF-16 units) fit easily.
+    let mut buf = [0u8; 2048];
+    let rc = unsafe {
+        libc::getattrlist(
+            c_path.as_ptr(),
+            (&mut al as *mut AttrList).cast(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            FSOPT_ATTR_CMN_EXTENDED as u32 | libc::FSOPT_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    let parent = path.parent().unwrap_or(path);
+    let mut entry = buf
+        .get(..len)
+        .and_then(|rec| parse_record(parent, rec))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad record"))?;
+    // The name of a hardlinked file may come back as another of its links.
+    entry.path = path_bytes(path).to_vec();
+    Ok(entry)
+}
+
+/// Fill in the clone ID that `lstat` cannot report, so a directory read
+/// without bulk metadata still groups its clones.
+pub fn add_clone_id(e: &mut Entry, path: &Path) {
+    if e.kind != Kind::File {
+        return;
+    }
+    if let Ok(one) = read_one(path) {
+        if (one.dev, one.ino) == (e.dev, e.ino) {
+            e.clone_id = one.clone_id;
+        }
+    }
+}
+
 /// Stream the entries of one directory through `f` using bulk metadata.
 pub fn read_dir<F: FnMut(Entry)>(
     dir: &Path,
@@ -381,6 +424,22 @@ mod tests {
     }
 
     #[test]
+    fn one_path_reads_like_its_directory() {
+        let dir = scratch("one");
+        fs::write(dir.join("file"), vec![1u8; 70_000]).unwrap();
+        fs::hard_link(dir.join("file"), dir.join("other-name")).unwrap();
+        std::os::unix::fs::symlink("file", dir.join("link")).unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let (got, _) = collect(&dir);
+        assert_eq!(got.len(), 4);
+        for e in &got {
+            let one = read_one(Path::new(OsStr::from_bytes(&e.path))).unwrap();
+            assert_eq!(format!("{one:?}"), format!("{e:?}"));
+        }
+        assert!(read_one(&dir.join("gone")).is_err());
+    }
+
+    #[test]
     fn bulk_fields_match_lstat() {
         let dir = scratch("bulk");
         fs::write(dir.join("a.txt"), b"hello").unwrap();
@@ -470,6 +529,13 @@ mod tests {
             ids[0].0 != 0 && ids[0].0 == ids[1].0,
             "one clone group: {ids:?}"
         );
+        for file in &files {
+            let path = Path::new(OsStr::from_bytes(&file.path));
+            let mut e = Entry::from_metadata(path, &fs::symlink_metadata(path).unwrap());
+            assert_eq!(e.clone_id, 0);
+            add_clone_id(&mut e, path);
+            assert_eq!(e.clone_id, file.clone_id, "lstat entry joins its group");
+        }
         // Fresh `cp -c` clones that still share a clone ID also share
         // DATAALLOCSIZE on this APFS volume (measured 2026-12-23).
         assert_eq!(

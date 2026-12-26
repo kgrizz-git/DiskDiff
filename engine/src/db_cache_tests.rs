@@ -1,9 +1,10 @@
-//! Clone-aware seal/folder-cache tests and v2 migration coverage.
+//! Clone-aware seal totals, retention flags and migration coverage.
 
 use std::path::PathBuf;
 
 use super::*;
 use crate::entry::{Entry, Kind};
+use crate::folder_totals::FolderTotal;
 
 fn clone_entry(path: &str, ino: u64, clone_id: u64, size: u64) -> Entry {
     Entry {
@@ -24,7 +25,7 @@ fn clone_entry(path: &str, ino: u64, clone_id: u64, size: u64) -> Entry {
     }
 }
 
-fn setup_sealed(name: &str, entries: &[Entry]) -> (Store, SealSummary, String) {
+fn setup_sealed(name: &str, entries: &[Entry]) -> (Store, SealSummary) {
     let _ = name;
     let mut store = Store::open_in_memory().unwrap();
     let run = store.begin_scan_run("c1", "v", "[]", 1).unwrap();
@@ -34,21 +35,13 @@ fn setup_sealed(name: &str, entries: &[Entry]) -> (Store, SealSummary, String) {
     let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
     w.push_batch(entries).unwrap();
     let sealed = w.seal().unwrap();
-    let payload: String = store
-        .conn
-        .query_row(
-            "select payload_json from rollup_cache where baseline_snapshot_id=?1",
-            [snap],
-            |r| r.get(0),
-        )
-        .unwrap();
-    (store, sealed, payload)
+    (store, sealed)
 }
 
 #[test]
-fn folder_cache_dedupes_clone_groups() {
+fn seal_total_dedupes_clone_groups() {
     let size = 20 << 20;
-    let (_store, sealed, payload) = setup_sealed(
+    let (_store, sealed) = setup_sealed(
         "clones",
         &[
             clone_entry("/a/one", 1, 77, size),
@@ -57,21 +50,65 @@ fn folder_cache_dedupes_clone_groups() {
     );
     assert_eq!(sealed.entry_rows, 2);
     assert_eq!(sealed.total_ondisk, size as i64);
-    assert!(
-        payload.contains(&format!("[\"/a\",{size}]")),
-        "folder clone group counted once: {payload}"
+}
+
+#[test]
+fn folder_cache_stores_pushed_totals() {
+    let mut store = Store::open_in_memory().unwrap();
+    let run = store
+        .begin_scan_run("c1", "diskscan 0.1", "[]", 100)
+        .unwrap();
+    let snap = store
+        .insert_snapshot(run, "c1", 100, true, "diskscan 0.1", "[]")
+        .unwrap();
+    let entry = |path: &str, kind, size| Entry {
+        kind,
+        ..clone_entry(path, 2, 0, size)
+    };
+    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
+    w.push_batch(&[
+        entry("/a/big.bin", Kind::File, 20 << 20),
+        entry("/root.bin", Kind::File, 5 << 20),
+    ])
+    .unwrap();
+    w.push_folders(&[FolderTotal {
+        entry: entry("/a", Kind::Dir, 20 << 20),
+        partial: true,
+        shared: true,
+    }])
+    .unwrap();
+    w.set_root_total(FolderTotal {
+        entry: entry("/", Kind::Dir, 25 << 20),
+        partial: false,
+        shared: true,
+    });
+    let sealed = w.seal().unwrap();
+    // Folder totals never leak into the snapshot's own byte sums.
+    assert_eq!(sealed.total_logical, 25 << 20);
+    assert_eq!(sealed.total_ondisk, 25 << 20);
+    let (payload, engine_version, excludes, computed_at, schema_version): (String, String, String, i64, String) = store
+        .conn
+        .query_row(
+            "select payload_json, engine_version, excludes_json, computed_at, schema_version from rollup_cache
+                 where baseline_snapshot_id=?1 and current_snapshot_id=?1",
+            [snap],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(engine_version, "diskscan 0.1");
+    assert_eq!(excludes, "[]");
+    assert_eq!(computed_at, 100);
+    assert_eq!(schema_version, SCHEMA_VERSION.to_string());
+    assert_eq!(
+        payload,
+        "{\"folders\":[[\"/\",26214400,26214400,0],[\"/a\",20971520,20971520,1]]}"
     );
-    assert!(
-        payload.contains(&format!("[\"/\",{size}]")),
-        "root clone group counted once: {payload}"
-    );
-    assert!(!payload.contains(&(size * 2).to_string()), "{payload}");
 }
 
 #[test]
 fn small_rollups_dedupe_clone_groups() {
     let size = 1 << 20;
-    let (store, sealed, _payload) = setup_sealed(
+    let (store, sealed) = setup_sealed(
         "small-clones",
         &[
             clone_entry("/a/one", 1, 55, size),
@@ -94,7 +131,7 @@ fn small_rollups_dedupe_clone_groups() {
 fn clone_group_spanning_the_floor_counts_once() {
     let small = 1 << 20;
     let large = 20 << 20;
-    let (_store, sealed, payload) = setup_sealed(
+    let (_store, sealed) = setup_sealed(
         "floor-clones",
         &[
             clone_entry("/a/small", 1, 88, small),
@@ -102,14 +139,6 @@ fn clone_group_spanning_the_floor_counts_once() {
         ],
     );
     assert_eq!(sealed.total_ondisk, small as i64);
-    assert!(
-        payload.contains(&format!("[\"/\",{small}]")),
-        "root total dedupes across the floor: {payload}"
-    );
-    assert!(
-        !payload.contains(&large.to_string()) && !payload.contains(&(small + large).to_string()),
-        "large clone member was double counted: {payload}"
-    );
 }
 
 #[test]
@@ -146,7 +175,7 @@ fn v4_schema_migrates_ns_columns() {
         )
         .unwrap();
     assert_eq!(columns, 2);
-    // The migrated 27-column insert path works for a real writer seal.
+    // The migrated insert path works for a real writer seal.
     let run = store.begin_scan_run("c1", "v", "[]", 1).unwrap();
     let snap = store
         .insert_snapshot(run, "c1", 1, true, "v", "[]")
@@ -268,12 +297,13 @@ fn v2_schema_migrates_clone_id_column() {
         .conn
         .query_row(
             "select count(*) from pragma_table_info('entries')
-             where name in ('clone_id', 'raw_path', 'birth_ns', 'mtime_ns')",
+             where name in ('clone_id', 'raw_path', 'birth_ns', 'mtime_ns',
+                            'folder_logical', 'folder_ondisk', 'folder_partial')",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(columns, 4);
+    assert_eq!(columns, 7);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

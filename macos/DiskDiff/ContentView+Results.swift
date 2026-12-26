@@ -148,7 +148,11 @@ extension ContentView {
             Group {
                 Text("On-disk size: bulk DATAALLOCSIZE; the lstat fallback uses st_blocks")
                 Text("  × 512 (unreliable on exFAT). Logical size is always available.")
-                Text("Folder sizes are not computed yet and show as —.")
+                Text("Folder sizes add up everything inside, including hidden junk, and")
+                Text("  appear when the scan ends. ≥ marks folders with uncounted contents.")
+                Text("Hardlink and clone groups count once per folder, so sibling folders")
+                Text("  can add up to more than their parent. The logical total in the")
+                Text("  footer counts every path instead.")
                 Text("Online-only (dataless) files count no local bytes.")
                 Text("Aggregation floor: 10 MiB. Smaller files roll up per folder/month/kind;")
                 Text("  rollup rows cannot answer arbitrary per-file queries.")

@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -110,4 +110,14 @@ alter table snapshots add column entries_retained integer not null default 1;
 update snapshots set entries_retained = 0
  where complete = 1 and entry_count > 0
    and not exists (select 1 from entries e where e.snapshot_id = snapshots.id);
+"#;
+
+/// v7: descendant totals on folder rows. NULL means not computed (older
+/// snapshots); `size_logical`/`size_ondisk` stay zero for folders, so sums
+/// over `entries` still count every file once. `folder_partial` holds
+/// `FolderTotal::flags`: bit 0 = lower bound, bit 1 = shared content.
+pub const SCHEMA_V7: &str = r#"
+alter table entries add column folder_logical integer;
+alter table entries add column folder_ondisk integer;
+alter table entries add column folder_partial integer;
 "#;

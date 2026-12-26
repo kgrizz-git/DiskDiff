@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-24
 
-**Status:** in progress (2026-12-24) — Phase-1A implementation on `phase-1a-impl` (PR #10): Rust engine/C ABI, schema v6, persisted filter-query ABI, crash-safe Trash audit + subtree protection, SwiftUI scan-state surfaces, and quality gates (Rust 85% / Swift 75% floors). Remaining blocking 1A scope is listed below.
+**Status:** in progress (2026-12-24) — Phase-1A implementation merged in PR #10, with follow-up work in separate PRs: Rust engine/C ABI, schema v7, persisted filter-query ABI, crash-safe Trash audit + subtree protection, SwiftUI scan-state surfaces, and quality gates (Rust 85% / Swift 75% floors). Remaining blocking 1A scope is listed below.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
 **Review input:** DeepSeek review 2026-12-08 (Phase-1 split: this phase must be exitable on its own).
 
@@ -37,22 +37,13 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 ## Remaining required work and recorded follow-ups
 
 - **Required 1A work (blocking exit):** checkpoint/resume; scan-state D1 conformance (including NFR-004 ≥10,000-row virtualization + VoiceOver/keyboard parity — the current Top-500 display cap needs an explicit conformance decision); and the <60 s full-scan timing gate. Remaining 1A scope UI items: FR-014 cold-start snapshot reload/what's-new, FR-010 bundle collapse, and FR-029 content-kind/glob/custom-range UI filters.
-- **Required 1A work (blocking exit) — static folder sizes (SPEC §3.1):** compute each folder's logical and on-disk totals from its included descendants as of the scan, and use the same totals everywhere a folder size appears. After a Trash move, ancestor totals must not stay stale. Uses:
-  - the results list size columns (FR-011, FR-033), replacing the interim `—` / "not computed" label;
-  - size filters and descending size sorting (FR-025), in both the live and saved-query paths. Both currently treat folders as 0 bytes, so Folders with "> 1 GB" returns an empty list and folders sort last;
-  - every Trash confirmation (FR-042), replacing the interim "not computed" text;
-  - the Trash audit log (FR-045), where `beginTrash` currently records 0 bytes for a folder.
-
-  Prerequisites for all of the above:
-
-  - **Partial scans:** cancelled scans and scans with unreadable paths are never sealed, so they have no `rollup_cache` row, and the app holds only capped rows. The engine must compute totals from the full entry stream for these scans too, labeled partial.
-  - **Logical totals:** `rollup_cache` holds on-disk descendant totals only, so logical totals need new aggregation.
-  - **Counting basis (DECISIONS.md 2026-12-24):** each hardlink or clone group counts once per folder, for both on-disk and logical totals. A multi-item Trash confirmation counts each group once across the whole selection. `rollup_cache` does not do this yet: it counts each group once per snapshot and, for groups spanning the 10 MiB floor, charges the sub-floor member's parent, so the large member's parent can undercount. The footer's logical total sums every path, so it can exceed the scan root's folder size; Explain must state both bases. The AC4 `du` gate keeps its per-path clone basis (DECISIONS.md 2026-12-19).
-
+- **Done — static folder sizes (SPEC §3.1, 2026-12-24):** the walk computes every folder's logical and on-disk descendant totals, for partial and cancelled scans too. The results list (FR-011, FR-033), size filters and sorting (FR-025, live and saved) use them, and `≥` marks only the folders with uncounted contents. Each hardlink or clone group counts once per folder (DECISIONS.md 2026-12-24). Trash confirmations (FR-042) and the audit log (FR-045) use a fresh measurement that counts shared and nested content once across the selection. After a Trash move, the folders above it give up the item's scanned size. Folder rows show `—` while a scan is running.
 - **1B/master-plan follow-ups:** the IOKit volume picker, baseline export/import, and the explained TM per-volume opt-in.
 - **Recorded non-blocking follow-ups:**
-- Growth folder roll-ups (FR-020, P2) stay deferred to Phase 2 behind the FR-021 move tests. This covers folder deltas and deleted-child negatives only, not the static folder sizes required above.
+- Growth folder roll-ups (FR-020, P2) stay deferred to Phase 2 behind the FR-021 move tests. This covers folder deltas and deleted-child negatives only, not the static folder sizes above.
 - Shared-content indicator (requested 2026-12-24): mark files that are hardlinked or cloned, and mark a folder only when it holds shared content that also exists outside it, since those are the folders whose sizes overlap with others and whose removal may free less than shown. Show the same caveat in the Trash confirmation. Links or clones outside the scanned root count too: `nlink` is already in the ABI, but the clone reference count is read in `bulk.rs` and dropped, so it must be exposed first.
+- Folder totals leave out other users' private bytes and mark the folders above them `≥`; align with the hidden other-user basis below.
+- Folder totals raise peak scan memory by about 230 MB at 1.9M folders (measured 2026-12-24, 6.9M entries, no measurable slowdown); include this in the <60 s gate run.
 - Mount discovery still stats every mount path (can block on hung mounts); an empty `getmntinfo` backstop is mitigated by the `st_dev` check, and `ATTR_DIR_MOUNTSTATUS` could replace it.
 - The readdir fallback still has a check/read race for discovered children; the symlinked-root exemption is intentional.
 - Trash restore remains pending (no restore UI yet); the audit row is written before the move and finalized after it (a crash leaves the pending row as record).

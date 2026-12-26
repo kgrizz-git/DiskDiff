@@ -20,6 +20,10 @@ typedef struct {
     const char *path; /* NUL-terminated, valid only during the callback */
     uint32_t path_len; /* bytes, excluding the NUL */
     uint8_t kind;     /* 0=file 1=dir 2=symlink 3=other */
+    uint8_t folder_size; /* folders: 0=size unknown, 1=descendant total,
+                            2=total is a lower bound; +4 when a known total
+                            includes hardlinked or cloned files;
+                            0 for other kinds */
     uint64_t dev;
     uint64_t ino;
     uint64_t clone_id; /* APFS clone group, 0 = none/unknown */
@@ -92,7 +96,11 @@ typedef struct {
     int32_t max_depth;      /* 0 = any */
     uint32_t limit;         /* 0 = 20000 */
     uint32_t reserved;
-    const char *exclude_hex; /* newline-separated hex path prefixes to omit */
+    const char *exclude_hex; /* items moved since the scan, one per line:
+                                "hexpath[ logical ondisk shared]". The subtree
+                                is omitted and the sizes leave every folder
+                                above it; shared != 0 makes those totals lower
+                                bounds. */
 } DiskQueryOptions;
 
 int diskscan_query_entries(const DiskQueryOptions *opts, DiskBatchCb cb,
@@ -116,6 +124,12 @@ int diskscan_scan_cancel(ScanHandle *handle);
 /* Join the scan and copy its statistics. Returns 0, -1 on NULL/double wait,
  * -3 if the scan thread panicked. Call once per handle. */
 int diskscan_scan_wait(ScanHandle *handle, DiskStats *out_stats);
+/* Folder totals of a finished scan, complete or not: the `limit` largest and
+ * the `limit` most recently created folders (0 = 20000), without duplicates.
+ * Call between wait and free. Returns 0, -1 on bad args, an unfinished scan or
+ * a callback abort. During the scan itself, streamed folders have no size. */
+int diskscan_scan_folders(ScanHandle *handle, uint32_t limit, DiskBatchCb cb,
+                          void *user);
 /* Release the handle (joins if wait was not called). */
 void diskscan_scan_free(ScanHandle *handle);
 
@@ -130,6 +144,21 @@ int diskscan_trash_denylisted(const char *path, int32_t kind);
 /* Same classes but purely lexical (no filesystem access): cheap per entry,
  * for display. The action path must use diskscan_trash_denylisted. */
 int diskscan_trash_denylisted_lexical(const char *path, int32_t kind);
+
+/* Current size of Trash candidates, read from disk. */
+typedef struct {
+    uint64_t logical;
+    uint64_t ondisk;
+    uint64_t added_ondisk; /* on-disk bytes added beyond the items before it;
+                              adds up to the selection total */
+    int32_t partial; /* non-zero: something was unreadable; lower bounds */
+    int32_t shared;  /* non-zero: contains hardlinked or cloned files */
+} DiskMeasure;
+/* `out_items` gets one result per path. `out_total` covers the selection,
+ * counting repeated and nested paths and each hardlink/clone group once. Blocks while
+ * walking folders: call it off the main thread. Returns 0, -1 on bad args. */
+int diskscan_measure(const char *const *paths, size_t n, DiskMeasure *out_items,
+                     DiskMeasure *out_total);
 
 /* ---- Store handle (app-side actions) ---------------------------------- */
 
@@ -188,6 +217,8 @@ DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, kind_filter) == 64, "DiskQuery
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, limit) == 88, "DiskQueryOptions.limit offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, exclude_hex) == 96, "DiskQueryOptions.exclude offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, folder_size) == 13, "DiskEntry.folder_size offset drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskMeasure) == 32, "DiskMeasure layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, birth_unix_ns) == 64, "DiskEntry.birth offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskStats, cancelled) == 88, "DiskStats.cancelled offset drift");

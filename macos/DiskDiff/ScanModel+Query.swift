@@ -31,8 +31,11 @@ final class QueryRuntime {
     var pendingKey: QueryKey?
     var failedKey: QueryKey?
     var work: DispatchWorkItem?
-    /// Hex-encoded raw path prefixes moved to Trash in this session.
-    var removedPrefixes: Set<String> = []
+    /// Items moved to Trash in this session.
+    var removed: Set<RemovedItem> = []
+
+    /// `exclude_hex` lines in a stable order.
+    var removedLines: [String] { removed.map(\.queryLine).sorted() }
 
     func reset() {
         work?.cancel()
@@ -41,7 +44,7 @@ final class QueryRuntime {
         runningKey = nil
         pendingKey = nil
         failedKey = nil
-        removedPrefixes = []
+        removed = []
     }
 }
 
@@ -88,23 +91,9 @@ let queryTrampoline: DiskBatchCb = { entries, count, user in
     let collector = Unmanaged<QueryCollector>.fromOpaque(user).takeUnretainedValue()
     collector.rows.reserveCapacity(collector.rows.count + count)
     for index in 0 ..< count {
-        let record = entries[index]
-        guard let rawPath = record.path else { continue }
-        let pathBytes = UnsafeBufferPointer(
-            start: UnsafeRawPointer(rawPath).assumingMemoryBound(to: UInt8.self),
-            count: Int(record.path_len)
-        ).map { $0 }
-        collector.rows.append(
-            EntryRow(
-                pathBytes: pathBytes,
-                kind: record.kind,
-                ondisk: record.size_ondisk,
-                logical: record.size_logical,
-                birth: record.birth_unix_ns,
-                mtime: record.mtime_unix_ns,
-                root: collector.root
-            )
-        )
+        if let row = EntryRow(entries[index], root: collector.root) {
+            collector.rows.append(row)
+        }
     }
     return 0
 }
@@ -141,7 +130,7 @@ extension ScanModel {
             nameFilter: nameFilter,
             maxDepth: maxDepth,
             sortOrder: sortOrder,
-            excludes: queryRuntime.removedPrefixes.sorted(),
+            excludes: queryRuntime.removedLines,
             minute: minute
         )
     }
@@ -183,7 +172,7 @@ extension ScanModel {
             root: scanRoot,
             extensionFilter: extensionFilter,
             nameFilter: nameFilter,
-            excludeHex: queryRuntime.removedPrefixes.sorted().joined(separator: "\n"),
+            excludeHex: queryRuntime.removedLines.joined(separator: "\n"),
             snapshotId: snapshotId,
             sizeFloor: sizePreset == .all ? 0 : sizePreset.floor,
             createdCutoff: createdCutoff,

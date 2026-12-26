@@ -174,36 +174,6 @@ fn floor_splits_entries_and_rollups() {
 }
 
 #[test]
-fn folder_cache_is_descendant_inclusive() {
-    let (mut store, snap) = setup("c1", 100);
-    let mut w = store.start_snapshot_writer(snap, "c1", 10 << 20);
-    w.push_batch(&[
-        entry("/a/big.bin", Kind::File, 20 << 20),
-        entry("/a/b/c.bin", Kind::File, 30 << 20),
-        entry("/root.bin", Kind::File, 5 << 20),
-    ])
-    .unwrap();
-    w.seal().unwrap();
-    let (payload, engine_version, excludes, computed_at, schema_version): (String, String, String, i64, String) = store
-        .conn
-        .query_row(
-            "select payload_json, engine_version, excludes_json, computed_at, schema_version from rollup_cache
-                 where baseline_snapshot_id=?1 and current_snapshot_id=?1",
-            [snap],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .unwrap();
-    assert_eq!(engine_version, "diskscan 0.1");
-    assert_eq!(excludes, "[]");
-    assert_eq!(computed_at, 100);
-    assert_eq!(schema_version, "6");
-    // "/a" includes "/a/b"; "/" includes everything exactly once (the root
-    // file must not be double counted).
-    assert!(payload.contains("[\"/a\",52428800]"), "payload: {payload}");
-    assert!(payload.contains("[\"/\",57671680]"), "payload: {payload}");
-}
-
-#[test]
 fn missing_birthtime_uses_mtime_bucket() {
     let (mut store, snap) = setup("c1", 100);
     let mut e = entry("/a/old.bin", Kind::File, 1 << 20);

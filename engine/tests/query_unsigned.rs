@@ -83,7 +83,8 @@ fn schema(con: &rusqlite::Connection) {
          create table entries(snapshot_id integer, path text, kind text, dev integer,
          ino integer, clone_id integer, nlink integer, size_logical integer,
          size_ondisk integer, birth integer, mtime integer, raw_path blob,
-         birth_ns integer, mtime_ns integer);
+         birth_ns integer, mtime_ns integer,
+           folder_logical integer, folder_ondisk integer, folder_partial integer);
          insert into snapshots(id, complete, entries_retained) values(1, 1, 1);",
     )
     .unwrap();

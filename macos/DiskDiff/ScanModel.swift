@@ -147,12 +147,15 @@ final class ScanModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var stats = DiskStats()
             let waitResult = diskscan_scan_wait(scanHandle, &stats)
+            let folders = waitResult == 0
+                ? Self.folderRows(handle: scanHandle, root: root) : nil
             DispatchQueue.main.async {
                 diskscan_scan_free(scanHandle)
                 self.handle = nil
                 self.running = false
                 self.isScanning = false
                 self.flushPending()
+                if let folders { self.applyFolderTotals(folders) }
                 self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
             }
@@ -257,31 +260,13 @@ final class ScanModel: ObservableObject {
         return mergedCache
     }
 
-    private static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
-
     /// Called on an engine worker thread with a batch of entries.
     func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {
         guard let entries else { return }
         var batch: [EntryRow] = []
         batch.reserveCapacity(count)
         for index in 0 ..< count {
-            let record = entries[index]
-            guard let rawPath = record.path else { continue }
-            let pathBytes = UnsafeBufferPointer(
-                start: UnsafeRawPointer(rawPath).assumingMemoryBound(to: UInt8.self),
-                count: Int(record.path_len)
-            ).map { $0 }
-            batch.append(
-                EntryRow(
-                    pathBytes: pathBytes,
-                    kind: record.kind,
-                    ondisk: record.size_ondisk,
-                    logical: record.size_logical,
-                    birth: record.birth_unix_ns,
-                    mtime: record.mtime_unix_ns,
-                    root: root
-                )
-            )
+            if let row = EntryRow(entries[index], root: root) { batch.append(row) }
         }
         // Bound queued batches: the engine worker waits for main to drain
         // when four batches are already in flight (backpressure, not unbounded

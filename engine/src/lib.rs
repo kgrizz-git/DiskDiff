@@ -11,6 +11,10 @@ mod bulk;
 pub mod db;
 pub mod entry;
 pub mod filters;
+mod folder_totals;
+mod folders_abi;
+mod issues;
+mod measure;
 mod mounts;
 mod privacy;
 mod query;
@@ -35,8 +39,12 @@ use std::thread::JoinHandle;
 
 use db::{SealSummary, Store, StoreResult};
 
-pub use abi_types::{DiskBatchCb, DiskEntry, DiskOptions, DiskQueryOptions, DiskStats};
+pub use abi_types::{
+    DiskBatchCb, DiskEntry, DiskMeasure, DiskOptions, DiskQueryOptions, DiskStats,
+};
 pub use entry::{Entry, Kind};
+pub use folder_totals::{FolderTotal, FolderTree};
+pub use folders_abi::{diskscan_measure, diskscan_scan_folders};
 pub use query::diskscan_query_entries;
 pub use scan::{ScanOptions, ScanStats};
 pub use store_abi::*;
@@ -52,6 +60,8 @@ unsafe impl Send for Cb {}
 
 pub(crate) enum DbMsg {
     Batch(Vec<Entry>),
+    Folders(Vec<FolderTotal>),
+    Root(FolderTotal),
     Finish {
         seal: bool,
         unreadable: i64,
@@ -86,6 +96,8 @@ pub struct ScanHandle {
     scan_join: Mutex<Option<JoinHandle<ScanStats>>>,
     db_join: Mutex<Option<DbJoin>>,
     persist: Arc<Mutex<PersistOutcome>>,
+    /// Folder totals, available once the scan thread has finished.
+    folders: Arc<Mutex<Option<FolderTree>>>,
 }
 
 /// Start a scan on its own thread. The callback streams batches until the
@@ -195,6 +207,8 @@ pub unsafe extern "C" fn diskscan_scan_start(
                     for msg in rx {
                         match msg {
                             DbMsg::Batch(v) => w.push_batch(&v)?,
+                            DbMsg::Folders(v) => w.push_folders(&v)?,
+                            DbMsg::Root(total) => w.set_root_total(total),
                             DbMsg::Finish {
                                 seal: s,
                                 unreadable: u,
@@ -286,9 +300,11 @@ pub unsafe extern "C" fn diskscan_scan_start(
     };
     let scan_cancel = Arc::clone(&cancel);
     let scan_skip = Arc::clone(&skip);
+    let folders = Arc::new(Mutex::new(None));
+    let folders_out = Arc::clone(&folders);
     let join = std::thread::spawn(move || {
         let batch_inner = Arc::clone(&batch);
-        let mut stats = scan::scan_with_skip(&scan_opts, scan_cancel, scan_skip, move |e| {
+        let emit = move |e: &Entry| {
             let (flight, cb, db_tx, cancel) = {
                 let mut b = batch_inner.lock().unwrap_or_else(|p| p.into_inner());
                 b.push(e);
@@ -298,7 +314,8 @@ pub unsafe extern "C" fn diskscan_scan_start(
             if let Some(flight) = flight {
                 deliver(flight, cb, db_tx, &cancel);
             }
-        });
+        };
+        let (mut stats, tree) = scan::scan_with_folders(&scan_opts, scan_cancel, scan_skip, emit);
         let (flight, cb, db_tx, cancel) = {
             let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
             (b.take(), b.cb, b.db_tx.take(), Arc::clone(&b.cancel))
@@ -312,6 +329,11 @@ pub unsafe extern "C" fn diskscan_scan_start(
             stats.complete = false;
         }
         if let Some(tx) = db_tx {
+            // An unsealed snapshot is discarded, so only a complete scan
+            // stores its folders.
+            if stats.complete {
+                folders_abi::store_folders(&tree, &tx);
+            }
             let _ = tx.send(DbMsg::Finish {
                 seal: stats.complete,
                 unreadable: stats.unreadable as i64,
@@ -321,6 +343,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 issues: stats.issues.clone(),
             });
         }
+        *folders_out.lock().unwrap_or_else(|p| p.into_inner()) = Some(tree);
         stats
     });
     let handle = Box::new(ScanHandle {
@@ -329,6 +352,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
         scan_join: Mutex::new(Some(join)),
         db_join: Mutex::new(db_join),
         persist: persist_slot,
+        folders,
     });
     *out = Box::into_raw(handle);
     0
