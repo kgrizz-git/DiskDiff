@@ -152,6 +152,29 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.ondisk), [50])
     }
 
+    func testUnknownFolderRemovalDropsMovedDescendants() {
+        // Folder totals never arrived, so the parent falls back to its
+        // measurement. That measurement still includes the moved child.
+        let child = row("/a/b/c", bytes: 30)
+        let parent = row("/a/b", bytes: 0, kind: 1)
+        let childSize = DiskMeasure(
+            logical: 30, ondisk: 30, added_ondisk: 30, partial: 0, shared: 0
+        )
+        let parentSize = DiskMeasure(
+            logical: 100, ondisk: 100, added_ondisk: 100, partial: 0, shared: 0
+        )
+        let measured = [child.id: childSize, parent.id: parentSize]
+        let removals = ScanModel.removals([parent, child], measured: measured)
+        XCTAssertEqual(removals.map(\.ondisk), [70, 30])
+
+        let model = ScanModel()
+        let grand = row("/a", bytes: 150, kind: 1, size: .total)
+        model.rows = [grand, parent, child]
+        model.recentRows = model.rows
+        model.removeMoved([parent, child], measured: measured)
+        XCTAssertEqual(model.rows.map(\.ondisk), [50])
+    }
+
     func testScannedFoldersSortFilterAndShrinkAfterTrash() throws {
         try write("outer/inner/big.bin", bytes: 300_000)
         try write("outer/note.txt", bytes: 1000)

@@ -88,15 +88,21 @@ extension ScanModel {
         var slots: [Int: RemovedItem] = [:]
         var done: [(row: EntryRow, item: RemovedItem)] = []
         for index in order {
-            var row = moved[index]
-            for earlier in done where row.contains(earlier.row) {
-                row.subtract(earlier.item)
-            }
+            let row = moved[index]
             let current = measured[row.id]
+            // A folder whose scan total never arrived still has to drop any
+            // descendant that moved in this batch. `subtract` skips an unknown
+            // size, and the measurement still includes that descendant.
+            var logical = row.sizeKnown ? row.logical : current?.logical ?? 0
+            var ondisk = row.sizeKnown ? row.ondisk : current?.ondisk ?? 0
+            for earlier in done where row.contains(earlier.row) {
+                logical -= min(logical, earlier.item.logical)
+                ondisk -= min(ondisk, earlier.item.ondisk)
+            }
             let item = RemovedItem(
                 id: row.id,
-                logical: row.sizeKnown ? row.logical : current?.logical ?? 0,
-                ondisk: row.sizeKnown ? row.ondisk : current?.ondisk ?? 0,
+                logical: logical,
+                ondisk: ondisk,
                 // The scanned size leaves the totals, so its sharing counts
                 // even if the item was replaced since. Without a measurement,
                 // assume the cautious answer.
