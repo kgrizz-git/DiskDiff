@@ -86,18 +86,30 @@ extension ScanModel {
             depth(moved[left]) > depth(moved[right])
         }
         var slots: [Int: RemovedItem] = [:]
-        var done: [(row: EntryRow, item: RemovedItem)] = []
+        var done: [RemovalStep] = []
         for index in order {
             let row = moved[index]
             let current = measured[row.id]
             // A folder whose scan total never arrived still has to drop any
             // descendant that moved in this batch. `subtract` skips an unknown
             // size, and the measurement still includes that descendant.
-            var logical = row.sizeKnown ? row.logical : current?.logical ?? 0
-            var ondisk = row.sizeKnown ? row.ondisk : current?.ondisk ?? 0
+            // Without a measurement, a known scan size is the only figure left.
+            let measuredLogical = current?.logical ?? (row.sizeKnown ? row.logical : 0)
+            let measuredOndisk = current?.ondisk ?? (row.sizeKnown ? row.ondisk : 0)
+            var logical = row.sizeKnown ? row.logical : measuredLogical
+            var ondisk = row.sizeKnown ? row.ondisk : measuredOndisk
+            var leftLogical = measuredLogical
+            var leftOndisk = measuredOndisk
             for earlier in done where row.contains(earlier.row) {
-                logical -= min(logical, earlier.item.logical)
-                ondisk -= min(ondisk, earlier.item.ondisk)
+                // A scanned total includes the descendant as the scan counted
+                // it. A measurement includes the descendant as it is on disk
+                // now, which can differ after the scan.
+                let dropLogical = row.sizeKnown ? earlier.item.logical : earlier.measuredLogical
+                let dropOndisk = row.sizeKnown ? earlier.item.ondisk : earlier.measuredOndisk
+                logical -= min(logical, dropLogical)
+                ondisk -= min(ondisk, dropOndisk)
+                leftLogical -= min(leftLogical, earlier.measuredLogical)
+                leftOndisk -= min(leftOndisk, earlier.measuredOndisk)
             }
             let item = RemovedItem(
                 id: row.id,
@@ -109,9 +121,24 @@ extension ScanModel {
                 shared: row.shared || current.map { $0.shared != 0 } ?? true
             )
             slots[index] = item
-            done.append((row, item))
+            done.append(
+                RemovalStep(
+                    row: row, item: item,
+                    measuredLogical: leftLogical, measuredOndisk: leftOndisk
+                )
+            )
         }
         return moved.indices.compactMap { slots[$0] }
+    }
+
+    /// One moved item after its descendants in the same batch were removed.
+    /// `item` is the size ancestors with a scanned total should drop.
+    /// The measured pair is what an unmeasured ancestor should drop.
+    private struct RemovalStep {
+        let row: EntryRow
+        let item: RemovedItem
+        let measuredLogical: UInt64
+        let measuredOndisk: UInt64
     }
 
     /// Path depth, used only to reduce a nested Trash batch from the leaves up.

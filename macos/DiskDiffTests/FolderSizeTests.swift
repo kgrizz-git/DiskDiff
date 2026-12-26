@@ -353,3 +353,40 @@ final class FolderCapTests: XCTestCase {
         XCTAssertTrue(model.loadedRowsAreCapped, "a dropped file is still missing")
     }
 }
+
+/// Nested Trash removals whose folder size was never scanned.
+final class FolderRemovalTests: XCTestCase {
+    private func row(
+        _ path: String, bytes: UInt64, kind: UInt8 = 0, size: FolderSize = .unknown
+    ) -> EntryRow {
+        EntryRow(
+            pathBytes: Array(path.utf8), kind: kind, ondisk: bytes, logical: bytes,
+            birth: 1, mtime: 1, root: "/a", folderSize: size
+        )
+    }
+
+    func testUnknownFolderRemovalDeductsTheMeasuredDescendant() {
+        // The child grew after the scan. The parent has no scanned size, so
+        // its removal starts from the current measurement and must drop the
+        // child's current size, not the 30 bytes the scan recorded.
+        let child = row("/a/b/c", bytes: 30)
+        let parent = row("/a/b", bytes: 0, kind: 1)
+        let measured = [
+            child.id: DiskMeasure(
+                logical: 60, ondisk: 60, added_ondisk: 60, partial: 0, shared: 0
+            ),
+            parent.id: DiskMeasure(
+                logical: 130, ondisk: 130, added_ondisk: 130, partial: 0, shared: 0
+            )
+        ]
+        let removals = ScanModel.removals([parent, child], measured: measured)
+        XCTAssertEqual(removals.map(\.ondisk), [70, 30])
+
+        let model = ScanModel()
+        let grand = row("/a", bytes: 150, kind: 1, size: .total)
+        model.rows = [grand, parent, child]
+        model.recentRows = model.rows
+        model.removeMoved([parent, child], measured: measured)
+        XCTAssertEqual(model.rows.map(\.ondisk), [50])
+    }
+}
