@@ -3,75 +3,83 @@ import SwiftUI
 
 extension ContentView {
     var filters: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            filterMenus
+            filterFields
+            if model.loadedRowsAreCapped, !model.usesSavedQueryResults {
+                Text("Showing and sorting only the largest and newest items loaded, not the whole scan")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Graphite.warning)
+            }
+            if model.savedResultsUpdating {
+                Text("Saved results are updating")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Graphite.warning)
+            }
+            if !model.activeFilters.isEmpty {
+                HStack(spacing: 8) {
+                    Text("Filters may be hiding items: \(model.activeFilters.joined(separator: ", "))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Graphite.warning)
+                    Button("Clear filters") { model.clearFilters() }
+                        .controlSize(.small)
+                        .help("Show everything except metadata files")
+                }
+            }
+        }
+    }
+
+    private var filterMenus: some View {
+        HStack(spacing: 8) {
+            filterMenu("Created", $model.createdWindow, CreatedWindow.allCases, \.label)
+            filterMenu("Modified", $model.modifiedWindow, CreatedWindow.allCases, \.label)
+            filterMenu("Kind", $model.kindFilter, KindFilter.allCases, \.rawValue)
+            filterMenu("Size", $model.sizePreset, SizePreset.allCases, \.rawValue)
+            filterMenu("Size measured", $model.sizeBasis, SizeBasis.allCases, \.rawValue)
+                .disabled(model.sizePreset == .all)
+                .help("Which size the Size filter checks")
+            filterMenu("Depth", $model.maxDepth, [0, 2, 3, 5], \.depthLabel)
+                .help("How many folder levels below the scanned folder to list")
+        }
+    }
+
+    /// A menu whose button always names the filter and its current value.
+    private func filterMenu<Value: Hashable>(
+        _ title: String, _ selection: Binding<Value>, _ options: [Value],
+        _ text: KeyPath<Value, String>
+    ) -> some View {
+        Menu("\(title): \(selection.wrappedValue[keyPath: text])") {
+            Picker(title, selection: selection) {
+                ForEach(options, id: \.self) { Text($0[keyPath: text]).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .fixedSize()
+    }
+
+    private var filterFields: some View {
         HStack(spacing: 12) {
-            Picker("Created", selection: $model.createdWindow) {
-                ForEach(CreatedWindow.allCases) { window in
-                    Text(window.label).tag(window)
-                }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 170)
-
-            Picker("Modified", selection: $model.modifiedWindow) {
-                ForEach(CreatedWindow.allCases) { window in
-                    Text(window.label).tag(window)
-                }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 150)
-
-            Picker("Kind", selection: $model.kindFilter) {
-                ForEach(KindFilter.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 120)
-
-            Picker("Size basis", selection: $model.sizeBasis) {
-                ForEach(SizeBasis.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 130)
-
-            Picker("Size", selection: $model.sizePreset) {
-                ForEach(SizePreset.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 130)
-
-            Picker("Sort", selection: $model.sortOrder) {
-                ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 100)
-
-            Picker("Depth", selection: $model.maxDepth) {
-                Text("Any depth").tag(0)
-                Text("Depth 2").tag(2)
-                Text("Depth 3").tag(3)
-                Text("Depth 5").tag(5)
-            }
-            .labelsHidden()
-            .frame(maxWidth: 120)
-
-            TextField("ext", text: $model.extensionFilter)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 70)
-            TextField("name", text: $model.nameFilter)
+            TextField("Extension", text: $model.extensionFilter)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 100)
+            TextField("Name contains", text: $model.nameFilter)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 160)
 
-            Toggle("Metadata", isOn: $model.showMetadataJunk)
+            Toggle("Show metadata", isOn: $model.showMetadataJunk)
                 .toggleStyle(.checkbox)
                 .help("Show AppleDouble, .DS_Store, Spotlight/FSEvents data")
-            Toggle("Likely junk", isOn: $model.showLikelyJunk)
+            Toggle("Show likely junk", isOn: $model.showLikelyJunk)
                 .toggleStyle(.checkbox)
                 .help("Show caches, node_modules, build output")
             Spacer()
             Text(
                 model.usesSavedQueryResults
-                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching (saved results)"
+                    ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching "
+                    + "(saved; files under 10 MiB logical size not listed, except AppleDouble)"
                     : "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
-                    + "\(model.mergedRows.count) loaded (cap \(ScanModel.rowCap))"
+                    + "\(model.mergedRows.count) loaded"
             )
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
@@ -86,12 +94,18 @@ extension ContentView {
             .lineLimit(3)
     }
 
+    /// The size basis matters only while the Size filter is on.
+    private var sizeFilterText: String {
+        guard model.sizePreset != .all else { return "" }
+        return " · size filter: \(model.sizeBasis.rawValue.lowercased()) \(model.sizePreset.rawValue)"
+    }
+
     var provenanceText: String {
         if !model.hasScanned && model.status != "idle" {
             return model.status
         }
         if model.running {
-            return "Scanning \(model.scanRoot) · size basis: \(model.sizeBasis.rawValue.lowercased())"
+            return "Scanning \(model.scanRoot)\(sizeFilterText)"
                 + " · partial results stream live"
         }
         if !model.hasScanned {
@@ -105,8 +119,7 @@ extension ContentView {
         let when = model.scannedAt.map {
             $0.formatted(date: .abbreviated, time: .shortened)
         } ?? "unknown time"
-        return "Scanned \(model.scanRoot) · \(when) · size basis: "
-            + "\(model.sizeBasis.rawValue.lowercased()) · \(model.status)"
+        return "Scanned \(model.scanRoot) · \(when)\(sizeFilterText) · \(model.status)"
             + " · \(model.unreadable) unreadable paths · \(model.mountBoundaries) mount points"
             + " skipped · \(persisted) · created: \(model.createdWindow.label)"
             + " · metadata junk: \(model.showMetadataJunk ? "shown" : "hidden")"
@@ -197,4 +210,8 @@ extension ContentView {
             + " Grant Full Disk Access in System Settings → Privacy & Security to include protected"
             + " directories; nothing was silently omitted."
     }
+}
+
+private extension Int {
+    var depthLabel: String { self == 0 ? "Any" : "Up to \(self) levels" }
 }

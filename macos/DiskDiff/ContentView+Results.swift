@@ -3,8 +3,8 @@ import SwiftUI
 
 extension ContentView {
     var results: some View {
-        Table(model.displayRows, selection: $selection) {
-            TableColumn("Name") { row in
+        Table(model.displayRows, selection: $selection, sortOrder: columnSort) {
+            TableColumn("Name", sortUsing: RowSort(.name)) { row in
                 HStack(spacing: 6) {
                     Image(systemName: row.isDir ? "folder" : "doc")
                         .foregroundStyle(.secondary)
@@ -18,7 +18,7 @@ extension ContentView {
                 }
             }
             .width(min: 200)
-            TableColumn("On disk") { row in
+            TableColumn("On disk", sortUsing: RowSort(.ondisk)) { row in
                 Text(row.sizeText(.ondisk))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .frame(width: 112, alignment: .trailing)
@@ -27,7 +27,7 @@ extension ContentView {
                     .accessibilityLabel(row.sizeAccessibilityText(.ondisk))
             }
             .width(120)
-            TableColumn("Logical") { row in
+            TableColumn("Logical", sortUsing: RowSort(.logical)) { row in
                 Text(row.sizeText(.logical))
                     .font(.system(size: 12, design: .monospaced))
                     .frame(width: 96, alignment: .trailing)
@@ -36,32 +36,40 @@ extension ContentView {
                     .accessibilityLabel(row.sizeAccessibilityText(.logical))
             }
             .width(104)
-            TableColumn("Created") { row in
+            TableColumn("Created", sortUsing: RowSort(.created)) { row in
                 Text((row.approximateDate ? "~ " : "") + dateText(row.createdStamp))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .help(row.approximateDate ? "Birthtime unavailable: approximate (mtime)" : "")
             }
             .width(150)
-            TableColumn("Modified") { row in
+            TableColumn("Modified", sortUsing: RowSort(.modified)) { row in
                 Text(dateText(row.mtime))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
             .width(150)
-            TableColumn("Kind") { row in
+            TableColumn("Kind", sortUsing: RowSort(.kind)) { row in
                 Text(row.kindLabel)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
             .width(70)
-            TableColumn("Path") { row in
+            TableColumn("Path", sortUsing: RowSort(.path)) { row in
                 Text(row.path).lineLimit(1).truncationMode(.middle)
             }
             .width(min: 180)
         }
         .environment(\.defaultMinListRowHeight, 30)
         .onDeleteCommand { model.trash(selection: selection) }
+    }
+
+    /// The clicked header is the only sort key; ties fall back to path order.
+    private var columnSort: Binding<[RowSort]> {
+        Binding(
+            get: { [model.sort] },
+            set: { if let first = $0.first { model.sort = first } }
+        )
     }
 
     var footer: some View {
@@ -158,7 +166,7 @@ extension ContentView {
                 Text("  rollup rows cannot answer arbitrary per-file queries.")
                 Text("Retention: newest 2 full snapshots + a rollup-only tail capped at 3.")
                 Text("AppleDouble, .DS_Store, Spotlight and FSEvents data are metadata junk,")
-                Text("  hidden by default and revealed with the Metadata toggle.")
+                Text("  hidden by default and revealed with Show metadata.")
                 Text("Likely junk (caches, node_modules, build output) is shown in lists by")
                 Text("  default and hidden in aggregate views (FR-031).")
                 Text("Hardlinked inodes count once in the physical total; APFS clones")

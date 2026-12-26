@@ -286,6 +286,11 @@ impl FolderTree {
         self.visible().map(|id| self.total(id))
     }
 
+    /// How many folders `folders` would yield, without building their rows.
+    pub fn visible_count(&self) -> usize {
+        self.visible().count()
+    }
+
     /// Folders the walk did not enter because another volume is mounted there.
     pub(crate) fn mount_points(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
         (1..self.nodes.len() as u32)

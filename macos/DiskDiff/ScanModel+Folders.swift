@@ -23,14 +23,19 @@ struct TrashMeasurement {
 
 extension ScanModel {
     /// Folder totals of a finished scan, complete or partial; nil on failure.
-    /// Call after wait and before free, off the main thread.
-    static func folderRows(handle: OpaquePointer, root: String) -> [EntryRow]? {
+    /// `visible` is how many folders the scan may list, which can exceed the
+    /// rows returned. Call after wait and before free, off the main thread.
+    static func folderRows(handle: OpaquePointer, root: String) -> (rows: [EntryRow], visible: Int)? {
         let collector = QueryCollector(root: root)
         let user = Unmanaged.passUnretained(collector).toOpaque()
-        guard diskscan_scan_folders(handle, UInt32(rowCap), queryTrampoline, user) == 0 else {
+        var visible: UInt32 = 0
+        guard diskscan_scan_folders_visible(
+            handle, UInt32(rowCap), queryTrampoline, user, &visible
+        ) == 0
+        else {
             return nil
         }
-        return collector.rows
+        return (collector.rows, Int(visible))
     }
 
     static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
@@ -38,11 +43,20 @@ extension ScanModel {
     /// Replace the streamed, size-less folder rows. Folders get their own cap:
     /// every large file has folders above it that are at least as large, so a
     /// shared cap would push files out of the list.
-    func applyFolderTotals(_ folders: [EntryRow], cap: Int = ScanModel.rowCap) {
+    func applyFolderTotals(
+        _ folders: [EntryRow], visible: Int? = nil, cap: Int = ScanModel.rowCap
+    ) {
         rows = rows.filter { !$0.isDir }
             + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
         recentRows = recentRows.filter { !$0.isDir }
             + folders.sorted { $0.createdStamp > $1.createdStamp }.prefix(cap)
+        // The loaded set is the union of the two caps. `visible > cap` is not
+        // enough: that union can still hold every folder. Streaming may have
+        // dropped folders that these totals put back, so recompute the note.
+        let kept = Set(rows.filter(\.isDir).map(\.id))
+            .union(recentRows.filter(\.isDir).map(\.id))
+        let listed = visible ?? Set(folders.map(\.id)).count
+        queryRuntime.rowsTrimmed = queryRuntime.filesTrimmed || kept.count < listed
     }
 
     /// Measure a selection as it is on disk now; nil if the engine refuses.
@@ -63,27 +77,72 @@ extension ScanModel {
 
     /// What each moved item contributed to the folders above it. The scanned
     /// size is what those totals include; the measured one is a fallback.
-    /// Items moved earlier in the same batch already left their parents.
+    /// Results stay in `moved` order. Ancestors are reduced deepest-first, so
+    /// a descendant already in this batch is not subtracted again later.
     static func removals(
         _ moved: [EntryRow], measured: [String: DiskMeasure]
     ) -> [RemovedItem] {
-        var done: [(row: EntryRow, item: RemovedItem)] = []
-        for var row in moved {
-            for earlier in done where row.contains(earlier.row) {
-                row.subtract(earlier.item)
-            }
+        let order = moved.indices.sorted { left, right in
+            depth(moved[left]) > depth(moved[right])
+        }
+        var slots: [Int: RemovedItem] = [:]
+        var done: [RemovalStep] = []
+        for index in order {
+            let row = moved[index]
             let current = measured[row.id]
+            // A folder whose scan total never arrived still has to drop any
+            // descendant that moved in this batch. `subtract` skips an unknown
+            // size, and the measurement still includes that descendant.
+            // Without a measurement, a known scan size is the only figure left.
+            let measuredLogical = current?.logical ?? (row.sizeKnown ? row.logical : 0)
+            let measuredOndisk = current?.ondisk ?? (row.sizeKnown ? row.ondisk : 0)
+            var logical = row.sizeKnown ? row.logical : measuredLogical
+            var ondisk = row.sizeKnown ? row.ondisk : measuredOndisk
+            var leftLogical = measuredLogical
+            var leftOndisk = measuredOndisk
+            for earlier in done where row.contains(earlier.row) {
+                // A scanned total includes the descendant as the scan counted
+                // it. A measurement includes the descendant as it is on disk
+                // now, which can differ after the scan.
+                let dropLogical = row.sizeKnown ? earlier.item.logical : earlier.measuredLogical
+                let dropOndisk = row.sizeKnown ? earlier.item.ondisk : earlier.measuredOndisk
+                logical -= min(logical, dropLogical)
+                ondisk -= min(ondisk, dropOndisk)
+                leftLogical -= min(leftLogical, earlier.measuredLogical)
+                leftOndisk -= min(leftOndisk, earlier.measuredOndisk)
+            }
             let item = RemovedItem(
                 id: row.id,
-                logical: row.sizeKnown ? row.logical : current?.logical ?? 0,
-                ondisk: row.sizeKnown ? row.ondisk : current?.ondisk ?? 0,
+                logical: logical,
+                ondisk: ondisk,
                 // The scanned size leaves the totals, so its sharing counts
                 // even if the item was replaced since. Without a measurement,
                 // assume the cautious answer.
                 shared: row.shared || current.map { $0.shared != 0 } ?? true
             )
-            done.append((row, item))
+            slots[index] = item
+            done.append(
+                RemovalStep(
+                    row: row, item: item,
+                    measuredLogical: leftLogical, measuredOndisk: leftOndisk
+                )
+            )
         }
-        return done.map(\.item)
+        return moved.indices.compactMap { slots[$0] }
+    }
+
+    /// One moved item after its descendants in the same batch were removed.
+    /// `item` is the size ancestors with a scanned total should drop.
+    /// The measured pair is what an unmeasured ancestor should drop.
+    private struct RemovalStep {
+        let row: EntryRow
+        let item: RemovedItem
+        let measuredLogical: UInt64
+        let measuredOndisk: UInt64
+    }
+
+    /// Path depth, used only to reduce a nested Trash batch from the leaves up.
+    private static func depth(_ row: EntryRow) -> Int {
+        row.pathBytes.filter { $0 == UInt8(ascii: "/") }.count
     }
 }

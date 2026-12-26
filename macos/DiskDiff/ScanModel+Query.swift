@@ -15,10 +15,22 @@ struct QueryKey: Hashable {
     let extensionFilter: String
     let nameFilter: String
     let maxDepth: Int
-    let sortOrder: SortOrder
+    var sort: RowSort
     let excludes: [String]
     /// Present only for relative date windows; all-time keys omit it.
-    let minute: Int?
+    var minute: Int?
+}
+
+/// The filtered and sorted live rows, valid for one key, root and revision.
+struct LiveResult {
+    let key: QueryKey
+    let root: String
+    let revision: Int
+    let rows: [EntryRow]
+
+    func matches(_ key: QueryKey, _ root: String, _ revision: Int) -> Bool {
+        self.revision == revision && self.root == root && self.key == key
+    }
 }
 
 /// Runtime state for the asynchronous persisted query (main-thread owned).
@@ -31,6 +43,12 @@ final class QueryRuntime {
     var pendingKey: QueryKey?
     var failedKey: QueryKey?
     var work: DispatchWorkItem?
+    var live: LiveResult?
+    var rowsRevision = 0
+    /// Rows were dropped to respect the cap during this scan.
+    var rowsTrimmed = false
+    /// A file left both capped lists. Folder totals can restore folders, not files.
+    var filesTrimmed = false
     /// Items moved to Trash in this session.
     var removed: Set<RemovedItem> = []
 
@@ -44,6 +62,8 @@ final class QueryRuntime {
         runningKey = nil
         pendingKey = nil
         failedKey = nil
+        rowsTrimmed = false
+        filesTrimmed = false
         removed = []
     }
 }
@@ -60,7 +80,7 @@ struct StoredQueryRequest {
     let createdCutoff: Int64
     let modifiedCutoff: Int64
     let kindValue: Int32
-    let sortValue: Int32
+    let sort: RowSort
     let showMetadata: Int32
     let showLikelyJunk: Int32
     let sizeBasis: Int32
@@ -108,6 +128,15 @@ extension ScanModel {
         queryFilteredRows() != nil
     }
 
+    /// True while the list still shows the previous saved order or minute.
+    /// The header already names the new sort, so the list says it is updating.
+    var savedResultsUpdating: Bool {
+        guard hasStoredFilterQuery else { return false }
+        let key = activeQueryKey
+        if queryCacheKey == key { return false }
+        return staleSavedRows(for: key) != nil
+    }
+
     /// Filter key plus session Trash exclusions and, only for relative date
     /// windows, the current minute so those windows refresh over time.
     var activeQueryKey: QueryKey {
@@ -129,7 +158,7 @@ extension ScanModel {
             extensionFilter: extensionFilter,
             nameFilter: nameFilter,
             maxDepth: maxDepth,
-            sortOrder: sortOrder,
+            sort: sort,
             excludes: queryRuntime.removedLines,
             minute: minute
         )
@@ -145,7 +174,19 @@ extension ScanModel {
             return rows
         }
         scheduleStoredQueryIfNeeded(key: key)
-        return nil
+        // When only the order (or the minute) changed, keep the last saved rows
+        // until the new ones arrive. The loaded rows are only a subset, so they
+        // would briefly show the wrong items as smallest or first.
+        return staleSavedRows(for: key)
+    }
+
+    /// Last saved rows, when the only difference from `key` is sort or minute.
+    private func staleSavedRows(for key: QueryKey) -> [EntryRow]? {
+        guard queryRuntime.failedKey != key, var last = queryCacheKey else { return nil }
+        last.sort = key.sort
+        last.minute = key.minute
+        guard last == key else { return nil }
+        return queryCacheRows
     }
 
     private func makeStoredQueryRequest() -> StoredQueryRequest {
@@ -162,11 +203,6 @@ extension ScanModel {
         case .folders: 2
         default: 0
         }
-        let sortValue: Int32 = switch sortOrder {
-        case .created: 1
-        case .modified: 2
-        default: 0
-        }
         return StoredQueryRequest(
             dbPath: Self.storeURL.path,
             root: scanRoot,
@@ -178,7 +214,7 @@ extension ScanModel {
             createdCutoff: createdCutoff,
             modifiedCutoff: modifiedCutoff,
             kindValue: kindValue,
-            sortValue: sortValue,
+            sort: sort,
             showMetadata: showMetadataJunk ? 1 : 0,
             showLikelyJunk: showLikelyJunk ? 1 : 0,
             sizeBasis: sizeBasis == .logical ? 1 : 0,
@@ -315,10 +351,10 @@ extension ScanModel {
         opts.show_metadata = request.showMetadata
         opts.show_likely_junk = request.showLikelyJunk
         opts.size_basis = request.sizeBasis
-        opts.sort_order = request.sortValue
+        opts.sort_order = request.sort.column.rawValue
         opts.max_depth = request.maxDepth
         opts.limit = request.limit
-        opts.reserved = 0
+        opts.sort_ascending = request.sort.order == .forward ? 1 : 0
         return opts
     }
 }

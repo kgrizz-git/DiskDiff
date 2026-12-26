@@ -166,6 +166,37 @@ fn a_walk_reports_the_mounts_it_skipped() {
     assert!(mounts.contains(&PathBuf::from("/System/Volumes/Data")));
 }
 
+/// Other users' files stay out of the callback, and a readable walk is still
+/// complete. The measured size must be labeled a lower bound.
+#[test]
+fn withheld_entries_make_a_measurement_partial() {
+    let shared = Path::new("/Users/Shared");
+    let pid = std::process::id();
+    let dir = (0..)
+        .find_map(|attempt| {
+            let candidate = shared.join(format!("DiskDiffMeasure-{pid}-{attempt}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => Some(candidate),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(err) => panic!("create {}: {err}", candidate.display()),
+            }
+        })
+        .unwrap();
+    let _guard = SharedMeasure(dir.clone());
+    fs::write(dir.join("secret.bin"), vec![1u8; 4096]).unwrap();
+    let (_, total) = run(std::slice::from_ref(&dir));
+    assert_eq!(total.logical, 0, "withheld bytes must not enter the total");
+    assert_eq!(total.partial, 1);
+}
+
+struct SharedMeasure(PathBuf);
+
+impl Drop for SharedMeasure {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn relative_paths_count_like_absolute_ones() {
     // Tests run in the crate folder, where `src` is a bare relative name.

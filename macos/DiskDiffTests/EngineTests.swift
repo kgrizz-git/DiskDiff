@@ -59,6 +59,17 @@ final class EngineTests: XCTestCase {
         guard let handle else { return XCTFail("no handle") }
         var stats = DiskStats()
         XCTAssertEqual(diskscan_scan_wait(handle, &stats), 0)
+        let folders = Counter()
+        var visible: UInt32 = 0
+        XCTAssertEqual(
+            diskscan_scan_folders_visible(
+                handle, 0, Self.countingCallback,
+                Unmanaged.passUnretained(folders).toOpaque(), &visible
+            ),
+            0
+        )
+        XCTAssertEqual(visible, 1)
+        XCTAssertEqual(folders.entries, 1)
         diskscan_scan_free(handle)
 
         XCTAssertEqual(stats.entries, 2) // a.bin + sub

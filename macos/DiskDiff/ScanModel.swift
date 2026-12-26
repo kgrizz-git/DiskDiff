@@ -9,18 +9,18 @@ final class ScanModel: ObservableObject {
     static let displayCap = 500
 
     @Published var rows: [EntryRow] = [] {
-        didSet { mergedDirty = true }
+        didSet { rowsChanged() }
     }
 
     /// The largest 20k by size plus the most recent 20k by date are kept, so
     /// the "What's new" window is not limited to large files.
     @Published var recentRows: [EntryRow] = [] {
-        didSet { mergedDirty = true }
+        didSet { rowsChanged() }
     }
 
-    @Published var sortOrder: SortOrder = .size
+    @Published var sort = RowSort(.ondisk)
     private var mergedCache: [EntryRow] = []
-    private var mergedDirty = true
+    var mergedDirty = true
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
     @Published var dirs: UInt64 = 0
@@ -155,7 +155,7 @@ final class ScanModel: ObservableObject {
                 self.running = false
                 self.isScanning = false
                 self.flushPending()
-                if let folders { self.applyFolderTotals(folders) }
+                if let folders { self.applyFolderTotals(folders.rows, visible: folders.visible) }
                 self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
             }
@@ -165,7 +165,6 @@ final class ScanModel: ObservableObject {
     private func resetState() {
         rows = []
         recentRows = []
-        mergedDirty = true
         pending = []
         entries = 0
         files = 0
@@ -233,15 +232,22 @@ final class ScanModel: ObservableObject {
         pending.removeAll(keepingCapacity: true)
 
         rows.append(contentsOf: batch)
+        recentRows.append(contentsOf: batch)
+        let loaded = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let loadedFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
         if rows.count > Self.rowCap {
             rows.sort { Self.sortValue($0) > Self.sortValue($1) }
             rows.removeLast(rows.count - Self.rowCap)
         }
-        recentRows.append(contentsOf: batch)
         if recentRows.count > Self.rowCap {
             recentRows.sort { $0.createdStamp > $1.createdStamp }
             recentRows.removeLast(recentRows.count - Self.rowCap)
         }
+        // A row dropped from one list is still loaded when the other list kept it.
+        let kept = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let keptFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
+        if !loaded.isSubset(of: kept) { queryRuntime.rowsTrimmed = true }
+        if !loadedFiles.isSubset(of: keptFiles) { queryRuntime.filesTrimmed = true }
     }
 
     /// Union of the size-capped and recency-capped collections, deduplicated

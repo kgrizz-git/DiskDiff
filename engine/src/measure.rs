@@ -103,7 +103,10 @@ fn walk(dir: &Path) -> (Sums, Vec<PathBuf>) {
         sink.lock().unwrap_or_else(|p| p.into_inner()).add(e);
     });
     let mut out = std::mem::take(&mut *sums.lock().unwrap_or_else(|p| p.into_inner()));
-    out.partial = !stats.complete;
+    // Privacy withholding drops entries from the callback and leaves
+    // `stats.complete` true when every directory was readable. The folder
+    // tree already marks those missing bytes, so the total stays a lower bound.
+    out.partial = !stats.complete || folders.root_total().partial;
     let mounts = folders
         .mount_points()
         .map(|p| PathBuf::from(OsStr::from_bytes(&p)))

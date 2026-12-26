@@ -1,7 +1,7 @@
 //! Persisted-entry filtered query (FR-025..FR-031 over the full saved
 //! scan). Used by the app after a complete snapshot is sealed.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::Path;
@@ -13,6 +13,7 @@ use crate::abi_types::{
 };
 use crate::entry::{Entry, Kind};
 use crate::privacy::PrivacyMap;
+use crate::query_sort::{Ranked, SortKey};
 use crate::rules;
 use crate::util::home_dir;
 
@@ -56,35 +57,6 @@ impl Removed {
             ondisk,
             shared,
         })
-    }
-}
-
-struct Ranked {
-    key: u64,
-    path: Vec<u8>,
-    entry: Entry,
-    folder_size: u8,
-}
-
-impl PartialEq for Ranked {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.path == other.path
-    }
-}
-
-impl Eq for Ranked {}
-
-impl Ord for Ranked {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key
-            .cmp(&other.key)
-            .then_with(|| other.path.cmp(&self.path))
-    }
-}
-
-impl PartialOrd for Ranked {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -429,10 +401,17 @@ fn run_query_after_status<F: FnOnce()>(
                 continue;
             }
             total += 1;
+            let up = opts.sort_ascending != 0;
+            let size_known = !is_dir || folder_size != 0;
             let key = match opts.sort_order {
-                1 => created,
-                2 => mtime_ns,
-                _ => size_value,
+                1 => SortKey::number(created, created > 0, up),
+                2 => SortKey::number(mtime_ns, mtime_ns > 0, up),
+                3 => SortKey::number(entry.size_ondisk, size_known, up),
+                4 => SortKey::number(entry.size_logical, size_known, up),
+                5 => SortKey::text(name.to_lowercase().into_bytes(), up),
+                6 => SortKey::text(path.clone(), up),
+                7 => SortKey::number(entry.kind as u64, true, up),
+                _ => SortKey::number(size_value, size_known, up),
             };
             if heap.len() >= limit {
                 let Some(Reverse(worst)) = heap.peek() else {

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use diskscan::{
     diskscan_measure, diskscan_query_entries, diskscan_scan_cancel, diskscan_scan_folders,
-    diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait, DiskEntry, DiskMeasure,
-    DiskOptions, DiskQueryOptions, DiskStats,
+    diskscan_scan_folders_visible, diskscan_scan_free, diskscan_scan_start, diskscan_scan_wait,
+    DiskEntry, DiskMeasure, DiskOptions, DiskQueryOptions, DiskStats,
 };
 
 type Rows = Vec<(String, u64, u8)>;
@@ -71,8 +71,20 @@ fn scan(root: &Path, db: &Path) -> Scan {
         );
         assert_eq!(diskscan_scan_wait(handle, &mut out.stats), 0);
         let user = &mut out.folders as *mut Rows as *mut c_void;
+        let mut visible = 0u32;
+        assert_eq!(
+            diskscan_scan_folders_visible(handle, 0, Some(collect), user, &mut visible),
+            0
+        );
+        assert_eq!(visible as usize, out.folders.len());
+        // The shipped four-argument symbol still returns the same rows.
+        out.folders.clear();
         assert_eq!(diskscan_scan_folders(handle, 0, Some(collect), user), 0);
-        assert_eq!(diskscan_scan_folders(handle, 0, Some(abort), user), -1);
+        assert_eq!(visible as usize, out.folders.len());
+        assert_eq!(
+            diskscan_scan_folders_visible(handle, 0, Some(abort), user, std::ptr::null_mut()),
+            -1
+        );
         assert_eq!(diskscan_scan_folders(handle, 0, None, user), -1);
         diskscan_scan_free(handle);
     }
@@ -226,6 +238,10 @@ fn bad_arguments_are_rejected() {
     unsafe {
         let null = std::ptr::null_mut();
         assert_eq!(diskscan_scan_folders(null, 0, Some(abort), null.cast()), -1);
+        assert_eq!(
+            diskscan_scan_folders_visible(null, 0, Some(abort), null.cast(), null.cast()),
+            -1
+        );
         assert_eq!(diskscan_scan_cancel(null), -1);
         assert_eq!(
             diskscan_measure(std::ptr::null(), 1, &mut item, &mut total),

@@ -48,6 +48,7 @@ final class FolderSizeTests: XCTestCase {
         let model = ScanModel()
         model.createdWindow = .all
         model.sizeBasis = .logical
+        model.sort = RowSort(.logical)
         let done = expectation(description: "scan")
         model.start(root: dir.path) { done.fulfill() }
         wait(for: [done], timeout: 30)
@@ -93,18 +94,37 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertTrue(partial.contains("at least"))
     }
 
-    func testFoldersDoNotPushFilesOutOfTheCappedLists() {
-        let model = ScanModel()
-        let files = [row("/a/x/f1", bytes: 10), row("/a/x/f2", bytes: 9)]
-        model.rows = files + [row("/a/x", bytes: 0, kind: 1)]
-        model.recentRows = files
-        let folders = (1 ... 4).map {
-            row("/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total)
+    func testSavedResultsFollowTheSortDirection() throws {
+        try write("Beta/f", bytes: 300_000)
+        try write("alpha/f", bytes: 100_000)
+        try write("Gamma/f", bytes: 200_000)
+        let model = scan()
+        model.kindFilter = .folders
+        func settle() {
+            waitUntil {
+                _ = model.filtered
+                return model.queryCacheKey == model.activeQueryKey
+            }
         }
-        model.applyFolderTotals(folders, cap: 2)
-        XCTAssertEqual(model.rows.map(\.name), ["f1", "f2", "d4", "d3"])
-        XCTAssertEqual(model.recentRows.filter { !$0.isDir }, files)
-        XCTAssertEqual(model.recentRows.count, 4)
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["Beta", "Gamma", "alpha"])
+
+        // Until the new order arrives, the saved rows stay in place.
+        model.rows = []
+        model.recentRows = []
+        model.sort = RowSort(.logical, order: .forward)
+        XCTAssertEqual(model.filtered.map(\.name), ["Beta", "Gamma", "alpha"])
+        XCTAssertTrue(model.savedResultsUpdating)
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Gamma", "Beta"])
+        XCTAssertFalse(model.savedResultsUpdating)
+        model.sort = RowSort(.name)
+        settle()
+        XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Beta", "Gamma"])
+
+        // A changed filter must not reuse them.
+        model.nameFilter = "a"
+        XCTAssertTrue(model.filtered.isEmpty)
     }
 
     func testNestedRemovalsAreNotSubtractedTwice() {
@@ -117,6 +137,42 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertEqual(removals.map(\.ondisk), [30, 70])
         XCTAssertFalse(removals[0].shared)
         XCTAssertTrue(ScanModel.removals([child], measured: [:])[0].shared)
+
+        // The list is usually size-sorted, so the ancestor arrives first.
+        let parentFirst = ScanModel.removals(
+            [parent, child], measured: [child.id: exact, parent.id: exact]
+        )
+        XCTAssertEqual(parentFirst.map(\.ondisk), [70, 30])
+
+        let model = ScanModel()
+        let grand = row("/a", bytes: 150, kind: 1, size: .total)
+        model.rows = [grand, parent, child]
+        model.recentRows = model.rows
+        model.removeMoved([parent, child], measured: [child.id: exact, parent.id: exact])
+        XCTAssertEqual(model.rows.map(\.ondisk), [50])
+    }
+
+    func testUnknownFolderRemovalDropsMovedDescendants() {
+        // Folder totals never arrived, so the parent falls back to its
+        // measurement. That measurement still includes the moved child.
+        let child = row("/a/b/c", bytes: 30)
+        let parent = row("/a/b", bytes: 0, kind: 1)
+        let childSize = DiskMeasure(
+            logical: 30, ondisk: 30, added_ondisk: 30, partial: 0, shared: 0
+        )
+        let parentSize = DiskMeasure(
+            logical: 100, ondisk: 100, added_ondisk: 100, partial: 0, shared: 0
+        )
+        let measured = [child.id: childSize, parent.id: parentSize]
+        let removals = ScanModel.removals([parent, child], measured: measured)
+        XCTAssertEqual(removals.map(\.ondisk), [70, 30])
+
+        let model = ScanModel()
+        let grand = row("/a", bytes: 150, kind: 1, size: .total)
+        model.rows = [grand, parent, child]
+        model.recentRows = model.rows
+        model.removeMoved([parent, child], measured: measured)
+        XCTAssertEqual(model.rows.map(\.ondisk), [50])
     }
 
     func testScannedFoldersSortFilterAndShrinkAfterTrash() throws {
@@ -226,5 +282,111 @@ final class FolderSizeTests: XCTestCase {
         XCTAssertEqual(find("dir", in: model.rows)?.folderSize, .atLeast)
         waitUntil { model.usesSavedQueryResults }
         XCTAssertEqual(find("dir", in: model.displayRows)?.folderSize, .atLeast)
+    }
+}
+
+/// Folder-cap notes. Kept apart from `FolderSizeTests` so that class stays
+/// under the SwiftLint type-length limit.
+final class FolderCapTests: XCTestCase {
+    private func row(
+        _ path: String, bytes: UInt64, kind: UInt8 = 0, size: FolderSize = .unknown,
+        birth: UInt64 = 1
+    ) -> EntryRow {
+        EntryRow(
+            pathBytes: Array(path.utf8), kind: kind, ondisk: bytes, logical: bytes,
+            birth: birth, mtime: birth, root: "/a", folderSize: size
+        )
+    }
+
+    func testFoldersDoNotPushFilesOutOfTheCappedLists() {
+        let model = ScanModel()
+        let files = [row("/a/x/f1", bytes: 10), row("/a/x/f2", bytes: 9)]
+        model.rows = files + [row("/a/x", bytes: 0, kind: 1)]
+        model.recentRows = files
+        // Newest and largest are the same two folders, so two folders stay out.
+        let folders = (1 ... 4).map {
+            row(
+                "/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total,
+                birth: UInt64($0)
+            )
+        }
+        model.applyFolderTotals(folders, visible: 4, cap: 2)
+        XCTAssertEqual(model.rows.map(\.name), ["f1", "f2", "d4", "d3"])
+        XCTAssertEqual(model.recentRows.filter { !$0.isDir }, files)
+        XCTAssertEqual(model.recentRows.count, 4)
+        model.rows.removeAll()
+        model.recentRows.removeAll()
+        XCTAssertTrue(model.loadedRowsAreCapped, "moving items to Trash does not load the rest")
+    }
+
+    func testExactFolderCapIsNotMarkedTrimmed() {
+        let folders = (1 ... 2).map {
+            row("/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total)
+        }
+        let whole = ScanModel()
+        whole.applyFolderTotals(folders, visible: 2, cap: 2)
+        XCTAssertFalse(whole.loadedRowsAreCapped)
+
+        // Largest and newest collapsed to the same two folders, and a third
+        // folder was left out. The returned count alone cannot see that.
+        let collapsed = ScanModel()
+        collapsed.applyFolderTotals(folders, visible: 3, cap: 2)
+        XCTAssertTrue(collapsed.loadedRowsAreCapped)
+    }
+
+    func testFolderUnionThatKeepsEveryFolderIsNotMarkedTrimmed() {
+        // Cap 2 keeps the two largest and the two newest. Together those are
+        // every visible folder, even though the scan listed more than the cap.
+        let folders = [
+            row("/a/small", bytes: 10, kind: 1, size: .total, birth: 3),
+            row("/a/mid", bytes: 50, kind: 1, size: .total, birth: 2),
+            row("/a/big", bytes: 100, kind: 1, size: .total, birth: 1)
+        ]
+        let model = ScanModel()
+        model.queryRuntime.rowsTrimmed = true
+        model.applyFolderTotals(folders, visible: 3, cap: 2)
+        XCTAssertEqual(Set(model.mergedRows.map(\.name)), ["small", "mid", "big"])
+        XCTAssertFalse(model.loadedRowsAreCapped)
+
+        model.queryRuntime.filesTrimmed = true
+        model.applyFolderTotals(folders, visible: 3, cap: 2)
+        XCTAssertTrue(model.loadedRowsAreCapped, "a dropped file is still missing")
+    }
+}
+
+/// Nested Trash removals whose folder size was never scanned.
+final class FolderRemovalTests: XCTestCase {
+    private func row(
+        _ path: String, bytes: UInt64, kind: UInt8 = 0, size: FolderSize = .unknown
+    ) -> EntryRow {
+        EntryRow(
+            pathBytes: Array(path.utf8), kind: kind, ondisk: bytes, logical: bytes,
+            birth: 1, mtime: 1, root: "/a", folderSize: size
+        )
+    }
+
+    func testUnknownFolderRemovalDeductsTheMeasuredDescendant() {
+        // The child grew after the scan. The parent has no scanned size, so
+        // its removal starts from the current measurement and must drop the
+        // child's current size, not the 30 bytes the scan recorded.
+        let child = row("/a/b/c", bytes: 30)
+        let parent = row("/a/b", bytes: 0, kind: 1)
+        let measured = [
+            child.id: DiskMeasure(
+                logical: 60, ondisk: 60, added_ondisk: 60, partial: 0, shared: 0
+            ),
+            parent.id: DiskMeasure(
+                logical: 130, ondisk: 130, added_ondisk: 130, partial: 0, shared: 0
+            )
+        ]
+        let removals = ScanModel.removals([parent, child], measured: measured)
+        XCTAssertEqual(removals.map(\.ondisk), [70, 30])
+
+        let model = ScanModel()
+        let grand = row("/a", bytes: 150, kind: 1, size: .total)
+        model.rows = [grand, parent, child]
+        model.recentRows = model.rows
+        model.removeMoved([parent, child], measured: measured)
+        XCTAssertEqual(model.rows.map(\.ondisk), [50])
     }
 }

@@ -124,10 +124,19 @@ struct SharedFixture {
 
 impl SharedFixture {
     fn create(tag: &str, locked: bool) -> Self {
-        let dir = PathBuf::from("/Users/Shared")
-            .join(format!("DiskDiffPrivacy-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let shared = Path::new("/Users/Shared");
+        let pid = std::process::id();
+        let fixture = (0..)
+            .find_map(|attempt| {
+                let candidate = shared.join(format!("DiskDiffPrivacy-{tag}-{pid}-{attempt}"));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => Some(Self { dir: candidate }),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(err) => panic!("create {}: {err}", candidate.display()),
+                }
+            })
+            .unwrap();
+        let dir = &fixture.dir;
         fs::write(dir.join("secret.txt"), b"hidden").unwrap();
         if locked {
             fs::create_dir(dir.join("locked")).unwrap();
@@ -135,7 +144,7 @@ impl SharedFixture {
             perms.set_mode(0o000);
             fs::set_permissions(dir.join("locked"), perms).unwrap();
         }
-        Self { dir }
+        fixture
     }
 }
 
