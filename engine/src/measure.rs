@@ -165,6 +165,9 @@ impl<'a> Selection<'a> {
 
     /// Returns the on-disk bytes `path` adds to the selection.
     fn add(&mut self, path: &'a Path, sums: &Sums) -> u64 {
+        // An incomplete item marks the total even when its bytes do not count
+        // again, so the mark does not depend on the order.
+        self.total.partial |= sums.partial;
         let above = self.covering(path);
         if !self.done.insert(path) || above.iter().any(|a| self.done.contains(a)) {
             return 0;
