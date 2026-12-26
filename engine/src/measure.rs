@@ -188,11 +188,13 @@ impl<'a> Selection<'a> {
 /// has one path. The item itself is never followed.
 fn located(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => match parent.canonicalize() {
+        // A bare name has an empty parent, which cannot be canonicalized.
+        (Some(parent), Some(name)) => match Path::new(".").join(parent).canonicalize() {
             Ok(parent) => parent.join(name),
             Err(_) => path.to_path_buf(),
         },
-        _ => path.to_path_buf(),
+        // "/", "." and "..", which are never symlinks themselves.
+        _ => path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
     }
 }
 
