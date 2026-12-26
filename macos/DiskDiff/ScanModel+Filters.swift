@@ -90,6 +90,7 @@ extension ScanModel {
         maxDepth = 0
         extensionFilter = ""
         nameFilter = ""
+        showMetadataJunk = false
         showLikelyJunk = true
     }
 

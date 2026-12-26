@@ -75,12 +75,14 @@ final class ListControlTests: XCTestCase {
         model.extensionFilter = "txt"
         model.nameFilter = "q"
         model.showLikelyJunk = false
+        model.showMetadataJunk = true
         model.sort = RowSort(.name)
         XCTAssertEqual(model.activeFilters.count, 8)
         XCTAssertTrue(model.filtered.isEmpty)
 
         model.clearFilters()
         XCTAssertTrue(model.activeFilters.isEmpty)
+        XCTAssertFalse(model.showMetadataJunk)
         XCTAssertEqual(model.filtered.map(\.name), ["old", "x"], "metadata stays hidden")
         XCTAssertEqual(model.sort, RowSort(.name))
     }
