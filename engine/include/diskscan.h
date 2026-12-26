@@ -158,7 +158,7 @@ typedef struct {
     uint64_t ondisk;
     uint64_t added_ondisk; /* on-disk bytes added beyond the items before it;
                               adds up to the selection total */
-    int32_t partial; /* non-zero: something was unreadable; lower bounds */
+    int32_t partial; /* non-zero: unreadable or withheld contents; lower bounds */
     int32_t shared;  /* non-zero: contains hardlinked or cloned files */
 } DiskMeasure;
 /* `out_items` gets one result per path. `out_total` covers the selection,

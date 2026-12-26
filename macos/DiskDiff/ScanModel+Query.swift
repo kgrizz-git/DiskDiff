@@ -47,6 +47,8 @@ final class QueryRuntime {
     var rowsRevision = 0
     /// Rows were dropped to respect the cap during this scan.
     var rowsTrimmed = false
+    /// A file left both capped lists. Folder totals can restore folders, not files.
+    var filesTrimmed = false
     /// Items moved to Trash in this session.
     var removed: Set<RemovedItem> = []
 
@@ -61,6 +63,7 @@ final class QueryRuntime {
         pendingKey = nil
         failedKey = nil
         rowsTrimmed = false
+        filesTrimmed = false
         removed = []
     }
 }

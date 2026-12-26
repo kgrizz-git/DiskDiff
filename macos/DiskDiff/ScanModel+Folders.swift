@@ -44,14 +44,17 @@ extension ScanModel {
     func applyFolderTotals(
         _ folders: [EntryRow], visible: Int? = nil, cap: Int = ScanModel.rowCap
     ) {
-        // The engine returns the largest and newest caps, so a returned count
-        // equal to `cap` can mean every folder or a collapsed union. The
-        // visible count is the one that says whether any folder was left out.
-        if (visible ?? folders.count) > cap { queryRuntime.rowsTrimmed = true }
         rows = rows.filter { !$0.isDir }
             + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
         recentRows = recentRows.filter { !$0.isDir }
             + folders.sorted { $0.createdStamp > $1.createdStamp }.prefix(cap)
+        // The loaded set is the union of the two caps. `visible > cap` is not
+        // enough: that union can still hold every folder. Streaming may have
+        // dropped folders that these totals put back, so recompute the note.
+        let kept = Set(rows.filter(\.isDir).map(\.id))
+            .union(recentRows.filter(\.isDir).map(\.id))
+        let listed = visible ?? Set(folders.map(\.id)).count
+        queryRuntime.rowsTrimmed = queryRuntime.filesTrimmed || kept.count < listed
     }
 
     /// Measure a selection as it is on disk now; nil if the engine refuses.
@@ -72,12 +75,18 @@ extension ScanModel {
 
     /// What each moved item contributed to the folders above it. The scanned
     /// size is what those totals include; the measured one is a fallback.
-    /// Items moved earlier in the same batch already left their parents.
+    /// Results stay in `moved` order. Ancestors are reduced deepest-first, so
+    /// a descendant already in this batch is not subtracted again later.
     static func removals(
         _ moved: [EntryRow], measured: [String: DiskMeasure]
     ) -> [RemovedItem] {
+        let order = moved.indices.sorted { left, right in
+            depth(moved[left]) > depth(moved[right])
+        }
+        var slots: [Int: RemovedItem] = [:]
         var done: [(row: EntryRow, item: RemovedItem)] = []
-        for var row in moved {
+        for index in order {
+            var row = moved[index]
             for earlier in done where row.contains(earlier.row) {
                 row.subtract(earlier.item)
             }
@@ -91,8 +100,14 @@ extension ScanModel {
                 // assume the cautious answer.
                 shared: row.shared || current.map { $0.shared != 0 } ?? true
             )
+            slots[index] = item
             done.append((row, item))
         }
-        return done.map(\.item)
+        return moved.indices.compactMap { slots[$0] }
+    }
+
+    /// Path depth, used only to reduce a nested Trash batch from the leaves up.
+    private static func depth(_ row: EntryRow) -> Int {
+        row.pathBytes.filter { $0 == UInt8(ascii: "/") }.count
     }
 }

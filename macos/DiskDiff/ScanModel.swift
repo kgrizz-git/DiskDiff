@@ -233,7 +233,8 @@ final class ScanModel: ObservableObject {
 
         rows.append(contentsOf: batch)
         recentRows.append(contentsOf: batch)
-        if max(rows.count, recentRows.count) > Self.rowCap { queryRuntime.rowsTrimmed = true }
+        let loaded = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let loadedFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
         if rows.count > Self.rowCap {
             rows.sort { Self.sortValue($0) > Self.sortValue($1) }
             rows.removeLast(rows.count - Self.rowCap)
@@ -242,6 +243,11 @@ final class ScanModel: ObservableObject {
             recentRows.sort { $0.createdStamp > $1.createdStamp }
             recentRows.removeLast(recentRows.count - Self.rowCap)
         }
+        // A row dropped from one list is still loaded when the other list kept it.
+        let kept = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let keptFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
+        if !loaded.isSubset(of: kept) { queryRuntime.rowsTrimmed = true }
+        if !loadedFiles.isSubset(of: keptFiles) { queryRuntime.filesTrimmed = true }
     }
 
     /// Union of the size-capped and recency-capped collections, deduplicated
