@@ -70,8 +70,16 @@ struct RowSort: SortComparator {
         return ascending == (order == .forward) ? .orderedAscending : .orderedDescending
     }
 
+    /// Equal keys fall back to ascending path order, matching `sorted(_:)`.
     func compare(_ lhs: EntryRow, _ rhs: EntryRow) -> ComparisonResult {
-        compareKeys(key(lhs), key(rhs))
+        switch compareKeys(key(lhs), key(rhs)) {
+        case .orderedSame:
+            let bytes = Self.byteOrder(lhs.pathBytes, rhs.pathBytes)
+            if bytes == 0 { return .orderedSame }
+            return bytes < 0 ? .orderedAscending : .orderedDescending
+        case let order:
+            return order
+        }
     }
 
     /// Keys are built once per row; equal keys fall back to path order.

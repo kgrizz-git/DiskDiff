@@ -189,6 +189,23 @@ fn top_folders_unions_size_and_recency() {
     };
     assert_eq!(names(1), ["/r/old", "/r/new"]);
     assert_eq!(names(10), ["/r/old", "/r/mid", "/r/new"]);
+    assert_eq!(tree.visible_count(), 3);
+}
+
+#[test]
+fn visible_count_sees_folders_the_union_left_out() {
+    let mut tree = FolderTree::new(b"/r".to_vec());
+    // Largest and newest are the same two folders, so the union has length 2
+    // even though a third folder was left out.
+    for (name, birth, size) in [("small", 1, 1), ("mid", 2, 50), ("big", 3, 100)] {
+        let mut e = entry(&format!("/r/{name}"), Kind::Dir, 0);
+        e.birth_ns = birth;
+        tree.add(0, &e, false, false);
+        let id = tree.nodes.len() - 1;
+        tree.nodes[id].ondisk = size;
+    }
+    assert_eq!(tree.top_folders(2).len(), 2);
+    assert_eq!(tree.visible_count(), 3);
 }
 
 fn scratch(name: &str) -> PathBuf {

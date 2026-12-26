@@ -106,6 +106,17 @@ final class ListControlTests: XCTestCase {
         XCTAssertTrue(ContentView(model: model).provenanceText.contains("size filter: logical > 1 GB"))
     }
 
+    func testEqualSortKeysFallBackToPathOrder() {
+        let later = row("/r/b", ondisk: 10)
+        let earlier = row("/r/a", ondisk: 10)
+        let sort = RowSort(.ondisk)
+        XCTAssertEqual(sort.compare(earlier, later), .orderedAscending)
+        XCTAssertEqual(sort.compare(later, earlier), .orderedDescending)
+        XCTAssertEqual(sort.sorted([later, earlier]).map(\.name), ["a", "b"])
+        let reverse = RowSort(.ondisk, order: .forward)
+        XCTAssertEqual(reverse.sorted([later, earlier]).map(\.name), ["a", "b"])
+    }
+
     func testSortingAFullListIsQuick() {
         let rows = (0 ..< 40000).map { row("/r/folder/Some File Name \($0 * 7919 % 40000).dat") }
         let started = Date()

@@ -64,17 +64,22 @@ fn deliver(rows: &[FolderTotal], cb: DiskBatchCb, user: *mut c_void) -> bool {
 
 /// Folder totals of a finished scan, complete or not: the `limit` largest and
 /// the `limit` most recently created folders (0 = 20000), without duplicates.
-/// Call between `diskscan_scan_wait` and `diskscan_scan_free`. Returns 0, or
-/// -1 on bad arguments, an unfinished scan, or a callback abort.
+/// `out_visible`, if non-null, receives how many folders the scan may list.
+/// That count can exceed the rows returned, and it can equal `limit` when
+/// nothing was left out. Call between `diskscan_scan_wait` and
+/// `diskscan_scan_free`. Returns 0, or -1 on bad arguments, an unfinished
+/// scan, or a callback abort.
 ///
 /// # Safety
-/// `handle` must be valid; `cb` receives entries valid only during the call.
+/// `handle` must be valid; `cb` receives entries valid only during the call;
+/// `out_visible` must be null or point to a writable `u32`.
 #[no_mangle]
 pub unsafe extern "C" fn diskscan_scan_folders(
     handle: *mut ScanHandle,
     limit: u32,
     cb: Option<DiskBatchCb>,
     user: *mut c_void,
+    out_visible: *mut u32,
 ) -> c_int {
     let Some(cb) = cb else {
         return -1;
@@ -83,13 +88,17 @@ pub unsafe extern "C" fn diskscan_scan_folders(
         return -1;
     }
     let limit = if limit == 0 { 20_000 } else { limit as usize };
-    let rows = {
+    let (rows, visible) = {
         let folders = (*handle).folders.lock().unwrap_or_else(|p| p.into_inner());
         let Some(tree) = folders.as_ref() else {
             return -1;
         };
-        tree.top_folders(limit)
+        (tree.top_folders(limit), tree.visible_count())
     };
+    if !out_visible.is_null() {
+        // A scan cannot hold more folders than a u32 can name.
+        out_visible.write(u32::try_from(visible).unwrap_or(u32::MAX));
+    }
     if deliver(&rows, cb, user) {
         0
     } else {

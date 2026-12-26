@@ -131,10 +131,12 @@ int diskscan_scan_cancel(ScanHandle *handle);
 int diskscan_scan_wait(ScanHandle *handle, DiskStats *out_stats);
 /* Folder totals of a finished scan, complete or not: the `limit` largest and
  * the `limit` most recently created folders (0 = 20000), without duplicates.
- * Call between wait and free. Returns 0, -1 on bad args, an unfinished scan or
- * a callback abort. During the scan itself, streamed folders have no size. */
+ * If out_visible is non-NULL, it receives how many folders the scan may list.
+ * That count can exceed the rows returned. Call between wait and free.
+ * Returns 0, -1 on bad args, an unfinished scan or a callback abort. During
+ * the scan itself, streamed folders have no size. */
 int diskscan_scan_folders(ScanHandle *handle, uint32_t limit, DiskBatchCb cb,
-                          void *user);
+                          void *user, uint32_t *out_visible);
 /* Release the handle (joins if wait was not called). */
 void diskscan_scan_free(ScanHandle *handle);
 

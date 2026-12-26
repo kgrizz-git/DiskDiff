@@ -102,13 +102,28 @@ final class FolderSizeTests: XCTestCase {
         let folders = (1 ... 4).map {
             row("/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total)
         }
-        model.applyFolderTotals(folders, cap: 2)
+        model.applyFolderTotals(folders, visible: 4, cap: 2)
         XCTAssertEqual(model.rows.map(\.name), ["f1", "f2", "d4", "d3"])
         XCTAssertEqual(model.recentRows.filter { !$0.isDir }, files)
         XCTAssertEqual(model.recentRows.count, 4)
         model.rows.removeAll()
         model.recentRows.removeAll()
         XCTAssertTrue(model.loadedRowsAreCapped, "moving items to Trash does not load the rest")
+    }
+
+    func testExactFolderCapIsNotMarkedTrimmed() {
+        let folders = (1 ... 2).map {
+            row("/a/d\($0)", bytes: UInt64(100 * $0), kind: 1, size: .total)
+        }
+        let whole = ScanModel()
+        whole.applyFolderTotals(folders, visible: 2, cap: 2)
+        XCTAssertFalse(whole.loadedRowsAreCapped)
+
+        // Largest and newest collapsed to the same two folders, and a third
+        // folder was left out. The returned count alone cannot see that.
+        let collapsed = ScanModel()
+        collapsed.applyFolderTotals(folders, visible: 3, cap: 2)
+        XCTAssertTrue(collapsed.loadedRowsAreCapped)
     }
 
     func testSavedResultsFollowTheSortDirection() throws {
@@ -131,8 +146,10 @@ final class FolderSizeTests: XCTestCase {
         model.recentRows = []
         model.sort = RowSort(.logical, order: .forward)
         XCTAssertEqual(model.filtered.map(\.name), ["Beta", "Gamma", "alpha"])
+        XCTAssertTrue(model.savedResultsUpdating)
         settle()
         XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Gamma", "Beta"])
+        XCTAssertFalse(model.savedResultsUpdating)
         model.sort = RowSort(.name)
         settle()
         XCTAssertEqual(model.filtered.map(\.name), ["alpha", "Beta", "Gamma"])

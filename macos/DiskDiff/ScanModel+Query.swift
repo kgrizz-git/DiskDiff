@@ -125,6 +125,15 @@ extension ScanModel {
         queryFilteredRows() != nil
     }
 
+    /// True while the list still shows the previous saved order or minute.
+    /// The header already names the new sort, so the list says it is updating.
+    var savedResultsUpdating: Bool {
+        guard hasStoredFilterQuery else { return false }
+        let key = activeQueryKey
+        if queryCacheKey == key { return false }
+        return staleSavedRows(for: key) != nil
+    }
+
     /// Filter key plus session Trash exclusions and, only for relative date
     /// windows, the current minute so those windows refresh over time.
     var activeQueryKey: QueryKey {
@@ -165,12 +174,16 @@ extension ScanModel {
         // When only the order (or the minute) changed, keep the last saved rows
         // until the new ones arrive. The loaded rows are only a subset, so they
         // would briefly show the wrong items as smallest or first.
-        if queryRuntime.failedKey != key, var last = queryCacheKey {
-            last.sort = key.sort
-            last.minute = key.minute
-            if last == key { return queryCacheRows }
-        }
-        return nil
+        return staleSavedRows(for: key)
+    }
+
+    /// Last saved rows, when the only difference from `key` is sort or minute.
+    private func staleSavedRows(for key: QueryKey) -> [EntryRow]? {
+        guard queryRuntime.failedKey != key, var last = queryCacheKey else { return nil }
+        last.sort = key.sort
+        last.minute = key.minute
+        guard last == key else { return nil }
+        return queryCacheRows
     }
 
     private func makeStoredQueryRequest() -> StoredQueryRequest {

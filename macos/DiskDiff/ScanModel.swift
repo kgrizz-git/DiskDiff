@@ -155,7 +155,7 @@ final class ScanModel: ObservableObject {
                 self.running = false
                 self.isScanning = false
                 self.flushPending()
-                if let folders { self.applyFolderTotals(folders) }
+                if let folders { self.applyFolderTotals(folders.rows, visible: folders.visible) }
                 self.finishScan(stats: stats, waitResult: waitResult)
                 onFinish?()
             }

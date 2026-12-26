@@ -23,14 +23,17 @@ struct TrashMeasurement {
 
 extension ScanModel {
     /// Folder totals of a finished scan, complete or partial; nil on failure.
-    /// Call after wait and before free, off the main thread.
-    static func folderRows(handle: OpaquePointer, root: String) -> [EntryRow]? {
+    /// `visible` is how many folders the scan may list, which can exceed the
+    /// rows returned. Call after wait and before free, off the main thread.
+    static func folderRows(handle: OpaquePointer, root: String) -> (rows: [EntryRow], visible: Int)? {
         let collector = QueryCollector(root: root)
         let user = Unmanaged.passUnretained(collector).toOpaque()
-        guard diskscan_scan_folders(handle, UInt32(rowCap), queryTrampoline, user) == 0 else {
+        var visible: UInt32 = 0
+        guard diskscan_scan_folders(handle, UInt32(rowCap), queryTrampoline, user, &visible) == 0
+        else {
             return nil
         }
-        return collector.rows
+        return (collector.rows, Int(visible))
     }
 
     static func sortValue(_ row: EntryRow) -> UInt64 { max(row.ondisk, row.logical) }
@@ -38,9 +41,13 @@ extension ScanModel {
     /// Replace the streamed, size-less folder rows. Folders get their own cap:
     /// every large file has folders above it that are at least as large, so a
     /// shared cap would push files out of the list.
-    func applyFolderTotals(_ folders: [EntryRow], cap: Int = ScanModel.rowCap) {
-        // The engine returns at least `cap` folders whenever it left some out.
-        if folders.count >= cap { queryRuntime.rowsTrimmed = true }
+    func applyFolderTotals(
+        _ folders: [EntryRow], visible: Int? = nil, cap: Int = ScanModel.rowCap
+    ) {
+        // The engine returns the largest and newest caps, so a returned count
+        // equal to `cap` can mean every folder or a collapsed union. The
+        // visible count is the one that says whether any folder was left out.
+        if (visible ?? folders.count) > cap { queryRuntime.rowsTrimmed = true }
         rows = rows.filter { !$0.isDir }
             + folders.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(cap)
         recentRows = recentRows.filter { !$0.isDir }

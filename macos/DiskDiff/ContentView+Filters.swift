@@ -11,6 +11,11 @@ extension ContentView {
                     .font(.system(size: 11))
                     .foregroundStyle(Graphite.warning)
             }
+            if model.savedResultsUpdating {
+                Text("Saved results are updating")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Graphite.warning)
+            }
             if !model.activeFilters.isEmpty {
                 HStack(spacing: 8) {
                     Text("Filters may be hiding items: \(model.activeFilters.joined(separator: ", "))")
@@ -72,7 +77,7 @@ extension ContentView {
             Text(
                 model.usesSavedQueryResults
                     ? "Top \(model.displayRows.count) of \(model.filteredTotal) matching "
-                    + "(saved; files under 10 MiB not listed)"
+                    + "(saved; files under 10 MiB logical size not listed, except AppleDouble)"
                     : "Top \(model.displayRows.count) of \(model.filtered.count) matching in "
                     + "\(model.mergedRows.count) loaded"
             )
