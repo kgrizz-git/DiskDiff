@@ -16,6 +16,7 @@ mod folders_abi;
 mod issues;
 mod measure;
 mod mounts;
+mod persist;
 mod privacy;
 mod query;
 mod query_sort;
@@ -29,7 +30,7 @@ mod writer;
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 
 use batch::{deliver, Batch};
-use util::{cstr, home_dir, unix_now};
+use util::{cstr, current_process_identity, home_dir};
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -38,7 +39,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use db::{SealSummary, Store, StoreResult};
+use db::{SealSummary, StoreResult};
 
 pub use abi_types::{
     DiskBatchCb, DiskEntry, DiskMeasure, DiskOptions, DiskQueryOptions, DiskStats,
@@ -46,6 +47,7 @@ pub use abi_types::{
 pub use entry::{Entry, Kind};
 pub use folder_totals::{FolderTotal, FolderTree};
 pub use folders_abi::{diskscan_measure, diskscan_scan_folders, diskscan_scan_folders_visible};
+pub use issues::ScanIssue;
 pub use query::diskscan_query_entries;
 pub use scan::{ScanOptions, ScanStats};
 pub use store_abi::*;
@@ -69,17 +71,11 @@ pub(crate) enum DbMsg {
         physical_ondisk: u64,
         mount_boundaries: u64,
         slow_dirs: i64,
-        issues: Vec<(String, String)>,
+        issues: Vec<crate::issues::ScanIssue>,
     },
 }
 
-struct PersistConfig {
-    db_path: PathBuf,
-    container_id: String,
-    floor_bytes: u64,
-    full_keep: usize,
-    tail_cap: usize,
-}
+use persist::PersistConfig;
 
 type DbOutcome = StoreResult<(Option<SealSummary>, i64)>;
 type DbJoin = JoinHandle<DbOutcome>;
@@ -106,7 +102,8 @@ pub struct ScanHandle {
 ///
 /// Returns 0 on success, -1 on a null/invalid argument (including a null
 /// callback and empty db_path/container_id), -2 if root, db_path or
-/// container_id is not valid UTF-8.
+/// container_id is not valid UTF-8, and -4 if a persist scan cannot record
+/// the owner identity.
 ///
 /// # Safety
 /// `opts` must point to a valid `DiskOptions` whose `root` outlives the call;
@@ -146,6 +143,9 @@ pub unsafe extern "C" fn diskscan_scan_start(
         if container_id.is_empty() {
             return -1;
         }
+        if current_process_identity().is_none() {
+            return -4;
+        }
         Some(PersistConfig {
             db_path: PathBuf::from(db_path),
             container_id: container_id.to_string(),
@@ -172,112 +172,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
         Some(cfg) => {
             let (tx, rx) = sync_channel::<DbMsg>(64);
             let persist_db = Arc::clone(&persist_slot);
-            let join: DbJoin = std::thread::spawn(move || -> DbOutcome {
-                let mut store = Store::open(&cfg.db_path)?;
-                let now = unix_now();
-                let run = store.begin_scan_run(&cfg.container_id, ENGINE_VERSION, "[]", now)?;
-                // Publish the run id before any batch is written so wait can
-                // hand the app a run-scoped remediation query even on error.
-                {
-                    let mut out = persist_db.lock().unwrap_or_else(|p| p.into_inner());
-                    out.run_id = run;
-                }
-                let snap = match store.insert_snapshot(
-                    run,
-                    &cfg.container_id,
-                    now,
-                    false,
-                    ENGINE_VERSION,
-                    "[]",
-                ) {
-                    Ok(snap) => snap,
-                    Err(e) => {
-                        let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
-                        return Err(e);
-                    }
-                };
-                let outcome = (|| -> StoreResult<(Option<SealSummary>, i64)> {
-                    let mut w =
-                        store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
-                    let mut seal = false;
-                    let mut unreadable = 0i64;
-                    let mut physical = 0u64;
-                    let mut finish_issues: Vec<(String, String)> = Vec::new();
-                    let mut finish_mounts = 0u64;
-                    let mut finish_slow = 0i64;
-                    for msg in rx {
-                        match msg {
-                            DbMsg::Batch(v) => w.push_batch(&v)?,
-                            DbMsg::Folders(v) => w.push_folders(&v)?,
-                            DbMsg::Root(total) => w.set_root_total(total),
-                            DbMsg::Finish {
-                                seal: s,
-                                unreadable: u,
-                                physical_ondisk,
-                                mount_boundaries,
-                                slow_dirs,
-                                issues,
-                            } => {
-                                seal = s;
-                                unreadable = u;
-                                physical = physical_ondisk;
-                                finish_mounts = mount_boundaries;
-                                finish_slow = slow_dirs;
-                                finish_issues = issues;
-                                break;
-                            }
-                        }
-                    }
-                    if seal {
-                        w.mark_complete();
-                        w.set_physical_ondisk(physical);
-                        let excludes = if finish_mounts > 0 {
-                            format!("[\"mount-points-skipped:{finish_mounts}\"]")
-                        } else {
-                            "[]".to_string()
-                        };
-                        w.set_excludes(&excludes);
-                        w.set_finalization(
-                            run,
-                            db::Finalization {
-                                unreadable,
-                                slow_dirs: finish_slow,
-                                finished_at: unix_now(),
-                                issues: finish_issues.clone(),
-                            },
-                        );
-                        let summary = w.seal()?;
-                        // The snapshot is sealed: nothing after this may
-                        // discard it. Retention is best effort.
-                        let _ = store.apply_retention(cfg.full_keep, cfg.tail_cap);
-                        let _ = store.prune_partial_runs(20);
-                        Ok((Some(summary), snap))
-                    } else {
-                        drop(w);
-                        // Keep the run and its issues so the remediation UI
-                        // can show why the scan was partial.
-                        store.discard_snapshot_keep_run(snap)?;
-                        store.record_issues(run, &finish_issues)?;
-                        store.finish_scan_run(
-                            run,
-                            "partial",
-                            unreadable,
-                            finish_slow,
-                            unix_now(),
-                        )?;
-                        let _ = store.prune_partial_runs(20);
-                        Ok((None, 0))
-                    }
-                })();
-                if outcome.is_err() {
-                    // Never leave a half-written snapshot behind, but keep
-                    // the run row (its id may already have been exported).
-                    let _ = store.discard_snapshot_keep_run(snap);
-                    let _ = store.finish_scan_run(run, "failed", 0, 0, unix_now());
-                    let _ = store.prune_partial_runs(20);
-                }
-                outcome
-            });
+            let join: DbJoin = std::thread::spawn(move || persist::run(cfg, rx, persist_db));
             (Some(tx), Some(join))
         }
         None => (None, None),

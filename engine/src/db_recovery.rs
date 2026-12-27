@@ -1,9 +1,9 @@
 //! Abandoned-snapshot recovery (kept out of `db.rs` for the file-size policy).
 
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 
 use super::{Store, StoreResult};
-use crate::util::{owner_liveness, unix_now, OwnerLiveness};
+use crate::util::{owner_liveness, OwnerLiveness};
 
 struct Incomplete {
     snapshot_id: i64,
@@ -15,7 +15,9 @@ struct Incomplete {
 impl Store {
     /// Reclaim incomplete snapshots only with positive proof the owning scan
     /// process is gone (crashed/forced quit). Live or unknown/legacy owners
-    /// are preserved. Returns the number of snapshots removed.
+    /// are preserved. A usable checkpoint is kept: a still-running run becomes
+    /// `interrupted`, and a finished checkpoint keeps its status. Returns the
+    /// number of snapshots removed.
     pub fn reclaim_abandoned(&mut self) -> StoreResult<usize> {
         // Fast path: no incomplete snapshots means no write lock on store open.
         let any: bool = self.conn.query_row(
@@ -49,33 +51,13 @@ impl Store {
         for c in candidates {
             // Without positive owner-exit evidence never reclaim, whatever
             // the snapshot's age: a live NULL-owner scan must not lose data.
+            // Unknown is never treated as dead.
             if owner_liveness(c.owner_pid, c.owner_started) != OwnerLiveness::Dead {
                 continue;
             }
-            let snapshot_id = c.snapshot_id;
-            let run_id = c.run_id;
-            tx.execute(
-                "delete from entries where snapshot_id=?1",
-                params![snapshot_id],
-            )?;
-            tx.execute(
-                "delete from moves where baseline_snapshot_id=?1 or current_snapshot_id=?1",
-                params![snapshot_id],
-            )?;
-            tx.execute(
-                "delete from small_file_rollups where snapshot_id=?1",
-                params![snapshot_id],
-            )?;
-            tx.execute(
-                "delete from rollup_cache where baseline_snapshot_id=?1 or current_snapshot_id=?1",
-                params![snapshot_id],
-            )?;
-            tx.execute("delete from snapshots where id=?1", params![snapshot_id])?;
-            tx.execute(
-                "update scan_runs set status='abandoned', finished_at=?2 where id=?1",
-                params![run_id, unix_now()],
-            )?;
-            removed += 1;
+            if super::checkpoint::run::reclaim_dead_checkpoint(&tx, c.run_id, c.snapshot_id)? {
+                removed += 1;
+            }
         }
         tx.commit()?;
         Ok(removed)

@@ -3,7 +3,9 @@
 use rusqlite::TransactionBehavior;
 
 use super::{Store, StoreError, StoreResult, SCHEMA_VERSION};
-use crate::schema::{SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7};
+use crate::schema::{
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+};
 
 impl Store {
     pub(super) fn migrate(&mut self) -> StoreResult<()> {
@@ -17,6 +19,7 @@ impl Store {
             });
         }
         if v == SCHEMA_VERSION {
+            super::checkpoint::ensure_secret(self)?;
             return Ok(());
         }
         let tx = self
@@ -57,10 +60,19 @@ impl Store {
                 body.push_str(SCHEMA_V6);
                 body.push('\n');
             }
-            body.push_str(SCHEMA_V7);
+            // v7 is ALTER TABLE. A version-7 store must not run it again.
+            if v < 7 {
+                body.push_str(SCHEMA_V7);
+                body.push('\n');
+            }
+            if v < 8 {
+                body.push_str(SCHEMA_V8);
+                body.push('\n');
+            }
             tx.execute_batch(&format!("{body}\nPRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
         tx.commit()?;
+        super::checkpoint::ensure_secret(self)?;
         Ok(())
     }
 }

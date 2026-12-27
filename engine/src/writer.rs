@@ -6,13 +6,14 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 use crate::db::{
-    month_bucket, MimeBucket, SealSummary, StoreError, StoreResult, INSERT_ENTRY, INSERT_ISSUE,
-    INSERT_ROLLUP, SCHEMA_VERSION,
+    month_bucket, MimeBucket, SealSummary, StoreError, StoreResult, INSERT_ENTRY, INSERT_ROLLUP,
+    SCHEMA_VERSION,
 };
 use crate::entry::{Entry, Kind};
 use crate::folder_totals::FolderTotal;
+use crate::issues::ScanIssue;
 
-fn encode_path(raw: &[u8]) -> String {
+pub(crate) fn encode_path(raw: &[u8]) -> String {
     let mut out = String::with_capacity(raw.len());
     for (i, part) in raw.split(|b| *b == b'/').enumerate() {
         if i > 0 {
@@ -23,7 +24,7 @@ fn encode_path(raw: &[u8]) -> String {
     out
 }
 
-fn encode_component(raw: &[u8]) -> String {
+pub(crate) fn encode_component(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
         // Valid names in the marker's namespace are escaped by doubling, so a
         // valid name can never collide with an encoded invalid one.
@@ -44,7 +45,7 @@ fn encode_component(raw: &[u8]) -> String {
 }
 
 /// Split raw path bytes into (parent, name) without any lossy conversion.
-fn split_raw(raw: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_raw(raw: &[u8]) -> (&[u8], &[u8]) {
     match raw.iter().rposition(|b| *b == b'/') {
         Some(0) => (&raw[..1], &raw[1..]),
         Some(i) => (&raw[..i], &raw[i + 1..]),
@@ -75,7 +76,7 @@ pub struct Finalization {
     pub unreadable: i64,
     pub slow_dirs: i64,
     pub finished_at: i64,
-    pub issues: Vec<(String, String)>,
+    pub issues: Vec<ScanIssue>,
 }
 
 pub struct SnapshotWriter<'a> {
@@ -94,6 +95,9 @@ pub struct SnapshotWriter<'a> {
     complete_on_seal: bool,
     physical_ondisk: Option<i64>,
     root_total: Option<FolderTotal>,
+    /// Folder totals pushed for seal. Checkpoint directory rows already exist,
+    /// so seal updates their folder columns from this list.
+    folder_rows: Vec<(Vec<u8>, i64, i64, i64)>,
     pub written: u64,
     pub rolled_up: u64,
 }
@@ -121,6 +125,7 @@ impl<'a> SnapshotWriter<'a> {
             complete_on_seal: false,
             physical_ondisk: None,
             root_total: None,
+            folder_rows: Vec::new(),
             written: 0,
             rolled_up: 0,
         }
@@ -135,6 +140,14 @@ impl<'a> SnapshotWriter<'a> {
 
     /// Insert folder rows with their descendant totals (SPEC §3.1).
     pub fn push_folders(&mut self, folders: &[FolderTotal]) -> StoreResult<()> {
+        for folder in folders {
+            self.folder_rows.push((
+                folder.entry.path.clone(),
+                folder.entry.size_logical as i64,
+                folder.entry.size_ondisk as i64,
+                folder.flags(),
+            ));
+        }
         self.insert(folders.iter().map(|f| (&f.entry, Some(f.flags()))))
     }
 
@@ -293,6 +306,11 @@ impl<'a> SnapshotWriter<'a> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Discard may have removed the snapshot after the read above. The
+        // write transaction decides, and a lost seal writes nothing.
+        if !crate::db::seal::seal_allowed(&tx, self.snapshot_id, Some(run_id))? {
+            return Err(StoreError::CheckpointRejected);
+        }
         if let Some(excludes) = &self.excludes {
             tx.execute(
                 "update snapshots set excludes_json=?2 where id=?1",
@@ -307,15 +325,12 @@ impl<'a> SnapshotWriter<'a> {
         }
         if let Some(fin) = &self.finalization {
             if let Some(run_id) = self.run_id {
-                {
-                    let mut stmt = tx.prepare_cached(INSERT_ISSUE)?;
-                    for (path, detail) in &fin.issues {
-                        stmt.execute(params![run_id, path, "scan", detail, 0])?;
-                    }
+                for issue in &fin.issues {
+                    crate::db::seal::insert_scan_issue(&tx, run_id, issue)?;
                 }
                 tx.execute(
                     "update scan_runs set status='complete', finished_at=?2,
-                     unreadable_count=?3, slow_dir_count=?4 where id=?1",
+                     unreadable_count=?3, slow_dir_count=?4 where id=?1 and status='running'",
                     params![run_id, fin.finished_at, fin.unreadable, fin.slow_dirs],
                 )?;
             }
@@ -346,17 +361,9 @@ impl<'a> SnapshotWriter<'a> {
                 rollup_rows += 1;
             }
         }
-        {
-            let mut stmt = tx.prepare_cached(INSERT_ISSUE)?;
-            for (raw_hex, display) in &self.non_utf8 {
-                stmt.execute(params![
-                    run_id,
-                    raw_hex,
-                    "non_utf8_path",
-                    format!("display={display}"),
-                    1i64,
-                ])?;
-            }
+        for (raw_hex, display) in &self.non_utf8 {
+            let detail = format!("display={display}");
+            crate::db::seal::insert_non_utf8_issue(&tx, run_id, raw_hex, &detail)?;
         }
         let (n, lo, _on): (i64, i64, i64) = tx.query_row(
             "select count(*), coalesce(sum(size_logical),0), coalesce(sum(size_ondisk),0) from entries where snapshot_id=?1",
@@ -441,6 +448,8 @@ impl<'a> SnapshotWriter<'a> {
         // self pair (baseline = current = snapshot) and no excludes (the
         // snapshot already has its own excludes_json). This is a storage
         // convention for tail snapshots, not a real comparison cache entry.
+        crate::db::seal::update_folder_totals(&tx, self.snapshot_id, &self.folder_rows)?;
+        crate::db::seal::clear_sealed_checkpoint(&tx, run_id)?;
         let payload = folder_totals_json(&tx, self.snapshot_id, self.root_total.as_ref())?;
         tx.execute(
             "insert or replace into rollup_cache values(?1,?1,?2,?3,?4,?5,?6)",

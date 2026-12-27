@@ -3,8 +3,9 @@
 use std::ffi::{c_char, c_int};
 use std::sync::Mutex;
 
+use crate::cstr;
 use crate::db::{self, Store};
-use crate::{cstr, unix_now};
+use crate::util::unix_now;
 
 /// Opaque handle to the local store for app-side actions (audit log,
 /// baseline acknowledgement, latest snapshot lookup).

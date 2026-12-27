@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use crate::entry::{Entry, Kind};
 use crate::folder_totals::{DirSums, FolderTree, Seen};
-use crate::issues::record_issue;
+use crate::issues::{record_issue, ScanIssue};
 use crate::mounts;
 use crate::privacy::PrivacyMap;
 use crate::util::home_dir;
@@ -57,7 +57,7 @@ pub struct ScanStats {
     pub first_batch_ms: u64,
     pub entries_100k_ms: u64,
     /// Representative unreadable paths (capped) with their error detail.
-    pub issues: Vec<(String, String)>,
+    pub issues: Vec<ScanIssue>,
 }
 
 #[derive(Default)]
@@ -164,7 +164,7 @@ struct Worker<'a> {
     tree: &'a Arc<Mutex<FolderTree>>,
     cancel: &'a Arc<AtomicBool>,
     mounts: &'a Arc<HashSet<(u64, u64)>>,
-    issues: &'a Arc<Mutex<Vec<(String, String)>>>,
+    issues: &'a Arc<Mutex<Vec<ScanIssue>>>,
     /// Subtrees the user asked to skip while the scan runs (FR-006).
     skip: &'a Arc<Mutex<HashSet<PathBuf>>>,
     slow_threshold_ms: u64,
@@ -480,7 +480,7 @@ where
     let seen = Arc::new(Mutex::new(Seen::default()));
     let root_bytes = opts.root.as_os_str().as_bytes().to_vec();
     let tree = Arc::new(Mutex::new(FolderTree::new(root_bytes)));
-    let issues: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let issues: Arc<Mutex<Vec<ScanIssue>>> = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = std::sync::mpsc::sync_channel::<Entry>(1024);
     let emitter_cancel = Arc::clone(&cancel);
     let emitter = std::thread::spawn(move || {

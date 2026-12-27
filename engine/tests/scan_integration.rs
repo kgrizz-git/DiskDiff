@@ -88,7 +88,7 @@ fn unreadable_directory_is_reported_and_incomplete() {
         stats
             .issues
             .iter()
-            .any(|(path, _)| path.ends_with("locked")),
+            .any(|issue| issue.path.ends_with("locked")),
         "unreadable path must be recorded: {:?}",
         stats.issues
     );
