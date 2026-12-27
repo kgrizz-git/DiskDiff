@@ -551,6 +551,9 @@ mod trash;
 #[path = "checkpoint.rs"]
 pub(crate) mod checkpoint;
 
+#[path = "resume_store.rs"]
+pub(crate) mod resume_store;
+
 #[path = "checkpoint_seal.rs"]
 pub(crate) mod seal;
 pub use checkpoint::{

@@ -21,6 +21,37 @@ extern "C" {
     fn getmntinfo_r_np(mntbufp: *mut *mut libc::statfs, flags: libc::c_int) -> libc::c_int;
 }
 
+/// One mounted filesystem, with the raw mount-point path.
+pub struct MountInfo {
+    pub path: Vec<u8>,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+/// Path-aware mount table used to recheck a resumed scan.
+pub fn mount_table() -> Vec<MountInfo> {
+    let mut out = Vec::new();
+    let mut buf: *mut libc::statfs = std::ptr::null_mut();
+    let n = unsafe { getmntinfo_r_np(&mut buf, libc::MNT_NOWAIT) };
+    if n <= 0 || buf.is_null() {
+        return out;
+    }
+    for i in 0..n as usize {
+        let sf = unsafe { &*buf.add(i) };
+        let path = unsafe { CStr::from_ptr(sf.f_mntonname.as_ptr()) };
+        let bytes = path.to_bytes().to_vec();
+        if let Ok(md) = fs::metadata(path.to_str().unwrap_or("")) {
+            out.push(MountInfo {
+                path: bytes,
+                dev: md.dev(),
+                ino: md.ino(),
+            });
+        }
+    }
+    unsafe { libc::free(buf as *mut libc::c_void) };
+    out
+}
+
 /// `(st_dev, st_ino)` of every mounted filesystem root. Comparing identities
 /// (not paths) is firmlink-safe: `/Volumes/X` and `/System/Volumes/Data/Volumes/X`
 /// are the same mount root reached by different paths.

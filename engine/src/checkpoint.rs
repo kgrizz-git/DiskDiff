@@ -417,6 +417,11 @@ fn kept_issue(raw: &[u8], kept: &[Vec<u8>]) -> bool {
     })
 }
 
+/// HMAC-SHA256 of withheld directories, keyed by the store secret.
+pub(crate) fn withheld_digest(secret: &[u8], dirs: &[(Vec<u8>, u64, u64)]) -> String {
+    hmac::hex_digest(&hmac::hmac_sha256(secret, &hmac::withheld_message(dirs)))
+}
+
 pub(super) fn kind_str(k: Kind) -> &'static str {
     match k {
         Kind::File => "file",

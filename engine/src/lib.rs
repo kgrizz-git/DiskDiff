@@ -8,6 +8,9 @@ mod abi_types;
 mod batch;
 #[cfg(target_os = "macos")]
 mod bulk;
+mod checkpoint_buf;
+mod checkpoint_note;
+mod checkpoint_scan;
 pub mod db;
 pub mod entry;
 pub mod filters;
@@ -17,14 +20,21 @@ mod issues;
 mod measure;
 mod mounts;
 mod persist;
+mod persist_scan;
 mod privacy;
 mod query;
 mod query_sort;
+pub mod resume;
+mod resume_restore;
+mod resume_walk;
 pub mod rules;
 pub mod scan;
+mod scan_drive;
+mod scan_worker;
 mod schema;
 mod store_abi;
 mod util;
+mod volume_id;
 mod writer;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
@@ -63,14 +73,23 @@ unsafe impl Send for Cb {}
 
 pub(crate) enum DbMsg {
     Batch(Vec<Entry>),
+    /// One visible entry, including directories, in scan-channel order.
+    Visible(Entry),
+    Note(crate::checkpoint_note::CheckpointNote),
     Folders(Vec<FolderTotal>),
     Root(FolderTotal),
     Finish {
         seal: bool,
+        cancelled: bool,
         unreadable: i64,
         physical_ondisk: u64,
         mount_boundaries: u64,
         slow_dirs: i64,
+        hidden_logical: i64,
+        entries: i64,
+        logical: i64,
+        ondisk: i64,
+        skipped: i64,
         issues: Vec<crate::issues::ScanIssue>,
     },
 }
@@ -81,7 +100,7 @@ type DbOutcome = StoreResult<(Option<SealSummary>, i64)>;
 type DbJoin = JoinHandle<DbOutcome>;
 
 #[derive(Default, Clone, Copy)]
-struct PersistOutcome {
+pub(crate) struct PersistOutcome {
     persisted: i64,
     snapshot_id: u64,
     run_id: i64,
@@ -164,9 +183,17 @@ pub unsafe extern "C" fn diskscan_scan_start(
             } else {
                 o.tail_cap as usize
             },
+            root: PathBuf::from(root),
+            prune_mounts: o.prune_mounts != 0,
+            checkpointed: crate::volume_id::root_identity(std::path::Path::new(root)).is_some(),
         })
     };
 
+    let persist_floor = persist
+        .as_ref()
+        .map(|cfg| cfg.floor_bytes)
+        .unwrap_or(10 << 20);
+    let checkpointed = persist.as_ref().is_some_and(|cfg| cfg.checkpointed);
     let persist_slot = Arc::new(Mutex::new(PersistOutcome::default()));
     let (db_tx, db_join) = match persist {
         Some(cfg) => {
@@ -188,6 +215,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
         rust_entries: Vec::with_capacity(Batch::MAX),
         db_tx,
     }));
+    let scan_floor = persist_floor;
     let scan_opts = ScanOptions {
         root: PathBuf::from(root),
         threads: o.threads.max(1) as usize,
@@ -211,13 +239,59 @@ pub unsafe extern "C" fn diskscan_scan_start(
                 deliver(flight, cb, db_tx, &cancel);
             }
         };
-        let (mut stats, tree) = scan::scan_with_folders(&scan_opts, scan_cancel, scan_skip, emit);
+        let persist_tx = batch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .db_tx
+            .clone();
+        let (mut stats, tree) = if checkpointed {
+            let entry_tx = persist_tx.clone();
+            let note_tx = persist_tx.clone();
+            let batch_inner = Arc::clone(&batch);
+            let ui_cancel = Arc::clone(&scan_cancel);
+            scan::scan_checkpointed(
+                &scan_opts,
+                scan_cancel,
+                scan_skip,
+                scan_floor,
+                None,
+                move |e: &Entry| {
+                    if let Some(tx) = &entry_tx {
+                        let _ = tx.send(DbMsg::Visible(e.clone()));
+                    }
+                    if ui_cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (flight, cb, db_tx, cancel) = {
+                        let mut b = batch_inner.lock().unwrap_or_else(|p| p.into_inner());
+                        b.push(e);
+                        let flight = if b.full() { b.take() } else { None };
+                        (flight, b.cb, None, Arc::clone(&b.cancel))
+                    };
+                    if let Some(flight) = flight {
+                        deliver(flight, cb, db_tx, &cancel);
+                    }
+                },
+                move |note| {
+                    if let Some(tx) = &note_tx {
+                        let _ = tx.send(DbMsg::Note(note));
+                    }
+                },
+            )
+        } else {
+            scan::scan_with_folders(&scan_opts, scan_cancel, scan_skip, emit)
+        };
         let (flight, cb, db_tx, cancel) = {
             let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
             (b.take(), b.cb, b.db_tx.take(), Arc::clone(&b.cancel))
         };
         if let Some(flight) = flight {
-            deliver(flight, cb, db_tx.clone(), &cancel);
+            deliver(
+                flight,
+                cb,
+                if checkpointed { None } else { db_tx.clone() },
+                &cancel,
+            );
         }
         // The final callback may have requested cancellation; re-read the flag.
         if cancel.load(Ordering::Relaxed) {
@@ -225,17 +299,23 @@ pub unsafe extern "C" fn diskscan_scan_start(
             stats.complete = false;
         }
         if let Some(tx) = db_tx {
-            // An unsealed snapshot is discarded, so only a complete scan
-            // stores its folders.
+            // Folder totals are stored at seal. A kept incomplete snapshot
+            // restores them from the checkpoint instead.
             if stats.complete {
                 folders_abi::store_folders(&tree, &tx);
             }
             let _ = tx.send(DbMsg::Finish {
                 seal: stats.complete,
+                cancelled: stats.cancelled,
                 unreadable: stats.unreadable as i64,
                 physical_ondisk: stats.ondisk_deduped,
                 mount_boundaries: stats.mount_boundaries,
                 slow_dirs: stats.slow_dirs as i64,
+                hidden_logical: 0,
+                entries: stats.entries as i64,
+                logical: stats.logical_bytes as i64,
+                ondisk: stats.ondisk_deduped as i64,
+                skipped: stats.skipped_dirs as i64,
                 issues: stats.issues.clone(),
             });
         }
