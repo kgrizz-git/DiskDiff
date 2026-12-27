@@ -298,11 +298,15 @@ fn apply_own_bytes(
         };
         let (logical, ondisk) = own.get(&dir.path).copied().unwrap_or((0, 0));
         tree.set_own(id, logical, ondisk, false);
+        // A live scan marks the folder partial for a withheld file, symlink,
+        // or other entry, including a zero-byte one. A withheld directory
+        // alone does not. Match that rule so a resumed seal agrees.
         let withheld = deltas.iter().any(|delta| {
             delta.path == dir.path
                 && (delta.hidden_logical != 0
                     || delta.hidden_files != 0
-                    || delta.hidden_dirs != 0
+                    || delta.hidden_symlinks != 0
+                    || delta.hidden_others != 0
                     || delta.unreadable_count != 0)
         });
         if dir.state != "completed" || withheld {

@@ -204,7 +204,8 @@ fn write_checkpointed_seeded(
                 buf.push_note(note);
                 buf.commit(store, false)?;
             }
-            DbMsg::Folders(v) => finish.folders = v,
+            // Folder totals arrive in batches of 512. Keep every batch.
+            DbMsg::Folders(v) => finish.folders.extend(v),
             DbMsg::Root(total) => finish.root_total = Some(total),
             DbMsg::Finish { .. } => {
                 finish.take_finish(msg);
