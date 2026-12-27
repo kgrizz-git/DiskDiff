@@ -1,17 +1,36 @@
 //! diskscan-cli: thin CLI head over the same engine the app links.
+//!
+//! Without `--db`, the scan stays the previous in-memory walk. `--db` and
+//! `--container` run the shared persist pipeline. `--resume` requires `--db`
+//! and resumes the matching checkpoint. A running checkpoint is refused and
+//! is not discarded.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use diskscan::resume::{resume_scan_retained, ResumeError};
 use diskscan::scan::{scan, ScanOptions};
 
-const USAGE: &str = "usage: diskscan-cli <root> [--threads N] [--cross-mounts] [--quiet]";
+const USAGE: &str = "usage: diskscan-cli <root> [--threads N] [--cross-mounts] [--quiet] [--db PATH --container ID] [--resume]";
 
-fn parse(args: &[String]) -> Result<(String, usize, bool, bool), String> {
+struct Args {
+    root: String,
+    threads: usize,
+    prune: bool,
+    quiet: bool,
+    db: Option<String>,
+    container: Option<String>,
+    resume: bool,
+}
+
+fn parse(args: &[String]) -> Result<Args, String> {
     let mut root = None;
     let mut threads: usize = 8;
-    let mut stay = true;
+    let mut prune = true;
     let mut quiet = false;
+    let mut db = None;
+    let mut container = None;
+    let mut resume = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -21,17 +40,49 @@ fn parse(args: &[String]) -> Result<(String, usize, bool, bool), String> {
                     .and_then(|v| v.parse().ok())
                     .ok_or_else(|| format!("--threads needs a number\n{USAGE}"))?;
             }
-            "--cross-mounts" => stay = false,
+            "--cross-mounts" => prune = false,
             "--quiet" => quiet = true,
+            "--db" => {
+                db = Some(
+                    it.next()
+                        .cloned()
+                        .ok_or_else(|| format!("--db needs a path\n{USAGE}"))?,
+                );
+            }
+            "--container" => {
+                container = Some(
+                    it.next()
+                        .cloned()
+                        .ok_or_else(|| format!("--container needs an id\n{USAGE}"))?,
+                );
+            }
+            "--resume" => resume = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown flag {other}\n{USAGE}"));
+            }
             other => root = Some(other.to_string()),
         }
     }
     let root = root.ok_or_else(|| USAGE.to_string())?;
-    Ok((root, threads, stay, quiet))
+    if db.is_some() != container.is_some() {
+        return Err(format!("--db and --container are both required\n{USAGE}"));
+    }
+    if resume && db.is_none() {
+        return Err(format!("--resume requires --db\n{USAGE}"));
+    }
+    Ok(Args {
+        root,
+        threads,
+        prune,
+        quiet,
+        db,
+        container,
+        resume,
+    })
 }
 
 fn run(args: &[String]) -> i32 {
-    let (root, threads, stay, quiet) = match parse(args) {
+    let parsed = match parse(args) {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("{msg}");
@@ -39,13 +90,73 @@ fn run(args: &[String]) -> i32 {
         }
     };
     let opts = ScanOptions {
-        root: root.clone().into(),
-        threads,
-        prune_mounts: stay,
+        root: parsed.root.clone().into(),
+        threads: parsed.threads,
+        prune_mounts: parsed.prune,
         slow_threshold_ms: 0,
     };
+    if let (Some(db), Some(container)) = (parsed.db.clone(), parsed.container.clone()) {
+        return run_persist(&parsed, &opts, &db, &container);
+    }
     let stats = scan(&opts, Arc::new(AtomicBool::new(false)), |_e| {});
-    if quiet {
+    report(&parsed, &stats, None)
+}
+
+/// Persist or resume through the shared store pipeline.
+fn run_persist(parsed: &Args, opts: &ScanOptions, db: &str, container: &str) -> i32 {
+    if diskscan::owner_identity_missing() {
+        eprintln!("persist scan did not start: owner identity is unavailable");
+        return 2;
+    }
+    if parsed.resume {
+        return run_resume(parsed, opts, db, container);
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let skip = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    match diskscan::cli_persist(opts, db, container, cancel, skip) {
+        Ok(stats) => report(parsed, &stats, Some(db)),
+        Err(msg) => {
+            eprintln!("{msg}");
+            2
+        }
+    }
+}
+
+fn run_resume(parsed: &Args, opts: &ScanOptions, db: &str, container: &str) -> i32 {
+    let run_id = match diskscan::cli_resume_run(db, &parsed.root, container) {
+        Ok(id) => id,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let skip = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    match resume_scan_retained(
+        std::path::Path::new(db),
+        run_id,
+        opts,
+        10 << 20,
+        2,
+        3,
+        cancel,
+        skip,
+        |_| {},
+    ) {
+        Ok((stats, _)) => report(parsed, &stats, Some(db)),
+        Err(ResumeError::StillRunning) => {
+            eprintln!("resume refused: checkpoint is still running");
+            2
+        }
+        Err(err) => {
+            eprintln!("resume refused: {err:?}");
+            2
+        }
+    }
+}
+
+fn report(parsed: &Args, stats: &diskscan::scan::ScanStats, db: Option<&str>) -> i32 {
+    if parsed.quiet {
         println!("{}", stats.entries);
         if !stats.complete {
             eprintln!(
@@ -56,12 +167,13 @@ fn run(args: &[String]) -> i32 {
         }
         return 0;
     }
-    println!("root={root} entries={} files={} dirs={} symlinks={} other={} logical={} ondisk={} ondisk_deduped={} hardlinks_deduped={} unreadable={} mount_boundaries={} cancelled={} complete={} duration_ms={} first_batch_ms={} entries_100k_ms={}",
-        stats.entries, stats.files, stats.dirs, stats.symlinks, stats.other,
+    println!("root={} entries={} files={} dirs={} symlinks={} other={} logical={} ondisk={} ondisk_deduped={} hardlinks_deduped={} unreadable={} mount_boundaries={} cancelled={} complete={} duration_ms={} first_batch_ms={} entries_100k_ms={}",
+        parsed.root, stats.entries, stats.files, stats.dirs, stats.symlinks, stats.other,
         stats.logical_bytes, stats.ondisk_bytes, stats.ondisk_deduped,
         stats.hardlinks_deduped, stats.unreadable, stats.mount_boundaries,
         stats.cancelled, stats.complete, stats.duration_ms,
         stats.first_batch_ms, stats.entries_100k_ms);
+    let _ = db;
     if stats.complete {
         0
     } else {
@@ -87,7 +199,7 @@ mod tests {
 
     #[test]
     fn parses_flags() {
-        let (root, threads, stay, quiet) = parse(&args(&[
+        let parsed = parse(&args(&[
             "/tmp/x",
             "--threads",
             "3",
@@ -95,10 +207,11 @@ mod tests {
             "--quiet",
         ]))
         .unwrap();
-        assert_eq!(root, "/tmp/x");
-        assert_eq!(threads, 3);
-        assert!(!stay);
-        assert!(quiet);
+        assert_eq!(parsed.root, "/tmp/x");
+        assert_eq!(parsed.threads, 3);
+        assert!(!parsed.prune);
+        assert!(parsed.quiet);
+        assert!(parsed.db.is_none());
     }
 
     #[test]
@@ -106,6 +219,8 @@ mod tests {
         assert!(parse(&args(&[])).is_err());
         assert!(parse(&args(&["/tmp/x", "--threads"])).is_err());
         assert!(parse(&args(&["/tmp/x", "--threads", "z"])).is_err());
+        assert!(parse(&args(&["/tmp/x", "--resume"])).is_err());
+        assert!(parse(&args(&["/tmp/x", "--db", "a.db"])).is_err());
     }
 
     #[test]

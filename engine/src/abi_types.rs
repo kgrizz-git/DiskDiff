@@ -215,7 +215,30 @@ const _: () = {
     assert!(std::mem::offset_of!(DiskQueryOptions, kind_filter) == 64);
     assert!(std::mem::offset_of!(DiskQueryOptions, limit) == 88);
     assert!(std::mem::offset_of!(DiskQueryOptions, exclude_hex) == 96);
+    assert!(std::mem::size_of::<DiskCheckpoint>() == 80);
+    assert!(std::mem::offset_of!(DiskCheckpoint, snapshot_id) == 8);
+    assert!(std::mem::offset_of!(DiskCheckpoint, floor_bytes) == 32);
 };
+
+/// One incomplete checkpoint returned by `diskscan_checkpoint_lookup`.
+/// `incomplete` is 1. `blocked` is 1 when the run is still running.
+/// `status` is 1 cancelled, 2 partial, 3 failed, 4 interrupted, 5 running.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiskCheckpoint {
+    pub run_id: i64,
+    pub snapshot_id: u64,
+    pub blocked: c_int,
+    pub incomplete: c_int,
+    pub status: c_int,
+    pub prune_mounts: c_int,
+    pub floor_bytes: u64,
+    pub entries: u64,
+    pub logical_bytes: u64,
+    pub ondisk_bytes: u64,
+    pub unreadable: u64,
+    pub skipped_dirs: u64,
+}
 
 /// Streamed batch callback. It may be invoked from any scan worker thread
 /// (calls are serialized). Return 0 to continue, non-zero to cancel.

@@ -1,0 +1,363 @@
+//! Read a checkpointed incomplete snapshot without treating it as complete.
+//!
+//! Lookup returns the newest usable checkpoint whose root identity still
+//! matches. The partial-row read and the folder-total read hide other-user
+//! paths and label the result incomplete. Neither read seals the snapshot
+//! or makes `diskscan_query_entries` accept it.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use crate::db::resume_store::StoredDir;
+use crate::db::{CheckpointIdentity, Store, WithheldDelta};
+use crate::entry::{Entry, Kind};
+use crate::folder_totals::{FolderTotal, FolderTree, Seen};
+use crate::privacy::PrivacyMap;
+use crate::util::{home_dir, owner_liveness, OwnerLiveness};
+
+/// One usable incomplete checkpoint.
+pub(crate) struct FoundCheckpoint {
+    pub run_id: i64,
+    pub snapshot_id: i64,
+    pub root: Vec<u8>,
+    pub status: String,
+    pub blocked: bool,
+    pub floor_bytes: u64,
+    pub prune_mounts: bool,
+    pub entries: u64,
+    pub logical_bytes: u64,
+    pub ondisk_bytes: u64,
+    pub unreadable: u64,
+    pub skipped_dirs: u64,
+}
+
+/// Newest usable checkpoint. `root` limits the search to that stored root.
+/// `container` limits the search to that container. A null root returns the
+/// newest checkpoint whose identity still matches.
+pub(crate) fn lookup(
+    db_path: &Path,
+    root: Option<&[u8]>,
+    container: Option<&str>,
+) -> Result<Option<FoundCheckpoint>, ()> {
+    let store = Store::open(db_path).map_err(|_| ())?;
+    let candidates = store.incomplete_checkpoints().map_err(|_| ())?;
+    for candidate in candidates {
+        let Some(found) = usable_match(&store, candidate, root, container)? else {
+            continue;
+        };
+        return Ok(Some(found));
+    }
+    Ok(None)
+}
+
+fn usable_match(
+    store: &Store,
+    candidate: crate::db::IncompleteCheckpoint,
+    root: Option<&[u8]>,
+    container: Option<&str>,
+) -> Result<Option<FoundCheckpoint>, ()> {
+    if container.is_some_and(|want| want != candidate.container_id) {
+        return Ok(None);
+    }
+    if !store.checkpoint_usable(candidate.run_id).map_err(|_| ())? {
+        return Ok(None);
+    }
+    let Some(manifest) = store
+        .checkpoint_manifest(candidate.run_id)
+        .map_err(|_| ())?
+    else {
+        return Ok(None);
+    };
+    if root.is_some_and(|want| want != manifest.root.as_slice()) {
+        return Ok(None);
+    }
+    if manifest.container_id != candidate.container_id {
+        return Ok(None);
+    }
+    if manifest.engine_version != "diskscan 0.1.0" {
+        return Ok(None);
+    }
+    let path = PathBuf::from(OsStr::from_bytes(&manifest.root));
+    let Some((dev, uuid)) = crate::volume_id::root_identity(&path) else {
+        return Ok(None);
+    };
+    if manifest.root_dev != dev || manifest.volume_uuid != uuid {
+        return Ok(None);
+    }
+    let blocked = candidate.status == "running"
+        && owner_liveness(candidate.pid, candidate.started) != OwnerLiveness::Dead;
+    Ok(Some(FoundCheckpoint {
+        run_id: candidate.run_id,
+        snapshot_id: candidate.snapshot_id,
+        root: manifest.root,
+        status: candidate.status,
+        blocked,
+        floor_bytes: manifest.floor_bytes,
+        prune_mounts: manifest.prune_mounts,
+        entries: manifest.counters.entries.max(0) as u64,
+        logical_bytes: manifest.counters.logical.max(0) as u64,
+        ondisk_bytes: manifest.counters.ondisk.max(0) as u64,
+        unreadable: manifest.counters.unreadable.max(0) as u64,
+        skipped_dirs: manifest.counters.skipped.max(0) as u64,
+    }))
+}
+
+/// Visible stored rows for an incomplete checkpoint, with other-user paths removed.
+pub(crate) fn partial_rows(db_path: &Path, run_id: i64) -> Result<Vec<Entry>, i32> {
+    let store = Store::open(db_path).map_err(|_| -3)?;
+    let target = incomplete_target(&store, run_id)?;
+    let manifest = store
+        .checkpoint_manifest(run_id)
+        .map_err(|_| -3)?
+        .ok_or(-4)?;
+    let privacy = PrivacyMap::resolve(&PathBuf::from(OsStr::from_bytes(&manifest.root)));
+    let home = home_dir().as_bytes();
+    let rows = store
+        .snapshot_entries(target)
+        .map_err(|_| -3)?
+        .into_iter()
+        .filter(|entry| !privacy.hide_details(&entry.path, home))
+        .collect();
+    Ok(rows)
+}
+
+/// Folder totals recomputed from the checkpoint, labeled by the caller as incomplete.
+pub(crate) fn partial_folders(
+    db_path: &Path,
+    run_id: i64,
+    limit: usize,
+) -> Result<(Vec<FolderTotal>, usize), i32> {
+    let store = Store::open(db_path).map_err(|_| -3)?;
+    let snapshot_id = incomplete_target(&store, run_id)?;
+    let manifest = store
+        .checkpoint_manifest(run_id)
+        .map_err(|_| -3)?
+        .ok_or(-4)?;
+    let dirs = store.stored_dirs(run_id).map_err(|_| -3)?;
+    let identities = store.stored_identities(run_id).map_err(|_| -3)?;
+    let entries = store.snapshot_entries(snapshot_id).map_err(|_| -3)?;
+    let deltas = store.stored_deltas(run_id).map_err(|_| -3)?;
+    let subfloor = store.stored_subfloor(run_id).map_err(|_| -3)?;
+    let mounts = store.stored_mounts(run_id).map_err(|_| -3)?;
+    let privacy = PrivacyMap::resolve(&PathBuf::from(OsStr::from_bytes(&manifest.root)));
+    let home = home_dir().as_bytes();
+    let mut tree = FolderTree::new(manifest.root.clone());
+    restore_dirs(
+        &mut tree,
+        &manifest.root,
+        &dirs,
+        &mounts,
+        &entries,
+        &privacy,
+        home,
+    );
+    let own = own_bytes(&entries, &subfloor, &identities, manifest.floor_bytes);
+    apply_own(&mut tree, &dirs, &own, &deltas);
+    let mut seen = Seen::default();
+    replay(&mut seen, &tree, &identities);
+    tree.finish(&mut seen);
+    let rows: Vec<FolderTotal> = tree
+        .top_folders(limit)
+        .into_iter()
+        .filter(|folder| !privacy.hide_details(&folder.entry.path, home))
+        .collect();
+    Ok((rows, tree.visible_count()))
+}
+
+fn incomplete_target(store: &Store, run_id: i64) -> Result<i64, i32> {
+    let target = store.resume_target(run_id).map_err(|_| -3)?.ok_or(-4)?;
+    if !store.checkpoint_usable(run_id).map_err(|_| -3)? {
+        return Err(-4);
+    }
+    Ok(target.snapshot_id)
+}
+
+fn restore_dirs(
+    tree: &mut FolderTree,
+    root: &[u8],
+    dirs: &[StoredDir],
+    mounts: &[crate::db::MountRow],
+    entries: &[Entry],
+    privacy: &PrivacyMap,
+    home: &[u8],
+) {
+    let stamps: HashMap<&[u8], &Entry> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Dir)
+        .map(|entry| (entry.path.as_slice(), entry))
+        .collect();
+    let mut ordered = dirs.to_vec();
+    ordered.sort_by_key(|dir| dir.path.len());
+    for dir in ordered {
+        if dir.path == root {
+            continue;
+        }
+        ensure_ancestors(tree, root, &dir.path, &stamps, privacy, home);
+        let parent = tree
+            .id_of(raw_parent(&dir.path))
+            .unwrap_or(FolderTree::ROOT);
+        let mut entry = Entry {
+            path: dir.path.clone(),
+            dev: dir.dev.unwrap_or(0) as u64,
+            ino: dir.ino.unwrap_or(0) as u64,
+            kind: Kind::Dir,
+            ..blank()
+        };
+        if let Some(stored) = stamps.get(dir.path.as_slice()) {
+            entry.birth_ns = stored.birth_ns;
+            entry.mtime_ns = stored.mtime_ns;
+            entry.ctime_ns = stored.ctime_ns;
+            entry.nlink = stored.nlink;
+            entry.dataless = stored.dataless;
+        }
+        let mount = mounts.iter().any(|row| row.path == dir.path);
+        let hidden = privacy.hide_details(&dir.path, home);
+        tree.add_or_reuse(parent, &entry, hidden, mount);
+    }
+}
+
+fn ensure_ancestors(
+    tree: &mut FolderTree,
+    root: &[u8],
+    path: &[u8],
+    stamps: &HashMap<&[u8], &Entry>,
+    privacy: &PrivacyMap,
+    home: &[u8],
+) {
+    let mut parent = raw_parent(path).to_vec();
+    let mut missing = Vec::new();
+    while parent != root && !parent.is_empty() && tree.id_of(&parent).is_none() {
+        missing.push(parent.clone());
+        parent = raw_parent(&parent).to_vec();
+    }
+    for ancestor in missing.into_iter().rev() {
+        let parent_id = tree
+            .id_of(raw_parent(&ancestor))
+            .unwrap_or(FolderTree::ROOT);
+        let mut entry = Entry {
+            path: ancestor.clone(),
+            kind: Kind::Dir,
+            ..blank()
+        };
+        if let Some(stored) = stamps.get(ancestor.as_slice()) {
+            entry.birth_ns = stored.birth_ns;
+            entry.mtime_ns = stored.mtime_ns;
+            entry.ctime_ns = stored.ctime_ns;
+            entry.dev = stored.dev;
+            entry.ino = stored.ino;
+        }
+        let hidden = privacy.hide_details(&ancestor, home);
+        let id = tree.add_or_reuse(parent_id, &entry, hidden, false);
+        tree.mark_partial(id);
+    }
+}
+
+/// Own bytes of every stored directory, including an unfinished directory
+/// whose child rows were flushed before the stop.
+fn own_bytes(
+    entries: &[Entry],
+    subfloor: &[crate::db::SubfloorSum],
+    identities: &[CheckpointIdentity],
+    floor: u64,
+) -> HashMap<Vec<u8>, (u64, u64)> {
+    let mut own = HashMap::new();
+    for entry in entries {
+        if entry.kind == Kind::Dir {
+            continue;
+        }
+        if entry.kind == Kind::File && (entry.nlink > 1 || entry.clone_id != 0) {
+            continue;
+        }
+        let slot = own
+            .entry(raw_parent(&entry.path).to_vec())
+            .or_insert((0, 0));
+        slot.0 += entry.size_logical;
+        slot.1 += entry.size_ondisk;
+    }
+    for sum in subfloor {
+        let slot = own.entry(sum.path.clone()).or_insert((0, 0));
+        slot.0 += sum.logical as u64;
+        slot.1 += sum.ondisk as u64;
+    }
+    let _ = (identities, floor);
+    own
+}
+
+fn apply_own(
+    tree: &mut FolderTree,
+    dirs: &[StoredDir],
+    own: &HashMap<Vec<u8>, (u64, u64)>,
+    deltas: &[WithheldDelta],
+) {
+    for dir in dirs {
+        let Some(id) = tree.id_of(&dir.path) else {
+            continue;
+        };
+        let (logical, ondisk) = own.get(&dir.path).copied().unwrap_or((0, 0));
+        tree.set_own(id, logical, ondisk, false);
+        let withheld = deltas.iter().any(|delta| {
+            delta.path == dir.path
+                && (delta.hidden_logical != 0
+                    || delta.hidden_files != 0
+                    || delta.hidden_symlinks != 0
+                    || delta.hidden_others != 0
+                    || delta.unreadable_count != 0)
+        });
+        if dir.state != "completed" || withheld {
+            tree.mark_partial(id);
+        }
+    }
+}
+
+fn replay(seen: &mut Seen, tree: &FolderTree, identities: &[CheckpointIdentity]) {
+    for id in identities {
+        let entry = Entry {
+            path: id.raw_path.clone().unwrap_or_default(),
+            dev: id.dev as u64,
+            ino: id.ino as u64,
+            clone_id: id.clone_id as u64,
+            kind: Kind::File,
+            nlink: id.nlink as u64,
+            size_logical: id.logical as u64,
+            size_ondisk: id.ondisk as u64,
+            ..blank()
+        };
+        let folder = if id.withheld {
+            None
+        } else {
+            id.ancestor_path
+                .as_deref()
+                .and_then(|path| tree.id_of(path))
+        };
+        seen.replay(&entry, folder, id.scan_first_inode, id.scan_first_clone);
+    }
+}
+
+fn blank() -> Entry {
+    Entry {
+        path: Vec::new(),
+        dev: 0,
+        ino: 0,
+        clone_id: 0,
+        kind: Kind::Other,
+        nlink: 0,
+        size_logical: 0,
+        size_ondisk: 0,
+        birth_ns: 0,
+        mtime_ns: 0,
+        ctime_ns: 0,
+        dataless: false,
+        sparse: false,
+        mount_point: false,
+    }
+}
+
+fn raw_parent(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|b| *b == b'/') {
+        Some(0) => &path[..1],
+        Some(i) => &path[..i],
+        None => &[],
+    }
+}

@@ -122,7 +122,8 @@ int diskscan_scan_start(const DiskOptions *opts, DiskBatchCb cb, void *user,
                         ScanHandle **out_handle);
 /* Ask the scan to skip a subtree (FR-006); takes effect for directories not
  * yet started. Returns 0, -1 on an invalid or missing path, -2 if the path is
- * not a directory. */
+ * not a directory, or -5 if the scan is not allowed to show that path.
+ * A refused path is not recorded. */
 int diskscan_scan_skip(ScanHandle *handle, const char *path);
 /* Request cancellation; safe from another thread. Returns 0, -1 if NULL. */
 int diskscan_scan_cancel(ScanHandle *handle);
@@ -144,6 +145,55 @@ int diskscan_scan_folders_visible(ScanHandle *handle, uint32_t limit,
                                   uint32_t *out_visible);
 /* Release the handle (joins if wait was not called). */
 void diskscan_scan_free(ScanHandle *handle);
+
+/* One incomplete checkpoint. incomplete is 1. blocked is 1 while the run is
+ * still running, including an unknown owner. status: 1 cancelled, 2 partial,
+ * 3 failed, 4 interrupted, 5 running. */
+typedef struct {
+    int64_t run_id;
+    uint64_t snapshot_id;
+    int32_t blocked;
+    int32_t incomplete;
+    int32_t status;
+    int32_t prune_mounts;
+    uint64_t floor_bytes;
+    uint64_t entries;
+    uint64_t logical_bytes;
+    uint64_t ondisk_bytes;
+    uint64_t unreadable;
+    uint64_t skipped_dirs;
+} DiskCheckpoint;
+
+/* Newest usable incomplete checkpoint. root NULL selects the newest match.
+ * out_root receives the checkpoint root. 0 found, -1 bad args, -2 non-UTF-8,
+ * -3 store error, -6 none. Does not start a scan or change the checkpoint. */
+int diskscan_checkpoint_lookup(const char *db_path, const char *root,
+                               DiskCheckpoint *out, char *out_root,
+                               size_t root_cap);
+/* Stored rows of an incomplete checkpoint. Other-user paths are omitted.
+ * out_incomplete is set to 1. Does not make the snapshot queryable.
+ * 0 ok, -1 bad args or callback abort, -2 non-UTF-8, -3 store error,
+ * -4 not a usable incomplete checkpoint. */
+int diskscan_checkpoint_entries(const char *db_path, int64_t run_id,
+                                DiskBatchCb cb, void *user, uint64_t *out_total,
+                                int32_t *out_incomplete);
+/* Recomputed folder totals for an incomplete checkpoint. Other-user folders
+ * are omitted. out_incomplete is set to 1. out_visible may be NULL.
+ * Same return codes as diskscan_checkpoint_entries. */
+int diskscan_checkpoint_folders(const char *db_path, int64_t run_id,
+                                uint32_t limit, DiskBatchCb cb, void *user,
+                                uint32_t *out_visible, int32_t *out_incomplete);
+/* Resume a checkpoint on its own thread. The handle uses the same wait,
+ * cancel, skip, and free calls as diskscan_scan_start. A running run,
+ * including an unknown owner, is refused and is not discarded.
+ * 0 started, -1 bad args, -2 non-UTF-8, -3 store error, -4 owner identity
+ * unavailable, -5 refused. */
+int diskscan_resume_start(const DiskOptions *opts, int64_t run_id,
+                          DiskBatchCb cb, void *user, ScanHandle **out_handle);
+/* Discard a running checkpoint whose owner is not alive. Refused while the
+ * owner is alive, and refused after seal or finish. 0 discarded, -1 bad
+ * args, -2 non-UTF-8, -3 store error, -4 refused. */
+int diskscan_checkpoint_discard(const char *db_path, int64_t run_id);
 
 const char *diskscan_version(void);
 
@@ -229,6 +279,9 @@ DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, kind_filter) == 64, "DiskQuery
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, limit) == 88, "DiskQueryOptions.limit offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskQueryOptions, exclude_hex) == 96, "DiskQueryOptions.exclude offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskOptions) == 48, "DiskOptions layout drift");
+DISKSCAN_STATIC_ASSERT(sizeof(DiskCheckpoint) == 80, "DiskCheckpoint layout drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskCheckpoint, snapshot_id) == 8, "DiskCheckpoint.snapshot offset drift");
+DISKSCAN_STATIC_ASSERT(offsetof(DiskCheckpoint, floor_bytes) == 32, "DiskCheckpoint.floor offset drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, folder_size) == 13, "DiskEntry.folder_size offset drift");
 DISKSCAN_STATIC_ASSERT(sizeof(DiskMeasure) == 32, "DiskMeasure layout drift");
 DISKSCAN_STATIC_ASSERT(offsetof(DiskEntry, dev) == 16, "DiskEntry.dev offset drift");

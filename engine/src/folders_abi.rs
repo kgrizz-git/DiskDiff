@@ -26,7 +26,7 @@ pub(crate) fn store_folders(tree: &FolderTree, tx: &SyncSender<DbMsg>) {
 }
 
 /// Deliver rows through `cb`. Returns false if the callback asked to stop.
-fn deliver(rows: &[FolderTotal], cb: DiskBatchCb, user: *mut c_void) -> bool {
+pub(crate) fn deliver(rows: &[FolderTotal], cb: DiskBatchCb, user: *mut c_void) -> bool {
     for chunk in rows.chunks(BATCH) {
         // Keep NUL-terminated copies alive for the duration of the call.
         let paths: Vec<Vec<u8>> = chunk

@@ -39,6 +39,9 @@ pub enum ResumeError {
 }
 
 /// Resume `run_id` and stream visible entries to `emit`.
+///
+/// Retention uses the same defaults as a scan whose caller left the keep
+/// counts at zero.
 pub fn resume_scan<F>(
     db_path: &Path,
     run_id: i64,
@@ -46,11 +49,32 @@ pub fn resume_scan<F>(
     floor_bytes: u64,
     cancel: Arc<AtomicBool>,
     skip: Arc<Mutex<HashSet<PathBuf>>>,
+    emit: F,
+) -> Result<(ScanStats, FolderTree), ResumeError>
+where
+    F: FnMut(&Entry) + Send + 'static,
+{
+    resume_scan_retained(db_path, run_id, opts, floor_bytes, 2, 3, cancel, skip, emit)
+}
+
+/// Resume with the caller's snapshot retention. `full_keep` and `tail_cap`
+/// of zero keep the store defaults of 2 and 3.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_scan_retained<F>(
+    db_path: &Path,
+    run_id: i64,
+    opts: &ScanOptions,
+    floor_bytes: u64,
+    full_keep: usize,
+    tail_cap: usize,
+    cancel: Arc<AtomicBool>,
+    skip: Arc<Mutex<HashSet<PathBuf>>>,
     mut emit: F,
 ) -> Result<(ScanStats, FolderTree), ResumeError>
 where
     F: FnMut(&Entry) + Send + 'static,
 {
+    resume_precheck(db_path, run_id, opts, floor_bytes)?;
     let Some((pid, started)) = current_process_identity() else {
         return Err(ResumeError::IdentityUnavailable);
     };
@@ -153,8 +177,8 @@ where
         db_path: db_path.to_path_buf(),
         container_id: target.container_id,
         floor_bytes,
-        full_keep: 2,
-        tail_cap: 3,
+        full_keep: if full_keep == 0 { 2 } else { full_keep },
+        tail_cap: if tail_cap == 0 { 3 } else { tail_cap },
         root: opts.root.clone(),
         prune_mounts: opts.prune_mounts,
         checkpointed: true,
@@ -204,6 +228,8 @@ where
     Ok((stats, tree))
 }
 
+pub use crate::resume_check::resume_precheck;
+
 fn kept_paths(store: &Store, run_id: i64) -> Result<Vec<Vec<u8>>, ResumeError> {
     Ok(store
         .stored_dirs(run_id)
@@ -214,7 +240,7 @@ fn kept_paths(store: &Store, run_id: i64) -> Result<Vec<Vec<u8>>, ResumeError> {
         .collect())
 }
 
-fn mounts_ok(
+pub(crate) fn mounts_ok(
     store: &Store,
     run_id: i64,
     opts: &ScanOptions,
