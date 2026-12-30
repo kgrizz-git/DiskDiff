@@ -3,6 +3,23 @@ import SwiftUI
 import XCTest
 
 final class ViewTests: XCTestCase {
+    private var storeDir: URL?
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffViewStore-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        storeDir = dir
+        ScanModel.storeOverride = dir.appendingPathComponent("index.db")
+    }
+
+    override func tearDown() {
+        ScanModel.storeOverride = nil
+        if let storeDir { try? FileManager.default.removeItem(at: storeDir) }
+        super.tearDown()
+    }
+
     func testContentViewBuildsAndLaysOut() {
         let host = NSHostingView(rootView: ContentView())
         host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)

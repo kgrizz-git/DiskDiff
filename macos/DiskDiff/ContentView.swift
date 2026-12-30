@@ -1,3 +1,4 @@
+import AppKit
 import DiskScan
 import SwiftUI
 
@@ -52,6 +53,8 @@ struct ContentView: View {
     private var showsIncompleteBanner: Bool {
         guard model.hasScanned, !model.running else { return false }
         return model.status == "partial" || model.status == "cancelled"
+            || model.status == "failed" || model.status == "incomplete"
+            || model.status == "interrupted" || model.status == "checkpoint blocked"
             || model.status.hasPrefix("wait failed")
             || model.status.hasPrefix("store error")
             || model.unreadable > 0 || model.skippedDirs > 0
@@ -80,8 +83,9 @@ struct ContentView: View {
         HStack(spacing: 8) {
             TextField("Folder to scan", text: $folder)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit { model.showCheckpoint(for: folder) }
             Button("Choose…") { chooseFolder() }
-            Button(model.running ? "Cancel" : "Scan") {
+            Button(model.running ? "Cancel" : (model.canResume ? "New scan" : "Scan")) {
                 if model.running {
                     model.cancel()
                 } else {
@@ -89,7 +93,36 @@ struct ContentView: View {
                 }
             }
             .keyboardShortcut(.defaultAction)
+            // Only the blocked checkpoint's own folder is refused.
+            .disabled(!model.running && model.checkpointBlocked && folder == model.scanRoot)
+            if model.canResume && !model.running {
+                Button("Resume") { model.resume() }
+            }
+            if model.checkpointBlocked && !model.running {
+                Button("Discard checkpoint") { model.discardBlockedCheckpoint() }
+            }
         }
+        .task {
+            model.confirmDiscard = { root in
+                Self.confirmDiscard(root: root)
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                model.restoreLatestCheckpoint { continuation.resume() }
+            }
+            if model.hasScanned, !model.scanRoot.isEmpty {
+                folder = model.scanRoot
+            }
+        }
+    }
+
+    /// Ask before discarding a checkpoint whose owner cannot be proven dead.
+    static func confirmDiscard(root: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Discard the incomplete scan?"
+        alert.informativeText = "The partial result for \(root) will be removed."
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private var whatsNew: some View {

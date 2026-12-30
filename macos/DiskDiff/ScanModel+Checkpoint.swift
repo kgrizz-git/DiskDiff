@@ -1,0 +1,313 @@
+import DiskScan
+import Foundation
+
+/// One usable incomplete checkpoint returned by the engine.
+struct RestoredCheckpoint {
+    var runId: Int64
+    var root: String
+    var blocked: Bool
+    var status: Int32
+    var floorBytes: UInt64
+    var pruneMounts: Bool
+    var entries: UInt64
+    var logical: UInt64
+    var ondisk: UInt64
+    var unreadable: UInt64
+    var skipped: UInt64
+}
+
+/// A checkpoint with its stored rows and recomputed folder totals.
+struct LoadedCheckpoint {
+    var found: RestoredCheckpoint
+    var rows: [EntryRow]
+    var folders: [EntryRow]
+    var visibleFolders: Int
+}
+
+extension ScanModel {
+    /// Restore the newest usable checkpoint, even when the folder field still
+    /// shows the default home directory. Does not enable the saved-query path.
+    func restoreLatestCheckpoint(completion: (() -> Void)? = nil) {
+        guard !running, !hasScanned else {
+            completion?()
+            return
+        }
+        loadCheckpointInBackground(root: nil, keeping: nil, completion: completion)
+    }
+
+    /// Show the checkpoint for a root the user chose. `keeping` preserves a
+    /// message about why a scan of that root did not start.
+    func showCheckpoint(
+        for root: String, keeping message: String? = nil, completion: (() -> Void)? = nil
+    ) {
+        guard !running, !root.isEmpty else {
+            completion?()
+            return
+        }
+        loadCheckpointInBackground(root: root, keeping: message, completion: completion)
+    }
+
+    /// Read off the main thread. The result is dropped if a scan or a newer
+    /// load replaced what is on screen in the meantime.
+    private func loadCheckpointInBackground(
+        root: String?, keeping message: String?, completion: (() -> Void)?
+    ) {
+        checkpointLoad += 1
+        let token = checkpointLoad
+        let store = Self.storeURL.path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let loaded = Self.loadCheckpoint(store: store, root: root)
+            let unreadable = loaded == nil
+                && Self.lookupCheckpoint(store: store, root: root) != nil
+            DispatchQueue.main.async {
+                defer { completion?() }
+                guard let self, self.checkpointLoad == token, !self.running else { return }
+                if let loaded {
+                    self.applyRestoredCheckpoint(loaded)
+                    if let message { self.status = message }
+                } else if unreadable {
+                    self.status = "Checkpoint could not be read"
+                }
+            }
+        }
+    }
+
+    /// Resume the restored checkpoint. Completed rows already on screen stay.
+    func resume(onFinish: (() -> Void)? = nil) {
+        guard canResume, !checkpointBlocked, !running, !isTrashing, checkpointRunId > 0 else {
+            onFinish?()
+            return
+        }
+        let root = scanRoot
+        cancelRequested = false
+        running = true
+        status = "checking Time Machine destinations…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            Self.refreshTimeMachineDestinations(force: true)
+            let reason = Self.timeMachineReason(for: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let reason {
+                    self.running = false
+                    self.refreshCheckpointOffer()
+                    self.status = "Not scanned: \(reason) (FR-052)"
+                    onFinish?()
+                    return
+                }
+                if self.cancelRequested {
+                    self.cancelRequested = false
+                    self.running = false
+                    self.refreshCheckpointOffer()
+                    self.status = "cancelled"
+                    onFinish?()
+                    return
+                }
+                self.beginResumeScan(root: root, onFinish: onFinish)
+            }
+        }
+    }
+
+    /// Start the engine resume after the Time Machine preflight.
+    private func beginResumeScan(root: String, onFinish: (() -> Void)?) {
+        restoredIDs = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        status = "resuming \(root)"
+        canResume = false
+
+        let context = CallbackContext(model: self, root: root)
+        callbackContext = context
+        let user = Unmanaged.passUnretained(context).toOpaque()
+        var scanHandle: OpaquePointer?
+        let result = beginResume(root: root, runId: checkpointRunId, user: user, handle: &scanHandle)
+        guard result == 0, let scanHandle else {
+            running = false
+            restoredIDs = []
+            refreshCheckpointOffer()
+            status = result == -4
+                ? "Resume did not start: owner identity is unavailable"
+                : "resume refused rc=\(result)"
+            onFinish?()
+            return
+        }
+        watchScan(scanHandle, root: root, onFinish: onFinish)
+    }
+
+    /// Remove restored rows that a resumed listing has sent again, so the new
+    /// values replace them. Returns how many were removed.
+    func dropReplacedRows(_ batch: [EntryRow]) -> Int {
+        guard !restoredIDs.isEmpty else { return 0 }
+        let replaced = restoredIDs.intersection(batch.map(\.id))
+        guard !replaced.isEmpty else { return 0 }
+        restoredIDs.subtract(replaced)
+        rows.removeAll { replaced.contains($0.id) }
+        recentRows.removeAll { replaced.contains($0.id) }
+        return replaced.count
+    }
+
+    /// Discard a blocked running checkpoint after the caller confirms.
+    func discardBlockedCheckpoint() {
+        guard checkpointBlocked, checkpointRunId > 0, confirmDiscard?(scanRoot) == true else { return }
+        let store = Self.storeURL.path
+        let runId = checkpointRunId
+        let result = store.withCString { diskscan_checkpoint_discard($0, runId) }
+        if result == 0 {
+            resetState()
+            scanRoot = ""
+            status = "idle"
+            return
+        }
+        status = "Discard refused: the checkpoint owner is still running"
+    }
+
+    /// After a scan ends, offer Resume when a finished checkpoint remains.
+    func refreshCheckpointOffer() {
+        canResume = false
+        checkpointBlocked = false
+        guard lastComplete == false, !scanRoot.isEmpty, let found = Self.lookupCheckpoint(
+            store: Self.storeURL.path,
+            root: scanRoot
+        ) else {
+            return
+        }
+        checkpointRunId = found.runId
+        checkpointFloor = found.floorBytes == 0 ? 10 << 20 : found.floorBytes
+        checkpointPrune = found.pruneMounts
+        checkpointBlocked = found.blocked
+        canResume = !found.blocked
+        if found.blocked {
+            status = "checkpoint blocked"
+        } else if found.status == 3 || status.hasPrefix("store error") {
+            status = "failed"
+        } else if found.status == 4 {
+            status = "interrupted"
+        }
+        persisted = 0
+        snapshotId = 0
+        lastComplete = false
+    }
+
+    private func applyRestoredCheckpoint(_ loaded: LoadedCheckpoint) {
+        let found = loaded.found
+        let rows = loaded.rows
+        resetState()
+        scanRoot = found.root
+        hasScanned = true
+        scannedAt = Date()
+        // Keep the same file caps a live scan uses. Folder rows come from the
+        // incomplete folder-totals read, which already carries descendant sizes.
+        let filesOnly = rows.filter { !$0.isDir }
+        self.rows = Array(filesOnly.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(Self.rowCap))
+        recentRows = Array(filesOnly.sorted { $0.createdStamp > $1.createdStamp }.prefix(Self.rowCap))
+        entries = found.entries
+        logical = found.logical
+        ondisk = found.ondisk
+        unreadable = found.unreadable
+        skippedDirs = found.skipped
+        files = UInt64(filesOnly.filter { $0.kind == 0 }.count)
+        dirs = UInt64(rows.filter(\.isDir).count)
+        applyFolderTotals(loaded.folders, visible: loaded.visibleFolders)
+        runId = found.runId
+        persisted = 0
+        snapshotId = 0
+        lastComplete = false
+        checkpointRunId = found.runId
+        checkpointFloor = found.floorBytes == 0 ? 10 << 20 : found.floorBytes
+        checkpointPrune = found.pruneMounts
+        checkpointBlocked = found.blocked
+        canResume = !found.blocked
+        status = found.blocked ? "checkpoint blocked" : "incomplete"
+        loadIssues()
+    }
+
+    private func beginResume(
+        root: String, runId: Int64, user: UnsafeMutableRawPointer, handle: inout OpaquePointer?
+    ) -> Int32 {
+        var opts = DiskOptions(
+            root: nil, threads: 8, prune_mounts: checkpointPrune ? 1 : 0, db_path: nil,
+            container_id: nil, floor_bytes: checkpointFloor, full_keep: 2, tail_cap: 3
+        )
+        let container = Self.containerId(for: root)
+        let store = Self.storeURL.path
+        return root.withCString { rootC in
+            container.withCString { containerC in
+                store.withCString { storeC in
+                    opts.root = rootC
+                    opts.container_id = containerC
+                    opts.db_path = storeC
+                    return diskscan_resume_start(&opts, runId, batchTrampoline, user, &handle)
+                }
+            }
+        }
+    }
+
+    /// Lookup plus the incomplete row and folder reads. Nil when any read fails.
+    static func loadCheckpoint(store: String, root: String?) -> LoadedCheckpoint? {
+        guard let found = lookupCheckpoint(store: store, root: root),
+              let rows = checkpointRows(store: store, runId: found.runId, root: found.root),
+              let folders = checkpointFolders(store: store, runId: found.runId, root: found.root)
+        else { return nil }
+        return LoadedCheckpoint(
+            found: found, rows: rows, folders: folders.rows, visibleFolders: folders.visible
+        )
+    }
+
+    static func lookupCheckpoint(store: String, root: String?) -> RestoredCheckpoint? {
+        var found = DiskCheckpoint()
+        var rootBuffer = [CChar](repeating: 0, count: 4096)
+        let result: Int32 = store.withCString { storeC in
+            if let root {
+                return root.withCString { rootC in
+                    diskscan_checkpoint_lookup(
+                        storeC, rootC, &found, &rootBuffer, rootBuffer.count
+                    )
+                }
+            }
+            return diskscan_checkpoint_lookup(storeC, nil, &found, &rootBuffer, rootBuffer.count)
+        }
+        guard result == 0 else { return nil }
+        let restoredRoot = String(cString: rootBuffer)
+        guard !restoredRoot.isEmpty else { return nil }
+        return RestoredCheckpoint(
+            runId: found.run_id,
+            root: restoredRoot,
+            blocked: found.blocked != 0,
+            status: found.status,
+            floorBytes: found.floor_bytes,
+            pruneMounts: found.prune_mounts != 0,
+            entries: found.entries,
+            logical: found.logical_bytes,
+            ondisk: found.ondisk_bytes,
+            unreadable: found.unreadable,
+            skipped: found.skipped_dirs
+        )
+    }
+
+    static func checkpointRows(store: String, runId: Int64, root: String) -> [EntryRow]? {
+        let collector = QueryCollector(root: root)
+        let user = Unmanaged.passUnretained(collector).toOpaque()
+        var total: UInt64 = 0
+        var incomplete: Int32 = 0
+        let result = store.withCString { storeC in
+            diskscan_checkpoint_entries(
+                storeC, runId, queryTrampoline, user, &total, &incomplete
+            )
+        }
+        guard result == 0, incomplete == 1 else { return nil }
+        return collector.rows
+    }
+
+    static func checkpointFolders(
+        store: String, runId: Int64, root: String
+    ) -> (rows: [EntryRow], visible: Int)? {
+        let collector = QueryCollector(root: root)
+        let user = Unmanaged.passUnretained(collector).toOpaque()
+        var visible: UInt32 = 0
+        var incomplete: Int32 = 0
+        let result = store.withCString { storeC in
+            diskscan_checkpoint_folders(
+                storeC, runId, UInt32(rowCap), queryTrampoline, user, &visible, &incomplete
+            )
+        }
+        guard result == 0, incomplete == 1 else { return nil }
+        return (collector.rows, Int(visible))
+    }
+}

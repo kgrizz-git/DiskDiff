@@ -221,6 +221,7 @@ extension ContentView {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             folder = url.path
+            model.showCheckpoint(for: folder)
         }
     }
 }
