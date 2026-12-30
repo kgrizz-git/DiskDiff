@@ -35,7 +35,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         buf.push(0);
     }
     buf.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in buf.chunks_exact(BLOCK) {
+    for chunk in buf.as_chunks::<BLOCK>().0 {
         let mut w = [0u32; 64];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             let b = i * 4;
