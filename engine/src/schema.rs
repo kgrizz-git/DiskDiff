@@ -132,6 +132,11 @@ alter table entries add column folder_partial integer;
 pub const SCHEMA_V8: &str = r#"
 alter table scan_issues add column raw_path blob;
 
+-- Seal writes folder totals and skips stored issues by raw path, once per
+-- folder. Without these both are quadratic.
+create index entries_dir_raw on entries(snapshot_id, raw_path) where kind='dir';
+create index scan_issues_raw on scan_issues(run_id, raw_path);
+
 create table checkpoint_meta(
   run_id integer primary key,
   version integer not null,

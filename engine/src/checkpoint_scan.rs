@@ -27,7 +27,10 @@ struct DirState {
     listing_done: bool,
     subtree_done: bool,
     skipped: bool,
-    children: Vec<Vec<u8>>,
+    /// Child directories whose subtree has not finished.
+    open: usize,
+    /// Visible mount points listed here, stored when this directory is.
+    mounts: Vec<MountRow>,
     dev: u64,
     ino: u64,
     delta: WithheldDelta,
@@ -61,7 +64,8 @@ impl CheckpointScan {
                 listing_done: false,
                 subtree_done: false,
                 skipped: false,
-                children: Vec::new(),
+                open: 0,
+                mounts: Vec::new(),
                 dev: 0,
                 ino: 0,
                 delta: empty_delta(&root),
@@ -93,7 +97,7 @@ impl CheckpointScan {
     ) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(parent_state) = inner.dirs.get_mut(parent) {
-            parent_state.children.push(path.to_vec());
+            parent_state.open += 1;
         }
         inner.dirs.insert(
             path.to_vec(),
@@ -103,7 +107,8 @@ impl CheckpointScan {
                 listing_done: false,
                 subtree_done: false,
                 skipped: false,
-                children: Vec::new(),
+                open: 0,
+                mounts: Vec::new(),
                 dev,
                 ino,
                 delta: empty_delta(path),
@@ -137,11 +142,14 @@ impl CheckpointScan {
         let (dev, ino) = mount_identity(&entry.path).unwrap_or((entry.dev, entry.ino));
         self.discover_dir(parent, &entry.path, dev, ino, hidden);
         if !hidden {
-            self.send(CheckpointNote::Mount(MountRow {
-                path: entry.path.clone(),
-                dev: dev as i64,
-                ino: ino as i64,
-            }));
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = inner.dirs.get_mut(parent) {
+                state.mounts.push(MountRow {
+                    path: entry.path.clone(),
+                    dev: dev as i64,
+                    ino: ino as i64,
+                });
+            }
         }
         self.note_mount_count(parent, hidden);
         self.finish_subtree(&entry.path);
@@ -196,72 +204,68 @@ impl CheckpointScan {
     }
 
     fn finish_subtree(&self, path: &[u8]) {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = inner.dirs.get_mut(path) {
-            state.listing_done = true;
-            state.subtree_done = true;
-        }
-        let parent = inner.dirs.get(path).and_then(|s| s.parent.clone());
-        drop(inner);
+        let parent = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = inner.dirs.get_mut(path) {
+                state.listing_done = true;
+            }
+            close_subtree(&mut inner, path)
+        };
         if let Some(parent) = parent {
             self.try_finish(&parent);
         }
     }
 
     fn try_finish(&self, path: &[u8]) {
-        let emit = {
+        let parent = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let ready = inner.dirs.get(path).is_some_and(|state| {
-                state.listing_done
-                    && !state.subtree_done
-                    && state.children.iter().all(|child| {
-                        inner
-                            .dirs
-                            .get(child)
-                            .is_some_and(|c| c.subtree_done || c.skipped)
-                    })
-            });
+            let ready = inner
+                .dirs
+                .get(path)
+                .is_some_and(|s| s.listing_done && !s.subtree_done && s.open == 0);
             if !ready {
                 return;
             }
-            let root = inner.root.clone();
-            let state = inner.dirs.get_mut(path).unwrap();
-            state.subtree_done = true;
-            let hidden = state.hidden;
-            let skipped = state.skipped;
-            let dev = state.dev;
-            let ino = state.ino;
-            let delta = state.delta.clone();
-            let withheld = state.withheld_dirs.clone();
-            let sub = (state.sub_logical, state.sub_ondisk);
-            let parent = state.parent.clone();
-            (
-                root, hidden, skipped, dev, ino, delta, withheld, sub, parent,
-            )
-        };
-        let (root, hidden, skipped, dev, ino, delta, withheld, sub, parent) = emit;
-        if !hidden && !skipped {
-            if path == root.as_slice() {
-                self.send(CheckpointNote::RootListed);
-            } else {
-                self.send(CheckpointNote::Dir(DirNote {
+            let parent = close_subtree(&mut inner, path);
+            let is_root = path == inner.root.as_slice();
+            let Some(state) = inner.dirs.get_mut(path) else {
+                return;
+            };
+            let mut notes = Vec::new();
+            if !state.hidden && !state.skipped {
+                notes.push(if is_root {
+                    CheckpointNote::RootListed
+                } else {
+                    CheckpointNote::Dir(DirNote {
+                        path: path.to_vec(),
+                        dev: Some(state.dev as i64),
+                        ino: Some(state.ino as i64),
+                        state: "completed".into(),
+                    })
+                });
+                notes.push(CheckpointNote::Withheld(state.delta.clone()));
+                notes.push(CheckpointNote::WithheldCheck {
+                    dir_path: path.to_vec(),
+                    dirs: std::mem::take(&mut state.withheld_dirs),
+                });
+                notes.push(CheckpointNote::Subfloor {
                     path: path.to_vec(),
-                    dev: Some(dev as i64),
-                    ino: Some(ino as i64),
-                    state: "completed".into(),
-                }));
+                    logical: state.sub_logical,
+                    ondisk: state.sub_ondisk,
+                });
+                notes.extend(
+                    std::mem::take(&mut state.mounts)
+                        .into_iter()
+                        .map(CheckpointNote::Mount),
+                );
             }
-            self.send(CheckpointNote::Withheld(delta));
-            self.send(CheckpointNote::WithheldCheck {
-                dir_path: path.to_vec(),
-                dirs: withheld,
-            });
-            self.send(CheckpointNote::Subfloor {
-                path: path.to_vec(),
-                logical: sub.0,
-                ondisk: sub.1,
-            });
-        }
+            // Queued under the lock: a parent cannot become ready until this
+            // child is closed, so its completion is queued after this one.
+            if !notes.is_empty() {
+                self.send(CheckpointNote::Batch(notes));
+            }
+            parent
+        };
         if let Some(parent) = parent {
             self.try_finish(&parent);
         }
@@ -388,6 +392,8 @@ impl CheckpointScan {
             .chain(resume.skipped.iter())
             .cloned()
             .collect();
+        // Kept directories are never re-listed, so their parents do not wait
+        // for them.
         for path in &kept {
             let parent = raw_parent(path).map(|p| p.to_vec());
             inner.dirs.entry(path.clone()).or_insert(DirState {
@@ -396,7 +402,8 @@ impl CheckpointScan {
                 listing_done: true,
                 subtree_done: true,
                 skipped: resume.skipped.contains(path),
-                children: Vec::new(),
+                open: 0,
+                mounts: Vec::new(),
                 dev: 0,
                 ino: 0,
                 delta: empty_delta(path),
@@ -404,18 +411,6 @@ impl CheckpointScan {
                 sub_logical: 0,
                 sub_ondisk: 0,
             });
-        }
-        // Attach children only after every kept directory exists. A hash-set
-        // walk can otherwise see a child before its parent.
-        for path in kept {
-            let Some(parent) = raw_parent(&path).map(|p| p.to_vec()) else {
-                continue;
-            };
-            if let Some(state) = inner.dirs.get_mut(&parent) {
-                if !state.children.iter().any(|child| child == &path) {
-                    state.children.push(path);
-                }
-            }
         }
     }
 
@@ -427,6 +422,20 @@ impl CheckpointScan {
             state.ino = ino;
         }
     }
+}
+
+/// Mark one subtree finished and return its parent. The parent stops waiting
+/// for this child once.
+fn close_subtree(inner: &mut Inner, path: &[u8]) -> Option<Vec<u8>> {
+    let state = inner.dirs.get_mut(path)?;
+    let parent = state.parent.clone();
+    if !state.subtree_done {
+        state.subtree_done = true;
+        if let Some(parent_state) = parent.as_ref().and_then(|p| inner.dirs.get_mut(p)) {
+            parent_state.open = parent_state.open.saturating_sub(1);
+        }
+    }
+    parent
 }
 
 fn visible_owner(inner: &Inner, path: &[u8]) -> Option<Vec<u8>> {

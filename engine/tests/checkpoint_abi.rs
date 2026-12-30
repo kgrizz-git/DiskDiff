@@ -358,3 +358,58 @@ fn cli_without_db_stays_in_memory() {
     assert!(!dir.join("index.sqlite3").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_second_start_of_a_running_container_is_refused() {
+    let dir = scratch("second");
+    let root = dir.join("tree");
+    fs::create_dir(&root).unwrap();
+    for i in 0..800 {
+        fs::write(root.join(format!("f{i}")), b"x").unwrap();
+    }
+    let db = dir.join("index.sqlite3");
+    let root_c = CString::new(root.to_str().unwrap()).unwrap();
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let container = CString::new("ckpt").unwrap();
+    let opts = DiskOptions {
+        root: root_c.as_ptr(),
+        threads: 2,
+        prune_mounts: 1,
+        db_path: db_c.as_ptr(),
+        container_id: container.as_ptr(),
+        floor_bytes: 0,
+        full_keep: 0,
+        tail_cap: 0,
+    };
+    let release = Arc::new(AtomicBool::new(false));
+    let user = Arc::as_ptr(&release) as *mut c_void;
+    let mut first = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { diskscan_scan_start(&opts, Some(hold_batch), user, &mut first) },
+        0
+    );
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        let running: i64 = rusqlite::Connection::open(&db)
+            .and_then(|c| {
+                c.query_row(
+                    "select count(*) from scan_runs where status='running'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap_or(0);
+        if running == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut second = std::ptr::null_mut();
+    let refused = unsafe { diskscan_scan_start(&opts, Some(hold_batch), user, &mut second) };
+    release.store(true, Ordering::SeqCst);
+    let mut stats = DiskStats::default();
+    assert_eq!(unsafe { diskscan_scan_wait(first, &mut stats) }, 0);
+    unsafe { diskscan_scan_free(first) };
+    assert_eq!(refused, -5);
+    assert!(second.is_null());
+}

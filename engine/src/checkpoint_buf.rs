@@ -66,6 +66,9 @@ pub(crate) struct CheckpointBuf {
     /// note can arrive after its entry has already been committed.
     writer_flags: HashMap<Vec<u8>, (bool, bool)>,
     counters: CheckpointCounters,
+    /// Highest identity sequence stored before this walk. The walk numbers
+    /// from one, so its rows are offset past the earlier ones.
+    seq_base: i64,
     last_commit: Instant,
     wrote: bool,
 }
@@ -92,6 +95,7 @@ impl CheckpointBuf {
             pending_identity: HashMap::new(),
             writer_flags: HashMap::new(),
             counters: CheckpointCounters::default(),
+            seq_base: 0,
             last_commit: Instant::now(),
             wrote: false,
         }
@@ -122,7 +126,15 @@ impl CheckpointBuf {
     pub(crate) fn push_note(&mut self, note: CheckpointNote) {
         match note {
             CheckpointNote::Dir(dir) => self.push_dir(dir),
+            // Applied before the next commit check, so one transaction holds
+            // a completion mark and everything that depends on it.
+            CheckpointNote::Batch(notes) => {
+                for note in notes {
+                    self.push_note(note);
+                }
+            }
             CheckpointNote::Identity(mut id) => {
+                id.seq += self.seq_base;
                 if let Some(path) = id.raw_path.clone() {
                     if let Some((inode, clone)) = self.writer_flags.get(&path).copied() {
                         id.writer_first_inode = inode;
@@ -359,13 +371,15 @@ impl CheckpointBuf {
         self.counters.hidden_logical
     }
 
-    /// Hidden logical bytes already stored in surviving withheld deltas.
-    pub(crate) fn seed_hidden(&mut self, hidden_logical: i64) {
-        self.counters.hidden_logical = hidden_logical;
+    /// Start from the totals resume rebuilt, so a crash before finish does
+    /// not leave the manifest holding only what this walk saw.
+    pub(crate) fn seed_counters(&mut self, counters: CheckpointCounters) {
+        self.counters = counters;
     }
 
     /// Seed writer-order dedupe from identity rows that survived resume.
     pub(crate) fn seed_writer(&mut self, identities: &[CheckpointIdentity]) {
+        self.seq_base = identities.iter().map(|id| id.seq).max().unwrap_or(0);
         for id in identities {
             if id.withheld || !id.writer_first_inode && !id.writer_first_clone {
                 continue;

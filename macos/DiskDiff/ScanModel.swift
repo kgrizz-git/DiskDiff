@@ -102,8 +102,9 @@ final class ScanModel: ObservableObject {
 
     // MARK: - Scan
 
-    func start(root: String, onFinish: (() -> Void)? = nil) {
+    func start(root typed: String, onFinish: (() -> Void)? = nil) {
         guard !running, !isTrashing else { return }
+        let root = Self.withoutTrailingSlash(typed)
         if checkpointBlocked, root == scanRoot {
             status = "Scan blocked: the checkpoint owner is unknown or still running"
             onFinish?()
@@ -165,9 +166,7 @@ final class ScanModel: ObservableObject {
         let result = beginScan(root: root, user: user, handle: &scanHandle)
         guard result == 0, let scanHandle else {
             running = false
-            let message = result == -4
-                ? "Scan did not start: owner identity is unavailable"
-                : "start failed rc=\(result)"
+            let message = Self.startFailure(result)
             status = message
             // The engine refused before a run existed, so a finished
             // checkpoint for this root is still stored.

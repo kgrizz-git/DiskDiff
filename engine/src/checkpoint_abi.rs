@@ -4,7 +4,6 @@
 //! A kept incomplete snapshot stays unqueryable as a complete snapshot.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +12,7 @@ use crate::db::Store;
 use crate::incomplete_read::{lookup, partial_folders, partial_rows};
 use crate::persist_run::owner_ready;
 use crate::privacy::PrivacyMap;
-use crate::resume::resume_scan_retained;
+use crate::resume::{run_claimed, ResumeClaim};
 use crate::scan::ScanOptions;
 use crate::{DiskBatchCb, DiskEntry, DiskOptions, PersistOutcome, ScanHandle};
 
@@ -220,14 +219,15 @@ pub unsafe extern "C" fn diskscan_resume_start(
         o.floor_bytes
     };
     let scan_opts = ScanOptions {
-        root: PathBuf::from(root),
+        root: crate::rawpath::normalize_root(root),
         threads: o.threads.max(1) as usize,
         prune_mounts: o.prune_mounts != 0,
         slow_threshold_ms: 0,
     };
-    if let Err(code) = refuse_resume(db_path, run_id, container, &scan_opts, floor) {
-        return code;
-    }
+    let claim = match claim_for_abi(db_path, run_id, container, &scan_opts, floor) {
+        Ok(claim) => claim,
+        Err(code) => return code,
+    };
     let full_keep = if o.full_keep == 0 {
         2
     } else {
@@ -260,11 +260,8 @@ pub unsafe extern "C" fn diskscan_resume_start(
             db_tx: None,
         }));
         let batch_emit = Arc::clone(&batch);
-        let result = resume_scan_retained(
-            std::path::Path::new(&db),
-            run_id,
-            &scan_opts,
-            floor,
+        let result = run_claimed(
+            claim,
             full_keep,
             tail_cap,
             scan_cancel,
@@ -297,15 +294,17 @@ pub unsafe extern "C" fn diskscan_resume_start(
             run_id,
         };
         let stats = match result {
-            Ok((stats, tree)) => {
-                if let Ok(store) = Store::open(std::path::Path::new(&db)) {
+            Ok(done) => {
+                if !done.saved {
+                    outcome.persisted = -1;
+                } else if let Ok(store) = Store::open(std::path::Path::new(&db)) {
                     if let Ok(Some((snap, true))) = store.run_snapshot(run_id) {
                         outcome.persisted = 1;
                         outcome.snapshot_id = snap as u64;
                     }
                 }
-                *folders_out.lock().unwrap_or_else(|p| p.into_inner()) = Some(tree);
-                stats
+                *folders_out.lock().unwrap_or_else(|p| p.into_inner()) = Some(done.tree);
+                done.stats
             }
             Err(_) => {
                 outcome.persisted = -1;
@@ -327,26 +326,27 @@ pub unsafe extern "C" fn diskscan_resume_start(
     0
 }
 
-/// Refuse resume before a handle exists. A running run is not discarded.
-fn refuse_resume(
+/// Reopen the run before a handle exists, so a second resume of the same run
+/// is refused here. A running run is not discarded.
+fn claim_for_abi(
     db_path: &str,
     run_id: i64,
     container: &str,
     opts: &ScanOptions,
     floor: u64,
-) -> Result<(), c_int> {
+) -> Result<ResumeClaim, c_int> {
     let store = Store::open(std::path::Path::new(db_path)).map_err(|_| -3)?;
     let target = store.resume_target(run_id).map_err(|_| -3)?.ok_or(-5)?;
     if target.container_id != container {
         return Err(-5);
     }
-    crate::resume::resume_precheck(std::path::Path::new(db_path), run_id, opts, floor).map_err(
-        |err| match err {
+    crate::resume::claim_resume(std::path::Path::new(db_path), run_id, opts, floor).map_err(|err| {
+        match err {
             crate::resume::ResumeError::IdentityUnavailable => -4,
             crate::resume::ResumeError::Store => -3,
             _ => -5,
-        },
-    )
+        }
+    })
 }
 
 /// Discard a running checkpoint whose owner is not alive. Refused while the

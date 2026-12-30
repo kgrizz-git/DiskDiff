@@ -116,8 +116,9 @@ typedef struct ScanHandle ScanHandle;
 
 /* Returns 0 on success, -1 on a null/invalid argument (incl. NULL cb and
  * empty db_path/container_id), -2 if root, db_path or container_id is not
- * valid UTF-8, or -4 if a persist scan cannot record the owner identity.
- * The callback streams until the scan ends; the scan runs on its own thread. */
+ * valid UTF-8, -4 if a persist scan cannot record the owner identity, or -5 if
+ * another scan of this container is still running. A trailing slash on root is
+ * dropped. The callback streams until the scan ends; the scan runs on its own thread. */
 int diskscan_scan_start(const DiskOptions *opts, DiskBatchCb cb, void *user,
                         ScanHandle **out_handle);
 /* Ask the scan to skip a subtree (FR-006); takes effect for directories not
@@ -185,7 +186,11 @@ int diskscan_checkpoint_folders(const char *db_path, int64_t run_id,
                                 uint32_t *out_visible, int32_t *out_incomplete);
 /* Resume a checkpoint on its own thread. The handle uses the same wait,
  * cancel, skip, and free calls as diskscan_scan_start. A running run,
- * including an unknown owner, is refused and is not discarded.
+ * including an unknown owner, is refused and is not discarded. opts must carry
+ * the checkpoint's root, floor_bytes, and prune_mounts, and the container id of
+ * the original scan. Stored rows are not sent to the callback again, although
+ * the final statistics include them. A failed store write ends with
+ * persisted = -1.
  * 0 started, -1 bad args, -2 non-UTF-8, -3 store error, -4 owner identity
  * unavailable, -5 refused. */
 int diskscan_resume_start(const DiskOptions *opts, int64_t run_id,

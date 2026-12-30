@@ -15,7 +15,9 @@ use crate::db::{CheckpointIdentity, Store, WithheldDelta};
 use crate::entry::{Entry, Kind};
 use crate::folder_totals::{FolderTotal, FolderTree, Seen};
 use crate::privacy::PrivacyMap;
+use crate::rawpath::parent as parent_of;
 use crate::util::{home_dir, owner_liveness, OwnerLiveness};
+use std::collections::HashSet;
 
 /// One usable incomplete checkpoint.
 pub(crate) struct FoundCheckpoint {
@@ -41,6 +43,12 @@ pub(crate) fn lookup(
     root: Option<&[u8]>,
     container: Option<&str>,
 ) -> Result<Option<FoundCheckpoint>, ()> {
+    let root = root.map(|bytes| {
+        crate::rawpath::normalize_root(OsStr::from_bytes(bytes))
+            .into_os_string()
+            .into_encoded_bytes()
+    });
+    let root = root.as_deref();
     let store = Store::open(db_path).map_err(|_| ())?;
     let candidates = store.incomplete_checkpoints().map_err(|_| ())?;
     for candidate in candidates {
@@ -76,7 +84,7 @@ fn usable_match(
     if manifest.container_id != candidate.container_id {
         return Ok(None);
     }
-    if manifest.engine_version != "diskscan 0.1.0" {
+    if manifest.engine_version != crate::ENGINE_VERSION {
         return Ok(None);
     }
     let path = PathBuf::from(OsStr::from_bytes(&manifest.root));
@@ -188,6 +196,7 @@ fn restore_dirs(
         .filter(|entry| entry.kind == Kind::Dir)
         .map(|entry| (entry.path.as_slice(), entry))
         .collect();
+    let mount_paths: HashSet<&[u8]> = mounts.iter().map(|row| row.path.as_slice()).collect();
     let mut ordered = dirs.to_vec();
     ordered.sort_by_key(|dir| dir.path.len());
     for dir in ordered {
@@ -195,9 +204,7 @@ fn restore_dirs(
             continue;
         }
         ensure_ancestors(tree, root, &dir.path, &stamps, privacy, home);
-        let parent = tree
-            .id_of(raw_parent(&dir.path))
-            .unwrap_or(FolderTree::ROOT);
+        let parent = tree.id_of(parent_of(&dir.path)).unwrap_or(FolderTree::ROOT);
         let mut entry = Entry {
             path: dir.path.clone(),
             dev: dir.dev.unwrap_or(0) as u64,
@@ -212,7 +219,7 @@ fn restore_dirs(
             entry.nlink = stored.nlink;
             entry.dataless = stored.dataless;
         }
-        let mount = mounts.iter().any(|row| row.path == dir.path);
+        let mount = mount_paths.contains(dir.path.as_slice());
         let hidden = privacy.hide_details(&dir.path, home);
         tree.add_or_reuse(parent, &entry, hidden, mount);
     }
@@ -226,16 +233,17 @@ fn ensure_ancestors(
     privacy: &PrivacyMap,
     home: &[u8],
 ) {
-    let mut parent = raw_parent(path).to_vec();
+    let mut parent = parent_of(path).to_vec();
     let mut missing = Vec::new();
     while parent != root && !parent.is_empty() && tree.id_of(&parent).is_none() {
+        if parent_of(&parent) == parent.as_slice() {
+            break;
+        }
         missing.push(parent.clone());
-        parent = raw_parent(&parent).to_vec();
+        parent = parent_of(&parent).to_vec();
     }
     for ancestor in missing.into_iter().rev() {
-        let parent_id = tree
-            .id_of(raw_parent(&ancestor))
-            .unwrap_or(FolderTree::ROOT);
+        let parent_id = tree.id_of(parent_of(&ancestor)).unwrap_or(FolderTree::ROOT);
         let mut entry = Entry {
             path: ancestor.clone(),
             kind: Kind::Dir,
@@ -270,9 +278,7 @@ fn own_bytes(
         if entry.kind == Kind::File && (entry.nlink > 1 || entry.clone_id != 0) {
             continue;
         }
-        let slot = own
-            .entry(raw_parent(&entry.path).to_vec())
-            .or_insert((0, 0));
+        let slot = own.entry(parent_of(&entry.path).to_vec()).or_insert((0, 0));
         slot.0 += entry.size_logical;
         slot.1 += entry.size_ondisk;
     }
@@ -291,19 +297,19 @@ fn apply_own(
     own: &HashMap<Vec<u8>, (u64, u64)>,
     deltas: &[WithheldDelta],
 ) {
+    let by_path = deltas_by_path(deltas);
     for dir in dirs {
         let Some(id) = tree.id_of(&dir.path) else {
             continue;
         };
         let (logical, ondisk) = own.get(&dir.path).copied().unwrap_or((0, 0));
         tree.set_own(id, logical, ondisk, false);
-        let withheld = deltas.iter().any(|delta| {
-            delta.path == dir.path
-                && (delta.hidden_logical != 0
-                    || delta.hidden_files != 0
-                    || delta.hidden_symlinks != 0
-                    || delta.hidden_others != 0
-                    || delta.unreadable_count != 0)
+        let withheld = by_path.get(dir.path.as_slice()).is_some_and(|delta| {
+            delta.hidden_logical != 0
+                || delta.hidden_files != 0
+                || delta.hidden_symlinks != 0
+                || delta.hidden_others != 0
+                || delta.unreadable_count != 0
         });
         if dir.state != "completed" || withheld {
             tree.mark_partial(id);
@@ -354,10 +360,6 @@ fn blank() -> Entry {
     }
 }
 
-fn raw_parent(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|b| *b == b'/') {
-        Some(0) => &path[..1],
-        Some(i) => &path[..i],
-        None => &[],
-    }
+fn deltas_by_path(deltas: &[WithheldDelta]) -> HashMap<&[u8], &WithheldDelta> {
+    deltas.iter().map(|d| (d.path.as_slice(), d)).collect()
 }

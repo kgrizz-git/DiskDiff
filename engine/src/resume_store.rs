@@ -3,12 +3,15 @@
 //! Resume deletes an unfinished directory's stored payload before re-listing
 //! it, and keeps completed and user-skipped children.
 
+use std::collections::HashSet;
+
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use super::checkpoint::{secret_bytes, withheld_digest};
 use super::{Store, StoreResult};
 use crate::db::{CheckpointIdentity, MountRow, WithheldDelta};
 use crate::entry::{Entry, Kind};
+use crate::rawpath::{parent, under};
 
 /// One stored checkpoint directory.
 #[derive(Clone, Debug)]
@@ -97,6 +100,16 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(n == 1)
+    }
+
+    /// Give back a run this process reopened but did not walk.
+    pub fn release_checkpoint(&mut self, run_id: i64, status: &str) -> StoreResult<()> {
+        self.conn.execute(
+            "update scan_runs set status=?2, finished_at=?3
+             where id=?1 and status='running'",
+            params![run_id, status, crate::util::unix_now()],
+        )?;
+        Ok(())
     }
 
     pub fn stored_dirs(&self, run_id: i64) -> StoreResult<Vec<StoredDir>> {
@@ -309,7 +322,7 @@ impl Store {
         run_id: i64,
         snapshot_id: i64,
         dir: &[u8],
-        kept: &[Vec<u8>],
+        kept: &HashSet<Vec<u8>>,
     ) -> StoreResult<()> {
         let tx = self
             .conn
@@ -329,7 +342,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delete_payload(&tx, run_id, snapshot_id, dir, &[], false)?;
+        delete_payload(&tx, run_id, snapshot_id, dir, &HashSet::new(), false)?;
         tx.execute(
             "delete from cp_dir where run_id=?1 and path=?2",
             params![run_id, dir],
@@ -364,7 +377,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delete_payload(&tx, run_id, snapshot_id, dir, &[], false)?;
+        delete_payload(&tx, run_id, snapshot_id, dir, &HashSet::new(), false)?;
         tx.execute(
             "delete from cp_dir where run_id=?1 and path=?2",
             params![run_id, dir],
@@ -393,7 +406,7 @@ fn uncomplete_in(
             params![run_id, dir],
         )?;
         tx.execute(
-            "delete from entries where snapshot_id=?1 and raw_path=?2",
+            "delete from entries where snapshot_id=?1 and raw_path=?2 and kind='dir'",
             params![snapshot_id, dir],
         )?;
     }
@@ -404,32 +417,29 @@ fn kept_outside(
     tx: &rusqlite::Transaction<'_>,
     run_id: i64,
     chain: &[Vec<u8>],
-) -> StoreResult<Vec<Vec<u8>>> {
+) -> StoreResult<HashSet<Vec<u8>>> {
     let mut stmt = tx.prepare("select path, state from cp_dir where run_id=?1")?;
     let rows = stmt.query_map(params![run_id], |r| {
         Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
     })?;
-    let mut kept = Vec::new();
+    let chain: HashSet<&[u8]> = chain.iter().map(Vec::as_slice).collect();
+    let mut kept = HashSet::new();
     for row in rows {
         let (path, state) = row?;
-        if (state == "completed" || state == "skipped") && !chain.iter().any(|dir| dir == &path) {
-            kept.push(path);
+        if (state == "completed" || state == "skipped") && !chain.contains(path.as_slice()) {
+            kept.insert(path);
         }
     }
     Ok(kept)
 }
 
-fn kept_path(path: &[u8], kept: &[Vec<u8>]) -> bool {
-    kept.iter().any(|child| {
-        path == child.as_slice()
-            || (path.len() > child.len()
-                && path.starts_with(child)
-                && path.get(child.len()) == Some(&b'/'))
-    })
-}
-
-fn under(path: &[u8], dir: &[u8]) -> bool {
-    path.len() > dir.len() && path.starts_with(dir) && path.get(dir.len()) == Some(&b'/')
+/// True when `path` is a kept directory or lies below one.
+fn kept_path(path: &[u8], kept: &HashSet<Vec<u8>>) -> bool {
+    kept.contains(path)
+        || path
+            .iter()
+            .enumerate()
+            .any(|(i, b)| *b == b'/' && i > 0 && kept.contains(&path[..i]))
 }
 
 fn delete_payload(
@@ -437,7 +447,7 @@ fn delete_payload(
     run_id: i64,
     snapshot_id: i64,
     dir: &[u8],
-    kept: &[Vec<u8>],
+    kept: &HashSet<Vec<u8>>,
     keep_dir_row: bool,
 ) -> StoreResult<()> {
     // Collect descendant directories before their rows are deleted, so their
@@ -453,30 +463,20 @@ fn delete_payload(
             drop_dirs.push(path);
         }
     }
-    let entries: Vec<Vec<u8>> = {
+    let entries: Vec<(i64, Vec<u8>)> = {
         let mut stmt = tx.prepare(
-            "select raw_path from entries where snapshot_id=?1 and raw_path is not null",
+            "select rowid, raw_path from entries where snapshot_id=?1 and raw_path is not null",
         )?;
-        let rows = stmt.query_map(params![snapshot_id], |r| r.get(0))?;
+        let rows = stmt.query_map(params![snapshot_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    for path in entries {
+    let mut delete_entry = tx.prepare("delete from entries where rowid=?1")?;
+    for (rowid, path) in entries {
         let child = under(&path, dir) || (!keep_dir_row && path == dir);
         if child && !kept_path(&path, kept) {
-            tx.execute(
-                "delete from entries where snapshot_id=?1 and raw_path=?2",
-                params![snapshot_id, path],
-            )?;
+            delete_entry.execute(params![rowid])?;
         }
     }
-    let rollups: Vec<String> = {
-        let mut stmt =
-            tx.prepare("select parent_path from small_file_rollups where snapshot_id=?1")?;
-        let rows = stmt.query_map(params![snapshot_id], |r| r.get(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    // Rollup parents are encoded. Delete by matching stored raw dirs instead.
-    let _ = rollups;
     for raw in &drop_dirs {
         let encoded = crate::writer::encode_path(raw);
         tx.execute(
@@ -531,17 +531,9 @@ fn delete_payload(
         rows.collect::<Result<Vec<_>, _>>()?
     };
     for (rowid, raw) in issues {
-        if (raw == dir || under(&raw, dir) || raw_parent_eq(&raw, dir)) && !kept_path(&raw, kept) {
+        if (raw == dir || under(&raw, dir) || parent(&raw) == dir) && !kept_path(&raw, kept) {
             tx.execute("delete from scan_issues where rowid=?1", params![rowid])?;
         }
     }
     Ok(())
-}
-
-fn raw_parent_eq(path: &[u8], dir: &[u8]) -> bool {
-    match path.iter().rposition(|b| *b == b'/') {
-        Some(0) => dir == &path[..1],
-        Some(i) => dir == &path[..i],
-        None => false,
-    }
 }

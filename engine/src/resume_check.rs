@@ -62,7 +62,7 @@ pub fn resume_precheck(
         || manifest.container_id != target.container_id
         || manifest.root_dev != dev
         || manifest.volume_uuid != uuid
-        || manifest.engine_version != "diskscan 0.1.0"
+        || manifest.engine_version != crate::ENGINE_VERSION
         || manifest.floor_bytes != floor_bytes
         || manifest.prune_mounts != opts.prune_mounts
     {

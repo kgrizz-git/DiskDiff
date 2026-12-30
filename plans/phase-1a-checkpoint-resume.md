@@ -1,8 +1,8 @@
 # Phase 1A — Checkpoint and resume
 
-Last reviewed: 2026-12-27
+Last reviewed: 2026-12-30
 
-**Status:** planned (2026-12-27) — not implemented. Branch `phase-1a-checkpoint-resume`, based on `main` at `b4c992e`.
+**Status:** in progress (2026-12-30). Chunks 1–4 are implemented with the gaps listed under Implementation status. Chunk 5 is not finished. Branch `phase-1a-checkpoint-resume`, based on `main` at `b4c992e`.
 **Parent plan:** `plans/phase-1a-scan-foundation.md` lists checkpoint/resume as blocking Phase 1A work.
 **Spec refs:** FR-005, FR-006, FR-007, FR-013, FR-023 (scan half), NFR-005, NFR-007. Spec risk: eject or remount invalidates the run, and resume re-validates identity.
 
@@ -10,7 +10,44 @@ Last reviewed: 2026-12-27
 
 A scan that stops early leaves a durable, labeled partial result. The user can resume that scan later, including after relaunch. A resumed or partial result is never shown, queried, or sealed as complete.
 
-## Current behavior
+## Implementation status (2026-12-30)
+
+Three read-only reviews of the engine at `2a5db0d` returned `REVIEW: NOT CLEAN`. The defects they reported are fixed in the commit that adds this section. Those fixes and the app code have not had an independent review.
+
+Fixed after review:
+
+- A second interrupt dropped identity rows and sealed wrong totals.
+- A crash during resume lost the skip count, so a later resume could seal without the skipped folder.
+- Two resumes of one run could delete each other's rows.
+- A root with a trailing slash made resume loop until memory ran out. Resume of `/` deleted no unfinished rows.
+- A completion mark could commit without its withheld delta, or a parent could be marked before its child.
+- Seal and resume were quadratic. A 20,000-directory scan now takes 1.5 s to seal and about 2 s to resume.
+- A failed store write during resume was reported as success.
+- A second scan of a running container walked the tree anyway. `diskscan_scan_start` now returns -5.
+- Mount rows were stored before their parent completed. Another user's mount refused every resume.
+- Restored folders lost their timestamps. The CLI accepted an empty `--db` or `--container`. The engine version was a repeated literal.
+- In the app, a blocked checkpoint refused every folder, a late launch restore could replace a new scan, and resume kept stale restored rows.
+
+| Chunk | State | Open gaps |
+|---|---|---|
+| 1 Store | Implemented | Checkpointed `non_utf8_path` issues have no cap (decision 12). Only a test calls `replace_issues_for_relist`; production replaces issues through payload deletion. A missing secret is regenerated, which forces a re-walk instead of refusing (decision 13). No direct test of the 512-row or 2-second commit. |
+| 2 Walk and resume | Implemented | The root is marked listed, and its delta and mounts stored, only when the whole tree finishes (decisions 2 and 23). A changed withheld mount count re-walks instead of refusing (decision 13). |
+| 3 ABI and CLI | Implemented | Two processes starting the same container at once can both walk; the loser saves nothing. Start and resume now open the store on the caller's thread. |
+| 4 App | Implemented | A restored result omits files under the 10 MiB floor, and so does a resumed one for completed directories. Files deleted between the stop and the resume can stay listed. A blocked checkpoint is rechecked only when the folder is chosen again. The restore loads every stored row before applying the 20,000-row cap. The new UI has not been checked by hand in the running app. |
+| 5 Docs | Partly | The schema v8 decision is recorded. `CHANGELOG.md` and `plans/phase-1a-scan-foundation.md` are not updated. |
+
+Acceptance cases still without a test:
+
+- A deleted or symlink-replaced unfinished directory before resume.
+- An ejected or remounted stored mount, another user's mount, and a changed withheld digest.
+- Identity mismatches other than `floor_bytes`.
+- Per-folder totals and clones after resume, and the single combined fixture.
+- A successful CLI `--resume`, and unreadable owner identity at the ABI and CLI.
+- Other-user hiding in both incomplete reads, and baseline refusal for a kept snapshot.
+
+Not measured: resume at the 1.9 million directories in the current behavior notes, and resume after many directories were deleted, which is still more than linear.
+
+## Behavior before this work
 
 - `scan_runs.resume_json` exists and is always written as null.
 - While a scan runs, the store receives non-directory entries only. Directory rows and folder totals are written when the scan seals.

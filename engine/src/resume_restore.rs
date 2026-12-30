@@ -6,7 +6,7 @@
 //! the resumed listing rediscovers them. Directory sizes stay zero, matching
 //! the scan. Folder nodes receive own bytes only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -15,6 +15,7 @@ use crate::db::resume_store::StoredDir;
 use crate::db::{CheckpointIdentity, Store, WithheldDelta};
 use crate::entry::{Entry, Kind};
 use crate::folder_totals::{FolderTree, Seen};
+use crate::rawpath::parent as parent_of;
 use crate::resume::ResumeError;
 use crate::scan::ScanStats;
 use crate::scan_drive::ResumeSeed;
@@ -35,10 +36,10 @@ pub(crate) fn restore_seed(
     let mounts = store
         .stored_mounts(run_id)
         .map_err(|_| ResumeError::Store)?;
-    restore_dirs(&mut tree, root, dirs, &mounts);
     let entries = store
         .snapshot_entries(snapshot_id)
         .map_err(|_| ResumeError::Store)?;
+    restore_dirs(&mut tree, root, dirs, &mounts, &entries);
     let deltas = store
         .stored_deltas(run_id)
         .map_err(|_| ResumeError::Store)?;
@@ -94,7 +95,15 @@ fn restore_dirs(
     root: &[u8],
     dirs: &[StoredDir],
     mounts: &[crate::db::MountRow],
+    entries: &[Entry],
 ) {
+    let mount_paths: HashSet<&[u8]> = mounts.iter().map(|m| m.path.as_slice()).collect();
+    // A kept directory is not listed again, so its times come from its row.
+    let stamps: HashMap<&[u8], &Entry> = entries
+        .iter()
+        .filter(|e| e.kind == Kind::Dir)
+        .map(|e| (e.path.as_slice(), e))
+        .collect();
     let mut ordered = dirs.to_vec();
     ordered.sort_by_key(|d| d.path.len());
     for dir in ordered {
@@ -102,23 +111,33 @@ fn restore_dirs(
             continue;
         }
         ensure_ancestors(tree, root, &dir.path);
-        let parent_path = raw_parent(&dir.path);
+        let parent_path = parent_of(&dir.path);
         let parent = tree.id_of(parent_path).unwrap_or(FolderTree::ROOT);
-        let entry = dir_entry(&dir);
-        let mount_point = mounts.iter().any(|mount| mount.path == dir.path);
+        let mut entry = dir_entry(&dir);
+        if let Some(stored) = stamps.get(dir.path.as_slice()) {
+            entry.birth_ns = stored.birth_ns;
+            entry.mtime_ns = stored.mtime_ns;
+            entry.ctime_ns = stored.ctime_ns;
+            entry.nlink = stored.nlink;
+            entry.dataless = stored.dataless;
+        }
+        let mount_point = mount_paths.contains(dir.path.as_slice());
         tree.add_or_reuse(parent, &entry, false, mount_point);
     }
 }
 
 fn ensure_ancestors(tree: &mut FolderTree, root: &[u8], path: &[u8]) {
-    let mut parent = raw_parent(path).to_vec();
+    let mut parent = parent_of(path).to_vec();
     let mut missing = Vec::new();
     while parent != root && !parent.is_empty() && tree.id_of(&parent).is_none() {
+        if parent_of(&parent) == parent.as_slice() {
+            break;
+        }
         missing.push(parent.clone());
-        parent = raw_parent(&parent).to_vec();
+        parent = parent_of(&parent).to_vec();
     }
     for ancestor in missing.into_iter().rev() {
-        let parent_path = raw_parent(&ancestor);
+        let parent_path = parent_of(&ancestor);
         let parent_id = tree.id_of(parent_path).unwrap_or(FolderTree::ROOT);
         let entry = Entry {
             path: ancestor,
@@ -146,14 +165,15 @@ fn count_kept_mounts(
     mounts: &[crate::db::MountRow],
     kept: &HashMap<Vec<u8>, ()>,
 ) {
+    let mount_paths: HashSet<&[u8]> = mounts.iter().map(|m| m.path.as_slice()).collect();
     for dir in dirs {
         if dir.state == "completed" || dir.state == "skipped" {
             continue;
         }
-        if !mounts.iter().any(|mount| mount.path == dir.path) {
+        if !mount_paths.contains(dir.path.as_slice()) {
             continue;
         }
-        if kept.contains_key(raw_parent(&dir.path)) {
+        if kept.contains_key(parent_of(&dir.path)) {
             stats.entries += 1;
             stats.dirs += 1;
         }
@@ -170,7 +190,7 @@ fn count_entries(
         if entry.kind == Kind::Dir {
             continue;
         }
-        let parent = raw_parent(&entry.path).to_vec();
+        let parent = parent_of(&entry.path).to_vec();
         // Root children and unfinished-directory children are deleted before
         // this rebuild. A leftover row outside a kept directory is rediscovered.
         if !kept.contains_key(&parent) {
@@ -195,6 +215,16 @@ fn count_subfloor(
     floor: u64,
 ) {
     let counts: HashMap<&str, i64> = rollups.iter().map(|(p, n)| (p.as_str(), *n)).collect();
+    // Shared small files are counted from their identity rows instead.
+    let mut shared_small: HashMap<&[u8], i64> = HashMap::new();
+    for id in identities {
+        let small = !id.withheld
+            && (id.logical as u64) < floor
+            && !apple_double(id.raw_path.as_deref().unwrap_or(&[]));
+        if let Some(folder) = id.ancestor_path.as_deref().filter(|_| small) {
+            *shared_small.entry(folder).or_insert(0) += 1;
+        }
+    }
     for sum in subfloor {
         stats.logical_bytes += sum.logical as u64;
         stats.ondisk_bytes += sum.ondisk as u64;
@@ -204,15 +234,7 @@ fn count_subfloor(
         slot.1 += sum.ondisk as u64;
         let encoded = crate::writer::encode_path(&sum.path);
         let rolled = counts.get(encoded.as_str()).copied().unwrap_or(0);
-        let shared_small = identities
-            .iter()
-            .filter(|id| {
-                !id.withheld
-                    && id.ancestor_path.as_deref() == Some(sum.path.as_slice())
-                    && (id.logical as u64) < floor
-                    && !apple_double(id.raw_path.as_deref().unwrap_or(&[]))
-            })
-            .count() as i64;
+        let shared_small = shared_small.get(sum.path.as_slice()).copied().unwrap_or(0);
         let files = (rolled - shared_small).max(0) as u64;
         stats.files += files;
         stats.entries += files;
@@ -287,6 +309,7 @@ fn apply_own_bytes(
     own: &HashMap<Vec<u8>, (u64, u64)>,
     deltas: &[WithheldDelta],
 ) {
+    let by_path = deltas_by_path(deltas);
     for dir in dirs {
         // A skip can land mid-listing. Those flushed rows stay, so the
         // skipped node keeps the bytes the interrupted scan already counted.
@@ -301,13 +324,12 @@ fn apply_own_bytes(
         // A live scan marks the folder partial for a withheld file, symlink,
         // or other entry, including a zero-byte one. A withheld directory
         // alone does not. Match that rule so a resumed seal agrees.
-        let withheld = deltas.iter().any(|delta| {
-            delta.path == dir.path
-                && (delta.hidden_logical != 0
-                    || delta.hidden_files != 0
-                    || delta.hidden_symlinks != 0
-                    || delta.hidden_others != 0
-                    || delta.unreadable_count != 0)
+        let withheld = by_path.get(dir.path.as_slice()).is_some_and(|delta| {
+            delta.hidden_logical != 0
+                || delta.hidden_files != 0
+                || delta.hidden_symlinks != 0
+                || delta.hidden_others != 0
+                || delta.unreadable_count != 0
         });
         if dir.state != "completed" || withheld {
             tree.mark_partial(id);
@@ -363,10 +385,6 @@ fn apple_double(path: &[u8]) -> bool {
         .is_some_and(|name| name.starts_with(b"._"))
 }
 
-fn raw_parent(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|b| *b == b'/') {
-        Some(0) => &path[..1],
-        Some(i) => &path[..i],
-        None => &[],
-    }
+fn deltas_by_path(deltas: &[WithheldDelta]) -> HashMap<&[u8], &WithheldDelta> {
+    deltas.iter().map(|d| (d.path.as_slice(), d)).collect()
 }

@@ -59,6 +59,15 @@ pub(crate) fn run_persist(
     skip: Arc<Mutex<HashSet<PathBuf>>>,
     ui: Option<Cb>,
 ) -> (ScanStats, FolderTree, PersistOutcome) {
+    // The walk and the manifest must spell the root the same way.
+    let mut start = start;
+    start.root = crate::rawpath::normalize_root(start.root);
+    let opts = &ScanOptions {
+        root: start.root.clone(),
+        threads: opts.threads,
+        prune_mounts: opts.prune_mounts,
+        slow_threshold_ms: opts.slow_threshold_ms,
+    };
     let cfg = start.config();
     let floor = cfg.floor_bytes;
     let checkpointed = cfg.checkpointed;

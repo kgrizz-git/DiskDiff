@@ -28,6 +28,7 @@ mod persist_scan;
 mod privacy;
 mod query;
 mod query_sort;
+mod rawpath;
 pub mod resume;
 mod resume_check;
 mod resume_restore;

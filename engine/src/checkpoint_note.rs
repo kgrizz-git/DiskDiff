@@ -35,4 +35,6 @@ pub enum CheckpointNote {
     },
     /// The listed scan root finished its own listing.
     RootListed,
+    /// Notes that must be committed in the same transaction.
+    Batch(Vec<CheckpointNote>),
 }

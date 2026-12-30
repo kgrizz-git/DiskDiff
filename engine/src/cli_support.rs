@@ -36,9 +36,15 @@ pub fn cli_persist(
         floor_bytes: 10 << 20,
         full_keep: 2,
         tail_cap: 3,
-        root: opts.root.clone(),
+        root: crate::rawpath::normalize_root(opts.root.clone()),
         prune_mounts: opts.prune_mounts,
     };
+    let busy = Store::open(&start.db_path)
+        .and_then(|store| store.other_running_blocks(&start.container_id, 0))
+        .unwrap_or(false);
+    if busy {
+        return Err("persist scan refused: a scan of this container is still running".into());
+    }
     let (stats, _, outcome) = run_persist(opts, start, cancel, skip, None);
     if outcome.run_id == 0 {
         return Err("persist scan did not start".into());
@@ -52,9 +58,10 @@ pub fn cli_persist(
 /// Run id of the newest usable checkpoint for this root and container.
 /// A running checkpoint is refused and is not discarded.
 pub fn cli_resume_run(db_path: &str, root: &str, container_id: &str) -> Result<i64, String> {
+    let root = crate::rawpath::normalize_root(root);
     let found = lookup(
         Path::new(db_path),
-        Some(root.as_bytes()),
+        Some(root.as_os_str().as_encoded_bytes()),
         Some(container_id),
     )
     .map_err(|_| "resume refused: store error".to_string())?

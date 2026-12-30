@@ -64,6 +64,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         }
     }
     let root = root.ok_or_else(|| USAGE.to_string())?;
+    if db.as_deref() == Some("") || container.as_deref() == Some("") {
+        return Err(format!("--db and --container must not be empty\n{USAGE}"));
+    }
     if db.is_some() != container.is_some() {
         return Err(format!("--db and --container are both required\n{USAGE}"));
     }

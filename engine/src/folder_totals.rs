@@ -254,6 +254,14 @@ impl FolderTree {
         mount_point: bool,
     ) -> u32 {
         if let Some(id) = self.index.get(&e.path).copied() {
+            // A restored node may predate its own listing. Take the values
+            // the walk just read.
+            let node = &mut self.nodes[id as usize];
+            node.dataless = e.dataless;
+            node.nlink = e.nlink;
+            node.birth_ns = e.birth_ns;
+            node.mtime_ns = e.mtime_ns;
+            node.ctime_ns = e.ctime_ns;
             return id;
         }
         self.add(parent, e, hidden, mount_point)

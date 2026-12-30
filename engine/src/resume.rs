@@ -4,7 +4,7 @@
 //! cannot be recorded, or when the root identity, mounts, or checkpoint
 //! do not match. A refused resume leaves the stored checkpoint unchanged.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -14,14 +14,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 
-use crate::db::Store;
+use crate::db::{CheckpointCounters, CheckpointIdentity, Store};
 use crate::entry::Entry;
 use crate::folder_totals::FolderTree;
 use crate::persist::{self, PersistConfig};
 use crate::privacy::PrivacyMap;
+use crate::rawpath::{parent as raw_parent, under};
 use crate::resume_walk::ResumeWalk;
 use crate::scan::{ScanOptions, ScanStats};
-use crate::scan_drive::resume_drive;
+use crate::scan_drive::{resume_drive, ResumeSeed};
 use crate::scan_worker::should_prune;
 use crate::util::{current_process_identity, home_dir};
 use crate::DbMsg;
@@ -69,12 +70,53 @@ pub fn resume_scan_retained<F>(
     tail_cap: usize,
     cancel: Arc<AtomicBool>,
     skip: Arc<Mutex<HashSet<PathBuf>>>,
-    mut emit: F,
+    emit: F,
 ) -> Result<(ScanStats, FolderTree), ResumeError>
 where
     F: FnMut(&Entry) + Send + 'static,
 {
-    resume_precheck(db_path, run_id, opts, floor_bytes)?;
+    let claim = claim_resume(db_path, run_id, opts, floor_bytes)?;
+    let done = run_claimed(claim, full_keep, tail_cap, cancel, skip, emit)?;
+    if !done.saved {
+        return Err(ResumeError::Store);
+    }
+    Ok((done.stats, done.tree))
+}
+
+/// A run this process has reopened and now owns. No stored row has changed
+/// apart from the run's status and owner.
+pub(crate) struct ResumeClaim {
+    db_path: PathBuf,
+    run_id: i64,
+    snapshot_id: i64,
+    container_id: String,
+    prior_status: String,
+    root_opts: ScanOptions,
+    floor_bytes: u64,
+}
+
+/// A finished resumed walk. `saved` is false when the store write failed.
+pub(crate) struct ResumeDone {
+    pub stats: ScanStats,
+    pub tree: FolderTree,
+    pub saved: bool,
+}
+
+/// Check the checkpoint and reopen its run. Only one caller can win, so no
+/// other resume can change these rows afterwards.
+pub(crate) fn claim_resume(
+    db_path: &Path,
+    run_id: i64,
+    opts: &ScanOptions,
+    floor_bytes: u64,
+) -> Result<ResumeClaim, ResumeError> {
+    let root_opts = ScanOptions {
+        root: crate::rawpath::normalize_root(opts.root.clone()),
+        threads: opts.threads,
+        prune_mounts: opts.prune_mounts,
+        slow_threshold_ms: opts.slow_threshold_ms,
+    };
+    resume_precheck(db_path, run_id, &root_opts, floor_bytes)?;
     let Some((pid, started)) = current_process_identity() else {
         return Err(ResumeError::IdentityUnavailable);
     };
@@ -83,99 +125,73 @@ where
         .resume_target(run_id)
         .map_err(|_| ResumeError::Store)?
         .ok_or(ResumeError::NotResumable)?;
-    if target.status == "running" {
-        return Err(ResumeError::StillRunning);
-    }
-    if !matches!(
-        target.status.as_str(),
-        "cancelled" | "partial" | "failed" | "interrupted"
-    ) {
-        return Err(ResumeError::NotResumable);
-    }
-    if store
-        .other_running_blocks(&target.container_id, run_id)
-        .map_err(|_| ResumeError::Store)?
-    {
-        return Err(ResumeError::Refused);
-    }
-    if !store
-        .checkpoint_usable(run_id)
-        .map_err(|_| ResumeError::Store)?
-    {
-        return Err(ResumeError::NotResumable);
-    }
-    let manifest = store
-        .checkpoint_manifest(run_id)
-        .map_err(|_| ResumeError::Store)?
-        .ok_or(ResumeError::NotResumable)?;
-    let root_bytes = opts.root.as_os_str().as_bytes();
-    let Some((dev, uuid)) = crate::volume_id::root_identity(&opts.root) else {
-        return Err(ResumeError::Refused);
-    };
-    if manifest.root != root_bytes
-        || manifest.container_id != target.container_id
-        || manifest.root_dev != dev
-        || manifest.volume_uuid != uuid
-        || manifest.engine_version != "diskscan 0.1.0"
-        || manifest.floor_bytes != floor_bytes
-        || manifest.prune_mounts != opts.prune_mounts
-    {
-        return Err(ResumeError::Refused);
-    }
-    if fs::metadata(&opts.root)
-        .map(|m| !m.is_dir())
-        .unwrap_or(true)
-    {
-        return Err(ResumeError::Refused);
-    }
-    let dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
-    if !mounts_ok(&store, run_id, opts, &dirs)? {
-        return Err(ResumeError::Refused);
-    }
-    recheck_withheld(&mut store, run_id, target.snapshot_id, opts, &dirs)?;
-    let dropped = drop_missing(&mut store, run_id, target.snapshot_id)?;
-    let kept = kept_paths(&store, run_id)?;
-    store
-        .delete_unfinished_payload(run_id, target.snapshot_id, root_bytes, &kept)
-        .map_err(|_| ResumeError::Store)?;
-    let dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
-    let identities = store
-        .stored_identities(run_id)
-        .map_err(|_| ResumeError::Store)?;
-    let skipped = (manifest.counters.skipped as u64).saturating_sub(dropped);
-    let seed = crate::resume_restore::restore_seed(
-        &store,
-        target.snapshot_id,
-        run_id,
-        root_bytes,
-        floor_bytes,
-        &dirs,
-        &identities,
-        skipped,
-    )?;
-    let resume = Arc::new(ResumeWalk {
-        completed: dirs
-            .iter()
-            .filter(|d| d.state == "completed")
-            .map(|d| d.path.clone())
-            .collect(),
-        skipped: dirs
-            .iter()
-            .filter(|d| d.state == "skipped")
-            .map(|d| d.path.clone())
-            .collect(),
-    });
     if !store
         .reopen_checkpoint(run_id, pid, started)
         .map_err(|_| ResumeError::Store)?
     {
         return Err(ResumeError::Refused);
     }
-    let snap = target.snapshot_id;
+    Ok(ResumeClaim {
+        db_path: db_path.to_path_buf(),
+        run_id,
+        snapshot_id: target.snapshot_id,
+        container_id: target.container_id,
+        prior_status: target.status,
+        root_opts,
+        floor_bytes,
+    })
+}
+
+/// State rebuilt from the checkpoint before the walk restarts.
+struct Prepared {
+    seed: ResumeSeed,
+    resume: ResumeWalk,
+    identities: Vec<CheckpointIdentity>,
+}
+
+/// Walk the unfinished directories of a claimed run.
+pub(crate) fn run_claimed<F>(
+    claim: ResumeClaim,
+    full_keep: usize,
+    tail_cap: usize,
+    cancel: Arc<AtomicBool>,
+    skip: Arc<Mutex<HashSet<PathBuf>>>,
+    mut emit: F,
+) -> Result<ResumeDone, ResumeError>
+where
+    F: FnMut(&Entry) + Send + 'static,
+{
+    let mut store = Store::open(&claim.db_path).map_err(|_| ResumeError::Store)?;
+    let prepared = match prepare(&mut store, &claim) {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            // Hand the checkpoint back, so it can be resumed again.
+            let _ = store.release_checkpoint(claim.run_id, &claim.prior_status);
+            return Err(err);
+        }
+    };
+    drop(store);
+    let Prepared {
+        seed,
+        resume,
+        identities,
+    } = prepared;
+    let counters = CheckpointCounters {
+        entries: seed.stats.entries as i64,
+        logical: seed.stats.logical_bytes as i64,
+        ondisk: seed.stats.ondisk_deduped as i64,
+        unreadable: seed.stats.unreadable as i64,
+        slow: seed.stats.slow_dirs as i64,
+        skipped: seed.stats.skipped_dirs as i64,
+        hidden_logical: seed.hidden_logical,
+        mount_boundaries: seed.stats.mount_boundaries as i64,
+    };
+    let opts = &claim.root_opts;
+    let (run_id, snap, floor_bytes) = (claim.run_id, claim.snapshot_id, claim.floor_bytes);
     let (tx, rx) = sync_channel::<DbMsg>(64);
     let cfg = PersistConfig {
-        db_path: db_path.to_path_buf(),
-        container_id: target.container_id,
+        db_path: claim.db_path.clone(),
+        container_id: claim.container_id.clone(),
         floor_bytes,
         full_keep: if full_keep == 0 { 2 } else { full_keep },
         tail_cap: if tail_cap == 0 { 3 } else { tail_cap },
@@ -183,8 +199,9 @@ where
         prune_mounts: opts.prune_mounts,
         checkpointed: true,
     };
-    let ids = identities.clone();
-    let db = std::thread::spawn(move || persist::continue_snapshot(cfg, rx, run_id, snap, &ids));
+    let db = std::thread::spawn(move || {
+        persist::continue_snapshot(cfg, rx, run_id, snap, &identities, counters)
+    });
     let entry_tx = tx.clone();
     let note_tx = tx.clone();
     let (mut stats, tree) = resume_drive(
@@ -192,7 +209,7 @@ where
         Arc::clone(&cancel),
         skip,
         floor_bytes,
-        resume,
+        Arc::new(resume),
         seed,
         move |e| {
             let _ = entry_tx.send(DbMsg::Visible(e.clone()));
@@ -224,13 +241,58 @@ where
         issues: stats.issues.clone(),
     });
     drop(tx);
-    let _ = db.join();
-    Ok((stats, tree))
+    let saved = matches!(db.join(), Ok(Ok(_)));
+    Ok(ResumeDone { stats, tree, saved })
+}
+
+/// Drop what changed on disk since the checkpoint and rebuild the walk state.
+fn prepare(store: &mut Store, claim: &ResumeClaim) -> Result<Prepared, ResumeError> {
+    let (run_id, snapshot_id, opts) = (claim.run_id, claim.snapshot_id, &claim.root_opts);
+    let root_bytes = opts.root.as_os_str().as_bytes();
+    let dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
+    recheck_withheld(store, run_id, snapshot_id, opts, &dirs)?;
+    drop_missing(store, run_id, snapshot_id, root_bytes)?;
+    let kept = kept_paths(store, run_id)?;
+    store
+        .delete_unfinished_payload(run_id, snapshot_id, root_bytes, &kept)
+        .map_err(|_| ResumeError::Store)?;
+    let dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
+    let identities = store
+        .stored_identities(run_id)
+        .map_err(|_| ResumeError::Store)?;
+    // The stored rows are the truth: a skip is counted when its row exists,
+    // which also covers a crash before the manifest was rewritten.
+    let skipped = dirs.iter().filter(|d| d.state == "skipped").count() as u64;
+    let seed = crate::resume_restore::restore_seed(
+        store,
+        snapshot_id,
+        run_id,
+        root_bytes,
+        claim.floor_bytes,
+        &dirs,
+        &identities,
+        skipped,
+    )?;
+    let paths = |state: &str| {
+        dirs.iter()
+            .filter(|d| d.state == state)
+            .map(|d| d.path.clone())
+            .collect()
+    };
+    let resume = ResumeWalk {
+        completed: paths("completed"),
+        skipped: paths("skipped"),
+    };
+    Ok(Prepared {
+        seed,
+        resume,
+        identities,
+    })
 }
 
 pub use crate::resume_check::resume_precheck;
 
-fn kept_paths(store: &Store, run_id: i64) -> Result<Vec<Vec<u8>>, ResumeError> {
+fn kept_paths(store: &Store, run_id: i64) -> Result<HashSet<Vec<u8>>, ResumeError> {
     Ok(store
         .stored_dirs(run_id)
         .map_err(|_| ResumeError::Store)?
@@ -294,7 +356,13 @@ pub(crate) fn mounts_ok(
         .iter()
         .filter_map(|mount| canon_bytes(&mount.path))
         .collect();
+    // Another user's mount is never stored. The withheld checks cover it.
+    let privacy = PrivacyMap::resolve(&opts.root);
+    let home = home_dir().as_bytes();
     for mount in table {
+        if privacy.hide_details(&mount.path, home) {
+            continue;
+        }
         let Some(path) = canon_bytes(&mount.path) else {
             continue;
         };
@@ -333,13 +401,21 @@ fn recheck_withheld(
         .filter(|d| d.state == "completed")
         .map(|d| d.path.clone())
         .collect();
+    let mount_counts: HashMap<Vec<u8>, i64> = store
+        .stored_deltas(run_id)
+        .map_err(|_| ResumeError::Store)?
+        .into_iter()
+        .map(|delta| (delta.path, delta.mount_boundaries))
+        .collect();
+    let roots = crate::mounts::mount_roots();
     for dir in &completed {
-        let found = withheld_dirs(dir, &privacy, home, opts.prune_mounts);
+        let found = withheld_dirs(dir, &privacy, home, opts.prune_mounts, &roots);
         let matches = store
             .digest_matches(run_id, dir, &found)
             .map_err(|_| ResumeError::Store)?;
         let mounts_match = !opts.prune_mounts
-            || withheld_mount_count(dir, &privacy, home) == stored_mount_count(store, run_id, dir)?;
+            || withheld_mount_count(dir, &privacy, home, &roots)
+                == mount_counts.get(dir).copied().unwrap_or(0);
         if !matches || !mounts_match {
             uncomplete_ancestors(store, run_id, snapshot_id, dir, opts)?;
         }
@@ -347,21 +423,14 @@ fn recheck_withheld(
     Ok(())
 }
 
-fn stored_mount_count(store: &Store, run_id: i64, dir: &[u8]) -> Result<i64, ResumeError> {
-    let deltas = store
-        .stored_deltas(run_id)
-        .map_err(|_| ResumeError::Store)?;
-    Ok(deltas
-        .iter()
-        .find(|delta| delta.path == dir)
-        .map(|delta| delta.mount_boundaries)
-        .unwrap_or(0))
-}
-
 /// Mount boundaries the scan would attribute to this visible directory,
 /// including mounts found while listing its withheld descendants.
-fn withheld_mount_count(dir: &[u8], privacy: &PrivacyMap, home: &[u8]) -> i64 {
-    let roots = crate::mounts::mount_roots();
+fn withheld_mount_count(
+    dir: &[u8],
+    privacy: &PrivacyMap,
+    home: &[u8],
+    roots: &HashSet<(u64, u64)>,
+) -> i64 {
     let mut count = 0;
     let mut stack = vec![dir.to_vec()];
     while let Some(cur) = stack.pop() {
@@ -387,7 +456,7 @@ fn withheld_mount_count(dir: &[u8], privacy: &PrivacyMap, home: &[u8]) -> i64 {
             if !hidden && cur.as_slice() != dir {
                 continue;
             }
-            let pruned = should_prune(true, false, md.dev(), parent_md.dev(), md.ino(), &roots);
+            let pruned = should_prune(true, false, md.dev(), parent_md.dev(), md.ino(), roots);
             if pruned {
                 count += 1;
                 continue;
@@ -405,8 +474,8 @@ fn withheld_dirs(
     privacy: &PrivacyMap,
     home: &[u8],
     prune_mounts: bool,
+    roots: &HashSet<(u64, u64)>,
 ) -> Vec<(Vec<u8>, u64, u64)> {
-    let roots = crate::mounts::mount_roots();
     let mut out = Vec::new();
     let mut stack = vec![dir.to_vec()];
     while let Some(cur) = stack.pop() {
@@ -437,7 +506,7 @@ fn withheld_dirs(
                 md.dev(),
                 parent_md.dev(),
                 md.ino(),
-                &roots,
+                roots,
             ) {
                 continue;
             }
@@ -467,19 +536,29 @@ fn visible_chain(dir: &[u8], root: &[u8]) -> Vec<Vec<u8>> {
     let mut chain = vec![dir.to_vec()];
     let mut parent = dir.to_vec();
     while parent.as_slice() != root {
-        parent = raw_parent(&parent).to_vec();
-        if parent.is_empty() {
+        let next = raw_parent(&parent);
+        if next.is_empty() || next == parent.as_slice() {
             break;
         }
+        parent = next.to_vec();
         chain.push(parent.clone());
     }
     chain
 }
 
-fn drop_missing(store: &mut Store, run_id: i64, snapshot_id: i64) -> Result<u64, ResumeError> {
-    let dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
-    let mut dropped_skips = 0;
+fn drop_missing(
+    store: &mut Store,
+    run_id: i64,
+    snapshot_id: i64,
+    root: &[u8],
+) -> Result<(), ResumeError> {
+    let mut dirs = store.stored_dirs(run_id).map_err(|_| ResumeError::Store)?;
+    dirs.sort_by_key(|d| d.path.len());
+    let mut removed: Vec<Vec<u8>> = Vec::new();
     for dir in dirs {
+        if removed.iter().any(|gone| under(&dir.path, gone)) {
+            continue;
+        }
         if dir.state != "completed" && dir.state != "skipped" {
             let path = PathBuf::from(OsStr::from_bytes(&dir.path));
             let ok = fs::symlink_metadata(&path)
@@ -489,6 +568,7 @@ fn drop_missing(store: &mut Store, run_id: i64, snapshot_id: i64) -> Result<u64,
                 store
                     .delete_missing_subtree(run_id, snapshot_id, &dir.path)
                     .map_err(|_| ResumeError::Store)?;
+                removed.push(dir.path);
             }
             continue;
         }
@@ -500,38 +580,18 @@ fn drop_missing(store: &mut Store, run_id: i64, snapshot_id: i64) -> Result<u64,
         if same {
             continue;
         }
-        if dir.state == "skipped" {
-            dropped_skips += 1;
-        }
-        let root = store
-            .checkpoint_manifest(run_id)
-            .ok()
-            .flatten()
-            .map(|m| m.root)
-            .unwrap_or_default();
         let parent = raw_parent(&dir.path);
         let ancestors = if parent.is_empty() {
             Vec::new()
         } else {
-            visible_chain(parent, &root)
+            visible_chain(parent, root)
         };
         // The missing directory and every ancestor change in one transaction,
         // so a crash cannot leave a completed parent above a deleted child.
         store
             .drop_missing_chain(run_id, snapshot_id, &dir.path, &ancestors)
             .map_err(|_| ResumeError::Store)?;
+        removed.push(dir.path);
     }
-    Ok(dropped_skips)
-}
-
-fn under(path: &[u8], root: &[u8]) -> bool {
-    path.len() > root.len() && path.starts_with(root) && path.get(root.len()) == Some(&b'/')
-}
-
-fn raw_parent(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|b| *b == b'/') {
-        Some(0) => &path[..1],
-        Some(i) => &path[..i],
-        None => &[],
-    }
+    Ok(())
 }

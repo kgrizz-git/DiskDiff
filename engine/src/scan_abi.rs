@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::batch::{deliver, Batch};
+use crate::db::Store;
 use crate::persist_run::{owner_ready, run_persist, PersistStart};
 use crate::privacy::PrivacyMap;
 use crate::scan::{scan_with_folders, ScanOptions};
@@ -52,6 +53,9 @@ pub unsafe extern "C" fn diskscan_scan_start(
         Ok(cfg) => cfg,
         Err(code) => return code,
     };
+    if persist.as_ref().is_some_and(another_scan_running) {
+        return -5;
+    }
     let floor = persist
         .as_ref()
         .map(|cfg| cfg.floor_bytes)
@@ -61,7 +65,7 @@ pub unsafe extern "C" fn diskscan_scan_start(
     let persist_slot = Arc::new(Mutex::new(PersistOutcome::default()));
     let folders = Arc::new(Mutex::new(None));
     let scan_opts = ScanOptions {
-        root: PathBuf::from(root),
+        root: crate::rawpath::normalize_root(root),
         threads: o.threads.max(1) as usize,
         prune_mounts: o.prune_mounts != 0,
         slow_threshold_ms: 0,
@@ -95,6 +99,14 @@ pub unsafe extern "C" fn diskscan_scan_start(
     });
     *out = Box::into_raw(handle);
     0
+}
+
+/// True when another run of this container is still running. A store that
+/// cannot be read is left to the scan, which reports it as a store error.
+fn another_scan_running(start: &PersistStart) -> bool {
+    Store::open(&start.db_path)
+        .and_then(|store| store.other_running_blocks(&start.container_id, 0))
+        .unwrap_or(false)
 }
 
 /// Parse optional persist arguments. A missing owner identity returns -4
@@ -136,7 +148,7 @@ fn parse_persist(o: &DiskOptions, root: &str) -> Result<Option<PersistStart>, c_
         } else {
             o.tail_cap as usize
         },
-        root: PathBuf::from(root),
+        root: crate::rawpath::normalize_root(root),
         prune_mounts: o.prune_mounts != 0,
     }))
 }

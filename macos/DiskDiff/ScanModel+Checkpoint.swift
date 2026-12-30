@@ -44,7 +44,27 @@ extension ScanModel {
             completion?()
             return
         }
-        loadCheckpointInBackground(root: root, keeping: message, completion: completion)
+        loadCheckpointInBackground(
+            root: Self.withoutTrailingSlash(root), keeping: message, completion: completion
+        )
+    }
+
+    /// The engine stores a root without a trailing slash, and the container
+    /// key and checkpoint lookup must match it.
+    static func withoutTrailingSlash(_ root: String) -> String {
+        var trimmed = Substring(root)
+        while trimmed.count > 1, trimmed.hasSuffix("/") {
+            trimmed = trimmed.dropLast()
+        }
+        return String(trimmed)
+    }
+
+    static func startFailure(_ result: Int32) -> String {
+        switch result {
+        case -4: return "Scan did not start: owner identity is unavailable"
+        case -5: return "Scan did not start: another scan of this folder is running"
+        default: return "start failed rc=\(result)"
+        }
     }
 
     /// Read off the main thread. The result is dropped if a scan or a newer

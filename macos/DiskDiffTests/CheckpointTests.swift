@@ -185,6 +185,14 @@ final class CheckpointTests: XCTestCase {
         XCTAssertEqual(after.first?.logical, 12 << 20)
     }
 
+    func testRootSpellingAndStartFailures() {
+        XCTAssertEqual(ScanModel.withoutTrailingSlash("/a/b//"), "/a/b")
+        XCTAssertEqual(ScanModel.withoutTrailingSlash("/"), "/")
+        XCTAssertTrue(ScanModel.startFailure(-4).contains("owner identity"))
+        XCTAssertTrue(ScanModel.startFailure(-5).contains("another scan"))
+        XCTAssertEqual(ScanModel.startFailure(-1), "start failed rc=-1")
+    }
+
     func testDiscardIsRefusedWhileTheOwnerIsAlive() {
         armHold()
         let model = ScanModel()

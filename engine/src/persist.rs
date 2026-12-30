@@ -50,9 +50,10 @@ pub(crate) fn continue_snapshot(
     run: i64,
     snap: i64,
     identities: &[crate::db::CheckpointIdentity],
+    counters: CheckpointCounters,
 ) -> StoreResult<(Option<SealSummary>, i64)> {
     let mut store = Store::open(&cfg.db_path)?;
-    let outcome = write_checkpointed_seeded(&mut store, &cfg, &rx, run, snap, identities);
+    let outcome = write_checkpointed_seeded(&mut store, &cfg, &rx, run, snap, identities, counters);
     if outcome.is_err() {
         let _ = store.finish_incomplete_scan(run, snap, "failed", 0, 0, unix_now(), &[]);
     }
@@ -152,7 +153,8 @@ fn write_checkpointed(
     run: i64,
     snap: i64,
 ) -> StoreResult<(Option<SealSummary>, i64)> {
-    write_checkpointed_seeded(store, cfg, rx, run, snap, &[])
+    let counters = CheckpointCounters::default();
+    write_checkpointed_seeded(store, cfg, rx, run, snap, &[], counters)
 }
 
 fn write_checkpointed_seeded(
@@ -162,6 +164,7 @@ fn write_checkpointed_seeded(
     run: i64,
     snap: i64,
     identities: &[crate::db::CheckpointIdentity],
+    counters: CheckpointCounters,
 ) -> StoreResult<(Option<SealSummary>, i64)> {
     let Some((dev, uuid)) = crate::volume_id::root_identity(&cfg.root) else {
         return Err(crate::db::StoreError::CheckpointRejected);
@@ -178,13 +181,7 @@ fn write_checkpointed_seeded(
         prune_mounts: cfg.prune_mounts,
     });
     buf.seed_writer(identities);
-    let hidden = store
-        .stored_deltas(run)
-        .unwrap_or_default()
-        .iter()
-        .map(|delta| delta.hidden_logical)
-        .sum();
-    buf.seed_hidden(hidden);
+    buf.seed_counters(counters);
     let mut finish = FinishState::new();
     loop {
         let msg = match rx.recv_timeout(Duration::from_millis(200)) {
