@@ -278,6 +278,15 @@ fn cancel_then_resume_matches_uninterrupted_scan() {
         |_| {},
     )
     .expect("full");
+    // Compared before the totals, so that a difference names its folder.
+    assert_eq!(
+        entry_paths(&db, run_id),
+        entry_paths(&full_db, latest_run(&full_db))
+    );
+    assert_eq!(
+        files_per_folder(&db, run_id),
+        files_per_folder(&full_db, latest_run(&full_db))
+    );
     assert_eq!(resumed.entries, full.entries);
     assert_eq!(resumed.files, full.files);
     assert_eq!(resumed.dirs, full.dirs);
@@ -292,10 +301,6 @@ fn cancel_then_resume_matches_uninterrupted_scan() {
     assert_eq!(
         resumed_tree.root_total().entry.size_ondisk,
         full_tree.root_total().entry.size_ondisk
-    );
-    assert_eq!(
-        entry_paths(&db, run_id),
-        entry_paths(&full_db, latest_run(&full_db))
     );
     assert_eq!(
         rollup_ondisk(&db, run_id),
@@ -331,6 +336,21 @@ fn entry_paths(db: &Path, run_id: i64) -> Vec<Vec<u8>> {
         .unwrap();
     let rows = stmt.query_map([snap], |r| r.get(0)).unwrap();
     rows.map(|r| r.unwrap()).collect()
+}
+
+fn files_per_folder(db: &Path, run_id: i64) -> Vec<(String, i64)> {
+    let snap = snapshot_of(db, run_id);
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "select cast(parent_path as text), sum(file_count) from small_file_rollups
+             where snapshot_id=?1 group by parent_path order by parent_path",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([snap], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    rows.map(Result::unwrap).collect()
 }
 
 fn rollup_ondisk(db: &Path, run_id: i64) -> i64 {
