@@ -25,7 +25,7 @@ Known limits:
 - A restored result omits files under the 10 MiB floor, and so does a resumed one for finished folders.
 - A finished folder is not read again. Files removed from it between the stop and the resume can stay listed, with their old link counts and shared flag.
 - Launch restore loads every stored row before it applies the 20,000-row cap.
-- The GUI tests have their own scheme, `DiskDiffUI`, because they need macOS Automation Mode. They have not been run on the development Mac, and nobody has checked the new UI by hand.
+- The GUI tests have their own scheme, `DiskDiffUI`, because they need macOS Automation Mode. They pass in CI but have not been run on the development Mac, and nobody has checked the new UI by hand.
 
 Acceptance cases still without a test:
 
