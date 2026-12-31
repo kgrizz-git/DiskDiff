@@ -20,11 +20,15 @@ final class CheckpointUITests: XCTestCase {
         holdFile = base.appendingPathComponent("hold")
         let held = tree.appendingPathComponent("held")
         try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
-        try Data("small".utf8).write(to: held.appendingPathComponent("inside.txt"))
-        // Sparse, so it costs no disk. Only files of 10 MiB or more are restored.
-        let large = tree.appendingPathComponent("large.bin")
-        XCTAssertTrue(FileManager.default.createFile(atPath: large.path, contents: nil))
-        let handle = try FileHandle(forWritingTo: large)
+        try makeLargeFile(tree.appendingPathComponent("large.bin"))
+        try makeLargeFile(held.appendingPathComponent("inside.bin"))
+    }
+
+    /// Saved and restored results list only files of 10 MiB or more. A sparse
+    /// file reaches that size without using the disk.
+    private func makeLargeFile(_ url: URL) throws {
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: 11 << 20)
         try handle.close()
     }
@@ -41,8 +45,8 @@ final class CheckpointUITests: XCTestCase {
         app.buttons["scanButton"].click()
 
         waitForProvenance(containing: "· complete ·")
-        XCTAssertTrue(app.staticTexts["large.bin"].exists)
-        XCTAssertTrue(app.staticTexts["inside.txt"].exists)
+        XCTAssertTrue(app.staticTexts["large.bin"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["inside.bin"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["resumeButton"].exists)
     }
 
@@ -53,11 +57,11 @@ final class CheckpointUITests: XCTestCase {
         waitForProvenance(containing: "· incomplete ·")
         XCTAssertEqual(app.textFields["folderField"].value as? String, tree.path)
         XCTAssertTrue(app.staticTexts["large.bin"].exists)
-        XCTAssertFalse(app.staticTexts["inside.txt"].exists)
+        XCTAssertFalse(app.staticTexts["inside.bin"].exists)
 
         app.buttons["resumeButton"].click()
         waitForProvenance(containing: "· complete ·")
-        XCTAssertTrue(app.staticTexts["inside.txt"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["inside.bin"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["resumeButton"].exists)
 
         // A sealed scan leaves nothing to restore.
@@ -72,7 +76,7 @@ final class CheckpointUITests: XCTestCase {
 
         launch(holding: false)
         waitForProvenance(containing: "· incomplete ·")
-        XCTAssertEqual(app.buttons["scanButton"].title, "New scan")
+        XCTAssertEqual(app.buttons["scanButton"].label, "New scan")
         app.buttons["scanButton"].click()
 
         waitForProvenance(containing: "· complete ·")
@@ -154,16 +158,37 @@ final class CheckpointUITests: XCTestCase {
         launch(holding: true)
         choose(tree.path)
         app.buttons["scanButton"].click()
-        let running = NSPredicate(format: "title == %@", "Cancel")
+        let running = NSPredicate(format: "label == %@", "Cancel")
         expectation(for: running, evaluatedWith: app.buttons["scanButton"])
         waitForExpectations(timeout: 30)
-        // The store commits on a two-second timer.
-        Thread.sleep(forTimeInterval: 4)
+        waitForStoredFile()
         app.buttons["scanButton"].click()
         waitForProvenance(containing: "· cancelled ·")
         XCTAssertTrue(app.buttons["resumeButton"].waitForExistence(timeout: 10))
         app.terminate()
         try? FileManager.default.removeItem(at: holdFile)
+    }
+
+    /// Wait for the scan to commit the unheld file, so cancelling keeps it.
+    private func waitForStoredFile() {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if storedFileCount() > 0 { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("the scan stored no checkpoint")
+    }
+
+    private func storedFileCount() -> Int32 {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard sqlite3_open_v2(store.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return 0 }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "select count(*) from entries where size_logical >= \(11 << 20)"
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return 0 }
+        return sqlite3_column_int(statement, 0)
     }
 
     private func waitForProvenance(
