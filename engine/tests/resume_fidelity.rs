@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::*;
+use diskscan::db::Store;
 use diskscan::resume::ResumeError;
 
 fn clone_file(from: &Path, to: &Path) {
@@ -213,6 +214,48 @@ fn every_identity_mismatch_refuses_and_keeps_the_checkpoint() {
     }
     set(&original);
     assert!(resume(&root, &db, run).expect("resume").complete);
+}
+
+#[test]
+fn a_lost_store_secret_makes_the_checkpoint_unusable() {
+    let dir = Scratch::new("fidelity-secret");
+    let root = dir.0.join("tree");
+    shared_tree(&root);
+    let db = dir.0.join("index.db");
+    let run = interrupt_in_held(&root, &db);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("delete from cp_secret", [])
+        .unwrap();
+    assert_eq!(
+        resume(&root, &db, run).err(),
+        Some(ResumeError::NotResumable)
+    );
+    assert!(!Store::open(&db).unwrap().checkpoint_usable(run).unwrap());
+}
+
+#[test]
+fn a_changed_withheld_mount_count_rewalks_the_directory() {
+    let dir = Scratch::new("fidelity-mount-count");
+    let root = dir.0.join("tree");
+    shared_tree(&root);
+    let db = dir.0.join("index.db");
+    let run = interrupt_in_held(&root, &db);
+    // What a mount that has since gone from below `done` would have stored.
+    let changed = rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "update cp_withheld_agg set mount_boundaries=1
+             where path like cast('%/done' as blob)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let resumed = resume(&root, &db, run).expect("resume");
+    assert_eq!(resumed.mount_boundaries, 0);
+    let full_db = dir.0.join("full.db");
+    let (full, full_run) = full_scan(&root, &full_db);
+    assert_same_scan(&resumed, &db, run, &full, &full_db, full_run);
 }
 
 /// The manifest with one identity field replaced by a different value.

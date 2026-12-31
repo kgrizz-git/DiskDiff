@@ -348,3 +348,45 @@ fn new_mount_under_a_completed_directory_refuses_resume() {
     assert_eq!(err, ResumeError::Refused);
     assert!(Store::open(&db).unwrap().checkpoint_usable(run_id).unwrap());
 }
+
+#[test]
+fn an_ejected_mount_under_a_completed_directory_refuses_resume() {
+    let vol = Hfs::mount("eject");
+    fill(&vol.mount);
+    let nested = Hfs::mount("eject-nested");
+    let point = vol.mount.join("keep/mnt");
+    fs::create_dir(&point).unwrap();
+    remount(&nested.image, &nested.mount, &point);
+    let db = vol.image.parent().unwrap().join("index.sqlite3");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let scan_cancel = Arc::clone(&cancel);
+    let root = vol.mount.clone();
+    let db_scan = db.clone();
+    let join = thread::spawn(move || {
+        persist_checkpointed(
+            &opts(&root),
+            &db_scan,
+            "case",
+            1024,
+            scan_cancel,
+            skip(),
+            |_| thread::sleep(Duration::from_millis(1)),
+        )
+    });
+    let run_id = wait_dir_state(&db, b"/keep", "completed");
+    cancel.store(true, Ordering::SeqCst);
+    let _ = join.join().unwrap().expect("scan");
+    detach(&point);
+    let err = resume_scan(
+        &db,
+        run_id,
+        &opts(&vol.mount),
+        1024,
+        Arc::new(AtomicBool::new(false)),
+        skip(),
+        |_| {},
+    )
+    .err();
+    assert_eq!(err, Some(ResumeError::Refused));
+    assert!(Store::open(&db).unwrap().checkpoint_usable(run_id).unwrap());
+}

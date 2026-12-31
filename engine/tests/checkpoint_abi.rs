@@ -347,6 +347,145 @@ fn resume_seals_and_cli_db_stores_folder_totals() {
 }
 
 #[test]
+fn the_cli_resumes_a_cancelled_scan_and_seals_it() {
+    let dir = scratch("cli-resume");
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("keep")).unwrap();
+    fs::write(root.join("keep/a.txt"), b"abcd").unwrap();
+    for i in 0..800 {
+        fs::write(root.join(format!("f{i}")), b"x").unwrap();
+    }
+    let db = dir.join("index.sqlite3");
+    assert_eq!(persist_cancel(&root, &db).persisted, 0);
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_diskscan-cli"))
+        .args([
+            root.to_str().unwrap(),
+            "--quiet",
+            "--db",
+            db.to_str().unwrap(),
+            "--container",
+            "ckpt",
+            "--resume",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let (runs, status, complete): (i64, String, i64) = conn
+        .query_row(
+            "select (select count(*) from scan_runs), r.status, s.complete
+             from scan_runs r join snapshots s on s.run_id = r.id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((runs, status.as_str(), complete), (1, "complete", 1));
+    let keep: i64 = conn
+        .query_row(
+            "select folder_logical from entries where kind='dir' and raw_path=?1",
+            [root.join("keep").as_os_str().as_encoded_bytes()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(keep, 4);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+extern "C" fn keep_paths(entries: *const DiskEntry, n: usize, user: *mut c_void) -> i32 {
+    let paths = unsafe { &mut *(user as *mut Vec<String>) };
+    for i in 0..n {
+        let entry = unsafe { &*entries.add(i) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(entry.path as *const u8, entry.path_len as usize) };
+        paths.push(String::from_utf8_lossy(bytes).into_owned());
+    }
+    0
+}
+
+/// The stored row count and every path both incomplete reads stream.
+fn read_incomplete(db: &std::path::Path, run: i64) -> (u64, Vec<String>) {
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let (mut total, mut visible, mut incomplete) = (0u64, 0u32, 0i32);
+    let mut paths: Vec<String> = Vec::new();
+    let user = &mut paths as *mut Vec<String> as *mut c_void;
+    let entries = unsafe {
+        diskscan_checkpoint_entries(
+            db_c.as_ptr(),
+            run,
+            Some(keep_paths),
+            user,
+            &mut total,
+            &mut incomplete,
+        )
+    };
+    let folders = unsafe {
+        diskscan_checkpoint_folders(
+            db_c.as_ptr(),
+            run,
+            0,
+            Some(keep_paths),
+            user,
+            &mut visible,
+            &mut incomplete,
+        )
+    };
+    assert_eq!((entries, folders, incomplete), (0, 0, 1));
+    paths.sort();
+    (total, paths)
+}
+
+#[test]
+fn incomplete_reads_omit_another_users_rows() {
+    let dir = scratch("hidden-read");
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("keep")).unwrap();
+    for i in 0..800 {
+        fs::write(root.join(format!("f{i}")), b"x").unwrap();
+    }
+    let db = dir.join("index.sqlite3");
+    persist_cancel(&root, &db);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let run: i64 = conn
+        .query_row("select id from scan_runs", [], |r| r.get(0))
+        .unwrap();
+    let before = read_incomplete(&db, run);
+    assert!(
+        before.0 > 0 && !before.1.is_empty(),
+        "nothing to read: {before:?}"
+    );
+
+    // Rows the scan never writes, to check the reads filter on their own.
+    conn.execute_batch(
+        "create temp table other as select * from entries where kind='dir' limit 1;
+         update other set path='/Users/diskdiff-other/private',
+                          raw_path=cast('/Users/diskdiff-other/private' as blob);
+         insert into entries select * from other;
+         update other set path='/Users/diskdiff-other/private.bin', kind='file',
+                          raw_path=cast('/Users/diskdiff-other/private.bin' as blob);
+         insert into entries select * from other;",
+    )
+    .unwrap();
+    conn.execute(
+        "insert into cp_dir(run_id, path, state)
+         values(?1, cast('/Users/diskdiff-other/private' as blob), 'open')",
+        [run],
+    )
+    .unwrap();
+    let (total, paths) = read_incomplete(&db, run);
+    assert_eq!(total, before.0, "another user's row was counted");
+    assert!(
+        paths.iter().all(|path| !path.contains("diskdiff-other")),
+        "{paths:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_without_db_stays_in_memory() {
     let dir = scratch("plain");
     fs::write(dir.join("f"), b"hello").unwrap();

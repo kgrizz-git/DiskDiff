@@ -289,8 +289,9 @@ impl Store {
     }
 }
 
-/// Create the store secret once. A missing secret makes every checkpoint
-/// unusable, so migration and open both call this.
+/// Create the store secret once. Migration and open both call this. A secret
+/// that has to be replaced cannot check the digests written with the lost one,
+/// so every checkpoint stored so far is made unusable first.
 pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
     let present: bool = store.conn.query_row(
         "select exists(select 1 from cp_secret where id=1 and length(secret)=32)",
@@ -305,6 +306,11 @@ pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
     if rc != 0 {
         return Err(StoreError::CheckpointRejected);
     }
+    store.conn.execute(
+        "update scan_runs set resume_json=null
+         where id in (select run_id from checkpoint_meta)",
+        [],
+    )?;
     store.conn.execute(
         "insert or replace into cp_secret(id, secret) values(1, ?1)",
         params![secret.as_slice()],

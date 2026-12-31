@@ -449,3 +449,61 @@ fn issue_row(issue: &crate::issues::ScanIssue) -> CheckpointIssue {
         skipped: i64::from(issue.detail.starts_with("skipped")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf() -> CheckpointBuf {
+        CheckpointBuf::new(CheckpointSpec {
+            run_id: 1,
+            snapshot_id: 1,
+            container_id: "c".into(),
+            root: b"/r".to_vec(),
+            root_dev: 1,
+            volume_uuid: "u".into(),
+            engine_version: "e".into(),
+            floor_bytes: 1,
+            prune_mounts: true,
+        })
+    }
+
+    fn file(i: usize) -> Entry {
+        Entry {
+            path: format!("/r/{i}").into_bytes(),
+            dev: 1,
+            ino: i as u64,
+            clone_id: 0,
+            kind: Kind::File,
+            nlink: 1,
+            size_logical: 10,
+            size_ondisk: 10,
+            birth_ns: 0,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            dataless: false,
+            sparse: false,
+            mount_point: false,
+        }
+    }
+
+    #[test]
+    fn a_commit_is_due_at_the_row_limit() {
+        let mut buf = buf();
+        for i in 1..COMMIT_ROWS {
+            buf.push_entry(file(i));
+        }
+        assert!(!buf.due());
+        buf.push_entry(file(COMMIT_ROWS));
+        assert!(buf.due());
+    }
+
+    #[test]
+    fn a_commit_is_due_after_the_interval() {
+        let mut buf = buf();
+        buf.push_entry(file(1));
+        assert!(!buf.due());
+        buf.last_commit = Instant::now() - COMMIT_EVERY;
+        assert!(buf.due());
+    }
+}
