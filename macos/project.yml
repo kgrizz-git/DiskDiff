@@ -73,7 +73,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.kgrizz-git.DiskDiff.UITests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_IDENTITY: "-"
-        ENABLE_APP_SANDBOX: NO
+        # The runner must write its fixtures, so it cannot be sandboxed.
+        CODE_SIGN_ENTITLEMENTS: DiskDiffUITests.entitlements
         TEST_TARGET_NAME: DiskDiff
 
 schemes:
