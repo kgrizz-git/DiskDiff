@@ -136,11 +136,12 @@ fn hex_digit(byte: u8) -> Option<u8> {
 pub struct RollupTopUp {
     pub parent: Vec<u8>,
     pub mime: &'static str,
+    pub month: String,
     pub ondisk: i64,
 }
 
 /// Add owed bytes to a committed rollup row of the same folder, preferring the
-/// file's own kind. This runs inside the seal, so it is applied at most once.
+/// file's own kind and month. This runs inside the seal, so it is applied at most once.
 pub fn apply_top_ups(
     tx: &Transaction<'_>,
     snapshot_id: i64,
@@ -151,12 +152,14 @@ pub fn apply_top_ups(
             "update small_file_rollups set total_ondisk = total_ondisk + ?4
              where rowid = (select rowid from small_file_rollups
                             where snapshot_id=?1 and parent_path=?2
-                            order by mime_bucket=?3 desc, created_bucket limit 1)",
+                            order by mime_bucket=?3 desc, created_bucket=?5 desc,
+                                     created_bucket limit 1)",
             params![
                 snapshot_id,
                 crate::writer::encode_path(&row.parent),
                 row.mime,
-                row.ondisk
+                row.ondisk,
+                row.month
             ],
         )?;
     }

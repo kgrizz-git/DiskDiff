@@ -5,6 +5,9 @@
 //! happen at 512 pending rows, every 2 seconds, and on cancel or finish.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::checkpoint_note::{CheckpointNote, DirNote};
@@ -252,12 +255,7 @@ impl CheckpointBuf {
         let mime = MimeBucket::of(&String::from_utf8_lossy(name));
         let birth_s = entry.birth_ns / 1_000_000_000;
         let mtime_s = (entry.mtime_ns / 1_000_000_000) as i64;
-        let bucket_ts = if entry.birth_ns > 0 {
-            birth_s
-        } else {
-            mtime_s.max(0) as u64
-        };
-        let key = (parent.to_vec(), month_bucket(bucket_ts), mime);
+        let key = (parent.to_vec(), created_bucket(entry), mime);
         let agg = self.rollups.entry(key.clone()).or_default();
         agg.files += 1;
         agg.logical += entry.size_logical as i64;
@@ -415,7 +413,13 @@ impl CheckpointBuf {
                 new_link
             };
             if uncounted {
+                // The identity row has no times, so read them from the file.
+                let file = Path::new(OsStr::from_bytes(path));
+                let month = std::fs::symlink_metadata(file)
+                    .ok()
+                    .map(|md| created_bucket(&Entry::from_metadata(file, &md)));
                 owed.push(RollupTopUp {
+                    month: month.unwrap_or_default(),
                     parent: parent.to_vec(),
                     mime: MimeBucket::of(&String::from_utf8_lossy(name)).as_str(),
                     ondisk: id.ondisk,
@@ -447,6 +451,16 @@ impl CheckpointBuf {
             }
         }
     }
+}
+
+/// The rollup month of a file: its birth time, or its mtime without one.
+fn created_bucket(entry: &Entry) -> String {
+    let ns = if entry.birth_ns > 0 {
+        entry.birth_ns
+    } else {
+        entry.mtime_ns
+    };
+    month_bucket(ns / 1_000_000_000)
 }
 
 fn is_small(entry: &Entry, floor: u64) -> bool {

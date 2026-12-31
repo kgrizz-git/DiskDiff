@@ -141,6 +141,13 @@ fn a_rollup_regains_bytes_whose_first_sighting_was_removed() {
     write(&gone.join("small"), 5_000);
     fs::hard_link(gone.join("small"), kept.join("small")).unwrap();
     write(&kept.join("own"), 100);
+    // An older month in the same folder. The bytes must not move into it.
+    let touched = Command::new("touch")
+        .args(["-t", "202001150000"])
+        .arg(kept.join("own"))
+        .status()
+        .unwrap();
+    assert!(touched.success());
     let db = dir.0.join("index.db");
     let kept_name = kept.file_name().unwrap().to_str().unwrap();
     let run = interrupt_with(1, &root, &db, &gone.join("nested"), &[completed(kept_name)]);
@@ -156,6 +163,8 @@ fn a_rollup_regains_bytes_whose_first_sighting_was_removed() {
     fs::remove_dir_all(&gone).unwrap();
     let resumed = resume(&root, &db, run).expect("resume");
     assert_eq!(count(&db, &kept_bytes), 4_096 + 8_192);
+    let old_month = format!("{kept_bytes} and created_bucket like '2020-%'");
+    assert_eq!(count(&db, &old_month), 4_096);
     let full_db = dir.0.join("full.db");
     let (full, full_run) = full_scan(&root, &full_db);
     assert_same_scan(&resumed, &db, run, &full, &full_db, full_run);
