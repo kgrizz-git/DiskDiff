@@ -31,6 +31,25 @@ pub(crate) struct Seen {
     merged: HashMap<u32, u32>,
     /// (group, containing folder)
     members: Vec<(u32, u32)>,
+    /// Restored sightings that were not the first count of one of their keys.
+    orphans: Vec<Orphan>,
+}
+
+struct Orphan {
+    link: Option<(u64, u64)>,
+    clone: Option<(u64, u64)>,
+    ondisk: u64,
+}
+
+/// Bytes of shared files whose first-counted sighting no longer exists.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Orphaned {
+    /// Missing from the hardlink-deduped total.
+    pub ondisk: u64,
+    /// Missing from the hardlink- and clone-deduped total.
+    pub deduped: u64,
+    /// Sightings restored as duplicate links that are now the only count.
+    pub links: u64,
 }
 
 impl Seen {
@@ -49,7 +68,40 @@ impl Seen {
         first_inode: bool,
         first_clone: bool,
     ) {
+        let link = (e.nlink > 1).then_some((e.dev, e.ino));
+        let clone = (e.clone_id != 0).then_some((e.dev, e.clone_id));
+        if (link.is_some() && !first_inode) || (clone.is_some() && !first_clone) {
+            self.orphans.push(Orphan {
+                link,
+                clone,
+                ondisk: e.size_ondisk,
+            });
+        }
         let _ = self.observe(e, folder, first_inode, first_clone);
+    }
+
+    /// Count each restored file whose first sighting was in a directory that
+    /// was re-listed or removed, and that the resumed walk did not see again.
+    /// Call once, after the walk.
+    pub(crate) fn claim_orphans(&mut self) -> Orphaned {
+        let mut found = Orphaned::default();
+        for orphan in std::mem::take(&mut self.orphans) {
+            let new_link = orphan
+                .link
+                .is_some_and(|key| self.counted_links.insert(key));
+            if new_link {
+                found.ondisk += orphan.ondisk;
+                found.links += 1;
+            }
+            let uncounted = match orphan.clone {
+                Some(key) => self.counted_clones.insert(key),
+                None => new_link,
+            };
+            if uncounted {
+                found.deduped += orphan.ondisk;
+            }
+        }
+        found
     }
 
     fn observe(

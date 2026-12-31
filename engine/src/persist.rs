@@ -215,7 +215,9 @@ fn write_checkpointed_seeded(
     buf.set_counters(finish.counters.clone());
     buf.commit(store, true)?;
     if finish.seal {
+        let owed = buf.orphan_rollup_bytes();
         let mut w = store.start_snapshot_writer(snap, &cfg.container_id, cfg.floor_bytes);
+        w.top_up_rollups(owed);
         if !finish.folders.is_empty() {
             w.push_folders(&finish.folders)?;
         }

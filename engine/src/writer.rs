@@ -98,6 +98,8 @@ pub struct SnapshotWriter<'a> {
     /// Folder totals pushed for seal. Checkpoint directory rows already exist,
     /// so seal updates their folder columns from this list.
     folder_rows: Vec<(Vec<u8>, i64, i64, i64)>,
+    /// Bytes a resume adds to rollups an earlier checkpoint committed.
+    top_ups: Vec<crate::db::seal::RollupTopUp>,
     pub written: u64,
     pub rolled_up: u64,
 }
@@ -126,6 +128,7 @@ impl<'a> SnapshotWriter<'a> {
             physical_ondisk: None,
             root_total: None,
             folder_rows: Vec::new(),
+            top_ups: Vec::new(),
             written: 0,
             rolled_up: 0,
         }
@@ -291,6 +294,10 @@ impl<'a> SnapshotWriter<'a> {
         self.physical_ondisk = Some(bytes as i64);
     }
 
+    pub(crate) fn top_up_rollups(&mut self, owed: Vec<crate::db::seal::RollupTopUp>) {
+        self.top_ups = owed;
+    }
+
     /// Write rollups and issues, fill the snapshot totals, and cache
     /// descendant-inclusive per-folder totals in `rollup_cache`.
     pub fn seal(self) -> StoreResult<SealSummary> {
@@ -343,6 +350,7 @@ impl<'a> SnapshotWriter<'a> {
                 params![self.snapshot_id],
             )?;
         }
+        crate::db::seal::apply_top_ups(&tx, self.snapshot_id, &self.top_ups)?;
         let mut rollup_rows = 0i64;
         {
             let mut stmt = tx.prepare_cached(INSERT_ROLLUP)?;

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::checkpoint_note::{CheckpointNote, DirNote};
+use crate::db::seal::RollupTopUp;
 use crate::db::{month_bucket, MimeBucket};
 use crate::db::{
     CheckpointCommit, CheckpointCounters, CheckpointDir, CheckpointIdentity, CheckpointIssue,
@@ -62,6 +63,8 @@ pub(crate) struct CheckpointBuf {
     /// Updated into the checkpoint whenever those rollups flush.
     sub_sums: HashMap<Vec<u8>, (i64, i64)>,
     pending_identity: HashMap<Vec<u8>, usize>,
+    /// Restored small files that were not the first counted sighting.
+    orphans: Vec<CheckpointIdentity>,
     /// Writer-order first-count flags, kept for the whole scan so an identity
     /// note can arrive after its entry has already been committed.
     writer_flags: HashMap<Vec<u8>, (bool, bool)>,
@@ -93,6 +96,7 @@ impl CheckpointBuf {
             seen_small_clones: HashSet::new(),
             sub_sums: HashMap::new(),
             pending_identity: HashMap::new(),
+            orphans: Vec::new(),
             writer_flags: HashMap::new(),
             counters: CheckpointCounters::default(),
             seq_base: 0,
@@ -377,10 +381,46 @@ impl CheckpointBuf {
         self.counters = counters;
     }
 
+    /// Rollup bytes still owed to restored small files whose counted sighting
+    /// was removed and was not seen again. Call once, after the last entry.
+    pub(crate) fn orphan_rollup_bytes(&mut self) -> Vec<RollupTopUp> {
+        let mut owed = Vec::new();
+        for id in std::mem::take(&mut self.orphans) {
+            let Some(path) = id.raw_path.as_deref() else {
+                continue;
+            };
+            let (parent, name) = split_raw(path);
+            if name.starts_with(b"._") {
+                continue;
+            }
+            let dev = id.dev as u64;
+            let new_link = id.nlink > 1 && self.seen_small.insert((dev, id.ino as u64));
+            let uncounted = if id.clone_id != 0 {
+                self.seen_small_clones.insert((dev, id.clone_id as u64))
+            } else {
+                new_link
+            };
+            if uncounted {
+                owed.push(RollupTopUp {
+                    parent: parent.to_vec(),
+                    mime: MimeBucket::of(&String::from_utf8_lossy(name)).as_str(),
+                    ondisk: id.ondisk,
+                });
+            }
+        }
+        owed
+    }
+
     /// Seed writer-order dedupe from identity rows that survived resume.
     pub(crate) fn seed_writer(&mut self, identities: &[CheckpointIdentity]) {
         self.seq_base = identities.iter().map(|id| id.seq).max().unwrap_or(0);
         for id in identities {
+            let small = !id.withheld && (id.logical as u64) < self.spec.floor_bytes;
+            let later = (id.nlink > 1 && !id.writer_first_inode)
+                || (id.clone_id != 0 && !id.writer_first_clone);
+            if small && later {
+                self.orphans.push(id.clone());
+            }
             if id.withheld || !id.writer_first_inode && !id.writer_first_clone {
                 continue;
             }

@@ -203,6 +203,19 @@ where
     folders.finish(&mut lock(&seen));
     let issues_out = lock(&issues).clone();
     let cancelled = cancel.load(Ordering::Relaxed);
+    if !cancelled {
+        // Only a resumed walk restores sightings, so a fresh scan adds nothing.
+        let orphaned = lock(&seen).claim_orphans();
+        counters
+            .ondisk
+            .fetch_add(orphaned.ondisk, Ordering::Relaxed);
+        counters
+            .ondisk_deduped
+            .fetch_add(orphaned.deduped, Ordering::Relaxed);
+        counters
+            .hardlinks_deduped
+            .fetch_sub(orphaned.links, Ordering::Relaxed);
+    }
     let unreadable = counters.unreadable.load(Ordering::Relaxed);
     let stats = ScanStats {
         entries: counters.entries.load(Ordering::Relaxed),

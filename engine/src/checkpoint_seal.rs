@@ -132,6 +132,37 @@ fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
+/// On-disk bytes owed to one folder's committed rollup.
+pub struct RollupTopUp {
+    pub parent: Vec<u8>,
+    pub mime: &'static str,
+    pub ondisk: i64,
+}
+
+/// Add owed bytes to a committed rollup row of the same folder, preferring the
+/// file's own kind. This runs inside the seal, so it is applied at most once.
+pub fn apply_top_ups(
+    tx: &Transaction<'_>,
+    snapshot_id: i64,
+    owed: &[RollupTopUp],
+) -> StoreResult<()> {
+    for row in owed {
+        tx.execute(
+            "update small_file_rollups set total_ondisk = total_ondisk + ?4
+             where rowid = (select rowid from small_file_rollups
+                            where snapshot_id=?1 and parent_path=?2
+                            order by mime_bucket=?3 desc, created_bucket limit 1)",
+            params![
+                snapshot_id,
+                crate::writer::encode_path(&row.parent),
+                row.mime,
+                row.ondisk
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// Drop the checkpoint after a successful seal.
 pub fn clear_sealed_checkpoint(tx: &Transaction<'_>, run_id: i64) -> StoreResult<()> {
     crate::db::checkpoint::delete_checkpoint(tx, run_id)
