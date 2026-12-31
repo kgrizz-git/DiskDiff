@@ -113,10 +113,12 @@ struct ContentView: View {
             model.confirmDiscard = { root in
                 Self.confirmDiscard(root: root)
             }
+            let typed = folder
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 model.restoreLatestCheckpoint { continuation.resume() }
             }
-            if model.hasScanned, !model.scanRoot.isEmpty {
+            // Keep a folder the user typed while the checkpoint was loading.
+            if folder == typed, model.hasScanned, !model.scanRoot.isEmpty {
                 folder = model.scanRoot
             }
         }

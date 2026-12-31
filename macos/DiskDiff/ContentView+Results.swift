@@ -142,7 +142,7 @@ extension ContentView {
         }
         return [
             ("entries", "\(model.entries)"),
-            ("files", "\(model.files)"),
+            ("files", model.fileCountUnknown ? "—" : "\(model.files)"),
             ("folders", "\(model.dirs)"),
             ("logical", ByteFormat.string(model.logical)),
             ("on disk", ByteFormat.string(model.ondisk)),

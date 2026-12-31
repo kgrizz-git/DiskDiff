@@ -163,6 +163,28 @@ extension ScanModel {
         return replaced.count
     }
 
+    /// A resume that ends incomplete has dropped the saved rows of folders it
+    /// did not list again. Take the restored files among them off the screen.
+    func dropUnsavedRows(_ unseen: Set<String>, completion: (() -> Void)?) {
+        guard !unseen.isEmpty, !lastComplete, checkpointRunId > 0 else {
+            completion?()
+            return
+        }
+        let store = Self.storeURL.path
+        let (runId, root, load) = (checkpointRunId, scanRoot, checkpointLoad)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let saved = Self.checkpointRows(store: store, runId: runId, root: root)
+            DispatchQueue.main.async {
+                defer { completion?() }
+                guard let self, let saved, self.checkpointLoad == load, !self.running else { return }
+                let gone = unseen.subtracting(saved.map(\.id))
+                guard !gone.isEmpty else { return }
+                self.rows.removeAll { !$0.isDir && gone.contains($0.id) }
+                self.recentRows.removeAll { !$0.isDir && gone.contains($0.id) }
+            }
+        }
+    }
+
     /// Discard a blocked running checkpoint after the caller confirms.
     func discardBlockedCheckpoint() {
         guard checkpointBlocked, checkpointRunId > 0, confirmDiscard?(scanRoot) == true else { return }
@@ -217,12 +239,14 @@ extension ScanModel {
         let filesOnly = rows.filter { !$0.isDir }
         self.rows = Array(filesOnly.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(Self.rowCap))
         recentRows = Array(filesOnly.sorted { $0.createdStamp > $1.createdStamp }.prefix(Self.rowCap))
+        let kept = Set(self.rows.map(\.id)).union(recentRows.map(\.id))
+        queryRuntime.filesTrimmed = filesOnly.contains { !kept.contains($0.id) }
         entries = found.entries
         logical = found.logical
         ondisk = found.ondisk
         unreadable = found.unreadable
         skippedDirs = found.skipped
-        files = UInt64(filesOnly.filter { $0.kind == 0 }.count)
+        fileCountUnknown = true
         dirs = UInt64(rows.filter(\.isDir).count)
         applyFolderTotals(loaded.folders, visible: loaded.visibleFolders)
         runId = found.runId

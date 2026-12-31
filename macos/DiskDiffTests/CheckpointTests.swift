@@ -63,6 +63,7 @@ final class CheckpointTests: XCTestCase {
         let folder = try XCTUnwrap(restored.rows.first { $0.name == "hold" && $0.isDir })
         XCTAssertNotEqual(folder.folderSize, .unknown)
         XCTAssertFalse(restored.complete)
+        XCTAssertTrue(restored.fileCountUnknown)
     }
 
     func testResumeSealsTheRestoredCheckpoint() throws {
@@ -79,6 +80,7 @@ final class CheckpointTests: XCTestCase {
 
         XCTAssertEqual(model.status, "complete")
         XCTAssertTrue(model.complete)
+        XCTAssertFalse(model.fileCountUnknown)
         XCTAssertEqual(model.persisted, 1)
         XCTAssertGreaterThan(model.snapshotId, 0)
         XCTAssertFalse(model.canResume)
@@ -185,6 +187,37 @@ final class CheckpointTests: XCTestCase {
         XCTAssertEqual(after.first?.logical, 12 << 20)
     }
 
+    func testCancelledResumeDropsRowsItNoLongerSaves() throws {
+        try writeSparse("gone.bin", megabytes: 13)
+        _ = try cancelHeldScan()
+        let model = ScanModel()
+        let restored = expectation(description: "restored")
+        model.showCheckpoint(for: tree.path) { restored.fulfill() }
+        wait(for: [restored], timeout: 10)
+        XCTAssertTrue(model.rows.contains { $0.name == "gone.bin" })
+        try FileManager.default.removeItem(at: tree.appendingPathComponent("gone.bin"))
+
+        armHold()
+        let finished = expectation(description: "cancelled resume")
+        model.resume { finished.fulfill() }
+        // The resume first drops the unfinished rows, then saves what it lists.
+        waitUntil(timeout: 15) {
+            self.storedFileCount(named: "gone.bin") == 0 && self.storedFileCount(named: "large.bin") == 1
+        }
+        model.cancel()
+        wait(for: [finished], timeout: 15)
+
+        XCTAssertEqual(model.status, "cancelled")
+        XCTAssertFalse(model.rows.contains { $0.name == "gone.bin" })
+        XCTAssertFalse(model.recentRows.contains { $0.name == "gone.bin" })
+        XCTAssertTrue(model.rows.contains { $0.name == "large.bin" })
+    }
+
+    func testHostedTestsNeverUseTheRealStore() {
+        ScanModel.storeOverride = nil
+        XCTAssertFalse(ScanModel.storeURL.path.contains("Application Support"))
+    }
+
     func testRootSpellingAndStartFailures() {
         XCTAssertEqual(ScanModel.withoutTrailingSlash("/a/b//"), "/a/b")
         XCTAssertEqual(ScanModel.withoutTrailingSlash("/"), "/")
@@ -218,7 +251,9 @@ final class CheckpointTests: XCTestCase {
         waitUntil(timeout: 10) { !model.running }
         XCTAssertEqual(model.status, "cancelled")
     }
+}
 
+extension CheckpointTests {
     private func writeSparse(_ name: String, megabytes: UInt64) throws {
         let url = tree.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -278,5 +313,18 @@ final class CheckpointTests: XCTestCase {
         tick()
         wait(for: [done], timeout: timeout + 1)
         XCTAssertTrue(predicate(), "condition not met before timeout")
+    }
+
+    private func storedFileCount(named name: String) -> Int32 {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard sqlite3_open_v2(ScanModel.storeURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
+        else { return -1 }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "select count(*) from entries where raw_path like cast('%/\(name)' as blob)"
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return -1 }
+        return sqlite3_column_int(statement, 0)
     }
 }

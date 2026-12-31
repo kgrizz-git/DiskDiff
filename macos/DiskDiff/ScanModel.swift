@@ -47,6 +47,8 @@ final class ScanModel: ObservableObject {
     var confirmDiscard: ((String) -> Bool)?
     /// Ids of restored rows that a running resume has not listed again.
     var restoredIDs: Set<String> = []
+    /// A restored result lists only large files and saves no file count.
+    @Published var fileCountUnknown = false
     /// Bumped whenever the shown result changes, so a late checkpoint load is dropped.
     var checkpointLoad = 0
     @Published var trashMessage: String?
@@ -194,12 +196,13 @@ final class ScanModel: ObservableObject {
                 self.handle = nil
                 self.running = false
                 self.isScanning = false
+                let unseen = self.restoredIDs
                 self.restoredIDs = []
                 self.flushPending()
                 if let folders { self.applyFolderTotals(folders.rows, visible: folders.visible) }
                 self.finishScan(stats: stats, waitResult: waitResult)
                 self.refreshCheckpointOffer()
-                onFinish?()
+                self.dropUnsavedRows(unseen, completion: onFinish)
             }
         }
     }
@@ -236,6 +239,7 @@ final class ScanModel: ObservableObject {
         checkpointBlocked = false
         checkpointRunId = 0
         restoredIDs = []
+        fileCountUnknown = false
         checkpointLoad += 1
     }
 
@@ -295,6 +299,7 @@ final class ScanModel: ObservableObject {
 extension ScanModel {
     func finishScan(stats: DiskStats, waitResult: Int32) {
         if waitResult == 0 {
+            fileCountUnknown = false
             entries = stats.entries
             files = stats.files
             dirs = stats.dirs
