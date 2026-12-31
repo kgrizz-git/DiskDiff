@@ -293,7 +293,12 @@ impl Store {
 /// that has to be replaced cannot check the digests written with the lost one,
 /// so every checkpoint stored so far is made unusable first.
 pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
-    let present: bool = store.conn.query_row(
+    // One write transaction, so a second opener cannot replace a secret that
+    // was created after it looked.
+    let tx = store
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let present: bool = tx.query_row(
         "select exists(select 1 from cp_secret where id=1 and length(secret)=32)",
         [],
         |r| r.get(0),
@@ -306,15 +311,16 @@ pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
     if rc != 0 {
         return Err(StoreError::CheckpointRejected);
     }
-    store.conn.execute(
+    tx.execute(
         "update scan_runs set resume_json=null
          where id in (select run_id from checkpoint_meta)",
         [],
     )?;
-    store.conn.execute(
+    tx.execute(
         "insert or replace into cp_secret(id, secret) values(1, ?1)",
         params![secret.as_slice()],
     )?;
+    tx.commit()?;
     Ok(())
 }
 

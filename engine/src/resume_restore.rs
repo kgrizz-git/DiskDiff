@@ -58,7 +58,7 @@ pub(crate) fn restore_seed(
         ..ScanStats::default()
     };
     let mut own: HashMap<Vec<u8>, (u64, u64)> = HashMap::new();
-    count_kept_dirs(&mut stats, dirs);
+    count_kept_dirs(&mut stats, root, dirs);
     count_kept_mounts(&mut stats, dirs, &mounts, &kept);
     count_entries(&mut stats, &mut own, &entries, &kept);
     count_subfloor(&mut stats, &mut own, &subfloor, &rollups, identities, floor);
@@ -149,9 +149,9 @@ fn ensure_ancestors(tree: &mut FolderTree, root: &[u8], path: &[u8]) {
     }
 }
 
-fn count_kept_dirs(stats: &mut ScanStats, dirs: &[StoredDir]) {
+fn count_kept_dirs(stats: &mut ScanStats, root: &[u8], dirs: &[StoredDir]) {
     for dir in dirs {
-        if dir.state == "completed" || dir.state == "skipped" {
+        if dir.path != root && (dir.state == "completed" || dir.state == "skipped") {
             stats.entries += 1;
             stats.dirs += 1;
         }

@@ -76,7 +76,7 @@ where
     F: FnMut(&Entry) + Send + 'static,
 {
     let claim = claim_resume(db_path, run_id, opts, floor_bytes)?;
-    let done = run_claimed(claim, full_keep, tail_cap, cancel, skip, emit)?;
+    let done = run_claimed(claim, full_keep, tail_cap, cancel, skip, emit, || {})?;
     if !done.saved {
         return Err(ResumeError::Store);
     }
@@ -93,6 +93,9 @@ pub(crate) struct ResumeClaim {
     prior_status: String,
     root_opts: ScanOptions,
     floor_bytes: u64,
+    /// The connection that claimed the run. The walk writes through it, so no
+    /// later open can fail and leave the run marked as running.
+    store: Option<Store>,
 }
 
 /// A finished resumed walk. `saved` is false when the store write failed.
@@ -139,6 +142,7 @@ pub(crate) fn claim_resume(
         prior_status: target.status,
         root_opts,
         floor_bytes,
+        store: Some(store),
     })
 }
 
@@ -151,17 +155,18 @@ struct Prepared {
 
 /// Walk the unfinished directories of a claimed run.
 pub(crate) fn run_claimed<F>(
-    claim: ResumeClaim,
+    mut claim: ResumeClaim,
     full_keep: usize,
     tail_cap: usize,
     cancel: Arc<AtomicBool>,
     skip: Arc<Mutex<HashSet<PathBuf>>>,
     mut emit: F,
+    flush: impl FnOnce(),
 ) -> Result<ResumeDone, ResumeError>
 where
     F: FnMut(&Entry) + Send + 'static,
 {
-    let mut store = Store::open(&claim.db_path).map_err(|_| ResumeError::Store)?;
+    let mut store = claim.store.take().ok_or(ResumeError::Store)?;
     let prepared = match prepare(&mut store, &claim) {
         Ok(prepared) => prepared,
         Err(err) => {
@@ -170,7 +175,6 @@ where
             return Err(err);
         }
     };
-    drop(store);
     let Prepared {
         seed,
         resume,
@@ -200,7 +204,7 @@ where
         checkpointed: true,
     };
     let db = std::thread::spawn(move || {
-        persist::continue_snapshot(cfg, rx, run_id, snap, &identities, counters)
+        persist::continue_snapshot(store, cfg, rx, run_id, snap, &identities, counters)
     });
     let entry_tx = tx.clone();
     let note_tx = tx.clone();
@@ -219,6 +223,9 @@ where
             let _ = note_tx.send(DbMsg::Note(note));
         },
     );
+    // A caller that batches entries hands over its last batch here, so that a
+    // cancel it asks for still keeps the run from sealing.
+    flush();
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         stats.cancelled = true;
         stats.complete = false;

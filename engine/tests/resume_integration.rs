@@ -126,6 +126,11 @@ fn resume_while_running_is_refused() {
     let vol = Hfs::mount("running");
     fixture(&vol.mount);
     let db = vol.image.parent().unwrap().join("index.sqlite3");
+    // Hold one directory, so the scan cannot finish before the refusal check.
+    let hold = db.with_extension("hold");
+    fs::write(&hold, b"1").unwrap();
+    std::env::set_var("DISKSCAN_LIST_GATE", vol.mount.join("later"));
+    std::env::set_var("DISKSCAN_LIST_HOLD", &hold);
     let cancel = Arc::new(AtomicBool::new(false));
     let scan_cancel = Arc::clone(&cancel);
     let root = vol.mount.clone();
@@ -187,6 +192,8 @@ fn resume_while_running_is_refused() {
     assert_eq!(err, ResumeError::StillRunning);
     cancel.store(true, Ordering::SeqCst);
     let _ = join.join().unwrap();
+    std::env::remove_var("DISKSCAN_LIST_GATE");
+    std::env::remove_var("DISKSCAN_LIST_HOLD");
 }
 
 #[test]

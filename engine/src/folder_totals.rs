@@ -309,6 +309,8 @@ impl FolderTree {
             // A restored node may predate its own listing. Take the values
             // the walk just read.
             let node = &mut self.nodes[id as usize];
+            node.dev = e.dev;
+            node.ino = e.ino;
             node.dataless = e.dataless;
             node.nlink = e.nlink;
             node.birth_ns = e.birth_ns;

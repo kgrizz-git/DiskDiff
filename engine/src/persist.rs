@@ -45,6 +45,7 @@ struct FinishState {
 
 /// Continue a reopened checkpoint on its existing run and snapshot.
 pub(crate) fn continue_snapshot(
+    mut store: Store,
     cfg: PersistConfig,
     rx: Receiver<DbMsg>,
     run: i64,
@@ -52,7 +53,6 @@ pub(crate) fn continue_snapshot(
     identities: &[crate::db::CheckpointIdentity],
     counters: CheckpointCounters,
 ) -> StoreResult<(Option<SealSummary>, i64)> {
-    let mut store = Store::open(&cfg.db_path)?;
     let outcome = write_checkpointed_seeded(&mut store, &cfg, &rx, run, snap, identities, counters);
     if outcome.is_err() {
         let _ = store.finish_incomplete_scan(run, snap, "failed", 0, 0, unix_now(), &[]);

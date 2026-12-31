@@ -29,6 +29,12 @@ pub fn persist_checkpointed<F>(
 where
     F: FnMut(&Entry) + Send + 'static,
 {
+    let opts = &ScanOptions {
+        root: crate::rawpath::normalize_root(opts.root.clone()),
+        threads: opts.threads,
+        prune_mounts: opts.prune_mounts,
+        slow_threshold_ms: opts.slow_threshold_ms,
+    };
     let floor = if floor_bytes == 0 {
         10 << 20
     } else {
@@ -86,7 +92,11 @@ where
         issues: stats.issues.clone(),
     });
     drop(tx);
-    let _ = db.join();
+    match db.join() {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => return Err(format!("persist scan failed: {err}")),
+        Err(_) => return Err("persist scan writer panicked".into()),
+    }
     let run_id = slot.lock().unwrap_or_else(|p| p.into_inner()).run_id;
     if run_id == 0 {
         return Err("persist scan did not start".into());

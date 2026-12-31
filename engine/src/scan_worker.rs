@@ -345,22 +345,22 @@ impl Worker<'_> {
             let _guard = DirGuard {
                 shared: self.shared,
             };
+            // A skip restored from the checkpoint is already counted and stored,
+            // so leave it as it is. Only the root can be queued in that state.
+            if self
+                .resume
+                .as_ref()
+                .is_some_and(|r| r.kept_skip(dir.as_os_str().as_bytes()))
+            {
+                continue;
+            }
             let mut sums = DirSums::new(self.tree, dir_id);
             {
                 let skipped = lock(self.skip);
                 if skipped.iter().any(|s| dir.starts_with(s)) {
-                    // A skip restored from the checkpoint was counted already.
-                    let restored = self
-                        .resume
-                        .as_ref()
-                        .is_some_and(|r| r.kept_skip(dir.as_os_str().as_bytes()));
-                    if !restored {
-                        self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                    }
+                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
                     drop(skipped);
-                    if !restored {
-                        self.record_issue(&dir, "skipped by user".to_string());
-                    }
+                    self.record_issue(&dir, "skipped by user".to_string());
                     if let Some(scan) = &self.checkpoint {
                         let hidden = self
                             .privacy
@@ -409,14 +409,8 @@ impl Worker<'_> {
                             }
                         }
                         if out.stopped {
-                            let restored = self
-                                .resume
-                                .as_ref()
-                                .is_some_and(|r| r.kept_skip(dir.as_os_str().as_bytes()));
-                            if !restored {
-                                self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                                self.record_issue(&dir, "skipped by user".to_string());
-                            }
+                            self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                            self.record_issue(&dir, "skipped by user".to_string());
                             // Keep the partial listing. Resume must not drop
                             // entries that were already counted before the skip.
                             self.note_skip(&dir);
@@ -475,14 +469,8 @@ impl Worker<'_> {
                     .iter()
                     .any(|skipped| dir.starts_with(skipped))
                 {
-                    let restored = self
-                        .resume
-                        .as_ref()
-                        .is_some_and(|r| r.kept_skip(dir.as_os_str().as_bytes()));
-                    if !restored {
-                        self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
-                        self.record_issue(&dir, "skipped by user".to_string());
-                    }
+                    self.counters.skipped_dirs.fetch_add(1, Ordering::Relaxed);
+                    self.record_issue(&dir, "skipped by user".to_string());
                     self.note_skip(&dir);
                     complete = false;
                     break;

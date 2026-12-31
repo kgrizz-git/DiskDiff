@@ -159,6 +159,18 @@ impl<'a> Parser<'a> {
             .ok()
     }
 
+    fn u64(&mut self) -> Option<u64> {
+        self.skip();
+        let start = self.i;
+        while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
+            self.i += 1;
+        }
+        std::str::from_utf8(&self.s[start..self.i])
+            .ok()?
+            .parse()
+            .ok()
+    }
+
     fn boolean(&mut self) -> Option<bool> {
         self.skip();
         if self.s[self.i..].starts_with(b"true") {
@@ -207,7 +219,7 @@ pub fn decode_manifest(text: &str) -> Option<CheckpointManifest> {
             "root_dev" => root_dev = p.i64().and_then(|v| u64::try_from(v).ok()),
             "volume_uuid" => volume_uuid = p.string(),
             "engine_version" => engine_version = p.string(),
-            "floor_bytes" => floor_bytes = p.i64().and_then(|v| u64::try_from(v).ok()),
+            "floor_bytes" => floor_bytes = p.u64(),
             "prune_mounts" => prune_mounts = p.boolean(),
             "counters" => counters = parse_counters(&mut p),
             _ => return None,
@@ -311,4 +323,28 @@ fn parse_counters(p: &mut Parser<'_>) -> Option<CheckpointCounters> {
 
 pub fn manifest_version() -> i64 {
     MANIFEST_VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_floor_above_the_signed_range_survives_the_manifest() {
+        for floor in [i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+            let stored = CheckpointManifest {
+                version: 1,
+                root: b"/tmp/tree".to_vec(),
+                container_id: "c1".into(),
+                root_dev: 1,
+                volume_uuid: "uuid".into(),
+                engine_version: "1".into(),
+                floor_bytes: floor,
+                prune_mounts: true,
+                counters: Default::default(),
+            };
+            let parsed = decode_manifest(&encode_manifest(&stored)).expect("decodes");
+            assert_eq!(parsed.floor_bytes, floor);
+        }
+    }
 }

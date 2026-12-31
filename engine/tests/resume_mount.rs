@@ -185,21 +185,23 @@ fn wait_dir_state(db: &Path, suffix: &[u8], state: &str) -> i64 {
     panic!("directory state {state} was not stored");
 }
 
-fn remount(image: &Path, from: &Path, to: &Path) {
+/// Move an image to another mount point and keep its guard pointed at it.
+fn remount(volume: &mut Hfs, to: &Path) {
     assert!(Command::new("hdiutil")
         .args(["detach", "-force"])
-        .arg(from)
+        .arg(&volume.mount)
         .status()
         .unwrap()
         .success());
     assert!(Command::new("hdiutil")
         .args(["attach", "-nobrowse", "-mountpoint"])
         .arg(to)
-        .arg(image)
+        .arg(&volume.image)
         .status()
         .unwrap()
         .success());
     freeze_events(to);
+    volume.mount = to.to_path_buf();
 }
 
 fn detach(path: &Path) {
@@ -213,11 +215,11 @@ fn detach(path: &Path) {
 fn mount_under_the_scan_root_survives_resume() {
     let vol = Hfs::mount("root");
     fill(&vol.mount);
-    let nested = Hfs::mount("root-nested");
+    let mut nested = Hfs::mount("root-nested");
     fs::write(nested.mount.join("inside.txt"), b"mounted").unwrap();
     let point = vol.mount.join("mnt");
     fs::create_dir(&point).unwrap();
-    remount(&nested.image, &nested.mount, &point);
+    remount(&mut nested, &point);
     let db = vol.image.parent().unwrap().join("index.sqlite3");
     let full_db = vol.image.parent().unwrap().join("full.sqlite3");
     let run_id = cancel_after_checkpoint(&vol.mount, &db);
@@ -252,11 +254,11 @@ fn mount_under_the_scan_root_survives_resume() {
 fn mount_under_a_completed_directory_survives_resume() {
     let vol = Hfs::mount("kept");
     fill(&vol.mount);
-    let nested = Hfs::mount("kept-nested");
+    let mut nested = Hfs::mount("kept-nested");
     fs::write(nested.mount.join("inside.txt"), b"mounted").unwrap();
     let point = vol.mount.join("keep/mnt");
     fs::create_dir(&point).unwrap();
-    remount(&nested.image, &nested.mount, &point);
+    remount(&mut nested, &point);
     let db = vol.image.parent().unwrap().join("index.sqlite3");
     let full_db = vol.image.parent().unwrap().join("full.sqlite3");
     let cancel = Arc::new(AtomicBool::new(false));
@@ -328,10 +330,10 @@ fn new_mount_under_a_completed_directory_refuses_resume() {
     let run_id = wait_dir_state(&db, b"/keep", "completed");
     cancel.store(true, Ordering::SeqCst);
     let _ = join.join().unwrap().expect("scan");
-    let nested = Hfs::mount("new-nested");
+    let mut nested = Hfs::mount("new-nested");
     let point = vol.mount.join("keep/mnt");
     fs::create_dir(&point).unwrap();
-    remount(&nested.image, &nested.mount, &point);
+    remount(&mut nested, &point);
     let err = match resume_scan(
         &db,
         run_id,
@@ -353,10 +355,10 @@ fn new_mount_under_a_completed_directory_refuses_resume() {
 fn an_ejected_mount_under_a_completed_directory_refuses_resume() {
     let vol = Hfs::mount("eject");
     fill(&vol.mount);
-    let nested = Hfs::mount("eject-nested");
+    let mut nested = Hfs::mount("eject-nested");
     let point = vol.mount.join("keep/mnt");
     fs::create_dir(&point).unwrap();
-    remount(&nested.image, &nested.mount, &point);
+    remount(&mut nested, &point);
     let db = vol.image.parent().unwrap().join("index.sqlite3");
     let cancel = Arc::new(AtomicBool::new(false));
     let scan_cancel = Arc::clone(&cancel);

@@ -494,17 +494,11 @@ fn delete_payload(
             params![snapshot_id, encoded],
         )?;
     }
-    for table in [
-        "cp_withheld_agg",
-        "cp_subfloor",
-        "cp_withheld",
-        "cp_mount",
-        "cp_identity",
-    ] {
-        let col = match table {
-            "cp_withheld" => "dir_path",
-            "cp_identity" => "ancestor_path",
-            _ => "path",
+    for table in ["cp_withheld_agg", "cp_subfloor", "cp_withheld", "cp_mount"] {
+        let col = if table == "cp_withheld" {
+            "dir_path"
+        } else {
+            "path"
         };
         let sql = format!("select {col} from {table} where run_id=?1 and {col} is not null");
         let paths: Vec<Vec<u8>> = {
@@ -520,6 +514,23 @@ fn delete_payload(
             }
         }
     }
+    // Many identities share one folder and have no path index, so delete each
+    // by its key.
+    let identities: Vec<(i64, Vec<u8>)> = {
+        let mut stmt = tx.prepare(
+            "select seq, ancestor_path from cp_identity
+             where run_id=?1 and ancestor_path is not null",
+        )?;
+        let rows = stmt.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut delete_identity = tx.prepare("delete from cp_identity where run_id=?1 and seq=?2")?;
+    for (seq, path) in identities {
+        if (path == dir || under(&path, dir)) && !kept_path(&path, kept) {
+            delete_identity.execute(params![run_id, seq])?;
+        }
+    }
+    drop(delete_identity);
     let dirs: Vec<Vec<u8>> = {
         let mut stmt = tx.prepare("select path from cp_dir where run_id=?1")?;
         let rows = stmt.query_map(params![run_id], |r| r.get(0))?;

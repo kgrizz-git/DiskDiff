@@ -148,6 +148,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Make the reads on this store see one commit until the value is dropped.
+    pub(crate) fn read_transaction(&self) -> StoreResult<rusqlite::Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
     pub fn open(path: &Path) -> StoreResult<Store> {
         let conn = Connection::open(path)?;
         Store::init(conn)

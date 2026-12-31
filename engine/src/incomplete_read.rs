@@ -138,6 +138,8 @@ pub(crate) fn partial_folders(
     limit: usize,
 ) -> Result<(Vec<FolderTotal>, usize), i32> {
     let store = Store::open(db_path).map_err(|_| -3)?;
+    // A resume may be writing, so every read below has to see the same commit.
+    let read = store.read_transaction().map_err(|_| -3)?;
     let snapshot_id = incomplete_target(&store, run_id)?;
     let manifest = store
         .checkpoint_manifest(run_id)
@@ -149,6 +151,7 @@ pub(crate) fn partial_folders(
     let deltas = store.stored_deltas(run_id).map_err(|_| -3)?;
     let subfloor = store.stored_subfloor(run_id).map_err(|_| -3)?;
     let mounts = store.stored_mounts(run_id).map_err(|_| -3)?;
+    drop(read);
     let privacy = PrivacyMap::resolve(&PathBuf::from(OsStr::from_bytes(&manifest.root)));
     let home = home_dir().as_bytes();
     let mut tree = FolderTree::new(manifest.root.clone());

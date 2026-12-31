@@ -260,6 +260,7 @@ pub unsafe extern "C" fn diskscan_resume_start(
             db_tx: None,
         }));
         let batch_emit = Arc::clone(&batch);
+        let batch_tail = Arc::clone(&batch);
         let result = run_claimed(
             claim,
             full_keep,
@@ -280,14 +281,16 @@ pub unsafe extern "C" fn diskscan_resume_start(
                     crate::batch::deliver(flight, cb, db_tx, &flag);
                 }
             },
+            move || {
+                let (flight, cb, db_tx, flag) = {
+                    let mut b = batch_tail.lock().unwrap_or_else(|p| p.into_inner());
+                    (b.take(), b.cb, b.db_tx.take(), Arc::clone(&b.cancel))
+                };
+                if let Some(flight) = flight {
+                    crate::batch::deliver(flight, cb, db_tx, &flag);
+                }
+            },
         );
-        let (flight, cb, db_tx, flag) = {
-            let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
-            (b.take(), b.cb, b.db_tx.take(), Arc::clone(&b.cancel))
-        };
-        if let Some(flight) = flight {
-            crate::batch::deliver(flight, cb, db_tx, &flag);
-        }
         let mut outcome = PersistOutcome {
             persisted: 0,
             snapshot_id: 0,
@@ -297,10 +300,17 @@ pub unsafe extern "C" fn diskscan_resume_start(
             Ok(done) => {
                 if !done.saved {
                     outcome.persisted = -1;
-                } else if let Ok(store) = Store::open(std::path::Path::new(&db)) {
-                    if let Ok(Some((snap, true))) = store.run_snapshot(run_id) {
-                        outcome.persisted = 1;
-                        outcome.snapshot_id = snap as u64;
+                } else {
+                    match Store::open(std::path::Path::new(&db))
+                        .and_then(|store| store.run_snapshot(run_id))
+                    {
+                        Ok(Some((snap, true))) => {
+                            outcome.persisted = 1;
+                            outcome.snapshot_id = snap as u64;
+                        }
+                        // Saved and still incomplete.
+                        Ok(_) => {}
+                        Err(_) => outcome.persisted = -1,
                     }
                 }
                 *folders_out.lock().unwrap_or_else(|p| p.into_inner()) = Some(done.tree);

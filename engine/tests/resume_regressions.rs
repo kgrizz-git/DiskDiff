@@ -96,10 +96,12 @@ fn interrupted<T: Send + 'static>(
     while count(db, ready) == 0 && started.elapsed() < Duration::from_secs(20) {
         thread::sleep(Duration::from_millis(10));
     }
+    let reached = count(db, ready) > 0;
     cancel.store(true, Ordering::SeqCst);
     let out = join.join().unwrap();
     std::env::remove_var("DISKSCAN_LIST_GATE");
     std::env::remove_var("DISKSCAN_LIST_HOLD");
+    assert!(reached, "checkpoint never reached the expected state");
     out
 }
 
