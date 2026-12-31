@@ -1,3 +1,4 @@
+import AppKit
 import SQLite3
 import XCTest
 
@@ -121,6 +122,23 @@ final class CheckpointUITests: XCTestCase {
         }
         app.launch()
         XCTAssertTrue(app.textFields["folderField"].waitForExistence(timeout: 20))
+        bringControlsOnScreen()
+    }
+
+    /// The window can be wider than a CI display, which leaves the scan controls
+    /// past its edge. Drag the window left until its right side is visible.
+    private func bringControlsOnScreen() {
+        guard let screen = NSScreen.screens.first else { return }
+        let window = app.windows.firstMatch
+        let overflow = window.frame.maxX - screen.frame.width
+        print("screen \(screen.frame.size) window \(window.frame)")
+        guard overflow > 0 else { return }
+        let titleBar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: 10))
+        titleBar.click(
+            forDuration: 0.5,
+            thenDragTo: titleBar.withOffset(CGVector(dx: -(overflow + 20), dy: 0))
+        )
     }
 
     private func choose(_ path: String) {
