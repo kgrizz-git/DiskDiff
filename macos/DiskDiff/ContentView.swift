@@ -84,6 +84,7 @@ struct ContentView: View {
             TextField("Folder to scan", text: $folder)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { model.showCheckpoint(for: folder) }
+                .accessibilityIdentifier("folderField")
             Button("Choose…") { chooseFolder() }
             Button(model.running ? "Cancel" : (model.canResume ? "New scan" : "Scan")) {
                 if model.running {
@@ -93,13 +94,19 @@ struct ContentView: View {
                 }
             }
             .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("scanButton")
             // Only the blocked checkpoint's own folder is refused.
             .disabled(!model.running && model.checkpointBlocked && folder == model.scanRoot)
             if model.canResume && !model.running {
                 Button("Resume") { model.resume() }
+                    .accessibilityIdentifier("resumeButton")
             }
             if model.checkpointBlocked && !model.running {
+                Button("Check again") { model.showCheckpoint(for: model.scanRoot) }
+                    .help("See whether the scan that owns this checkpoint has ended")
+                    .accessibilityIdentifier("checkAgainButton")
                 Button("Discard checkpoint") { model.discardBlockedCheckpoint() }
+                    .accessibilityIdentifier("discardButton")
             }
         }
         .task {

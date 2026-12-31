@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		021147C4BFFBA729DDD21DC1 /* CheckpointUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 379E149A752715EBD189E499 /* CheckpointUITests.swift */; };
 		0F6E0546AF2D7F37AFD80860 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAC794732C7AD2DA475F587 /* ContentView.swift */; };
 		0FA81CAB2C8287BEF661428B /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9126C3FB2AA57D5FDDB51E9 /* EngineTests.swift */; };
 		1BCEB293BCC571BBBA0CEF7D /* ScanModel+Issues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 084A1239B9BA24426FBFBC1E /* ScanModel+Issues.swift */; };
@@ -34,6 +35,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		0FD2059C3038BBA5F17312C2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 40A0CA5BDDDF6CD60138B03C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0F5A9328AF25D3EE8DEA96C;
+			remoteInfo = DiskDiff;
+		};
 		5325651727F789808366FE9C /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 40A0CA5BDDDF6CD60138B03C /* Project object */;
@@ -48,6 +56,8 @@
 		0DAC794732C7AD2DA475F587 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		1E3FB00973EE10660A2F7D4C /* FolderSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderSizeTests.swift; sourceTree = "<group>"; };
 		1EA6DF86442749E605C2F0F3 /* ScanModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanModel.swift; sourceTree = "<group>"; };
+		28E478BD89BBC74528B5D248 /* DiskDiffUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DiskDiffUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		379E149A752715EBD189E499 /* CheckpointUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckpointUITests.swift; sourceTree = "<group>"; };
 		397450B4AAC5D57E40AFDF67 /* DiskDiffTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DiskDiffTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4D44E00A566233A235BAD4A9 /* ContentView+Filters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Filters.swift"; sourceTree = "<group>"; };
 		5808088FB00FC6E85D1F8644 /* ContentView+Results.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Results.swift"; sourceTree = "<group>"; };
@@ -73,11 +83,20 @@
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		0A897C1B4286993B28302F46 /* DiskDiffUITests */ = {
+			isa = PBXGroup;
+			children = (
+				379E149A752715EBD189E499 /* CheckpointUITests.swift */,
+			);
+			path = DiskDiffUITests;
+			sourceTree = "<group>";
+		};
 		109CC07C8175052872E7042F = {
 			isa = PBXGroup;
 			children = (
 				3970F1EF9019B4ED6F50A698 /* DiskDiff */,
 				C2ABDD1A0EB71512FEDE3085 /* DiskDiffTests */,
+				0A897C1B4286993B28302F46 /* DiskDiffUITests */,
 				79668BD9DA3EC8F1B4CFEEF5 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -110,6 +129,7 @@
 			children = (
 				978B23BE311C739B9B785B8A /* DiskDiff.app */,
 				397450B4AAC5D57E40AFDF67 /* DiskDiffTests.xctest */,
+				28E478BD89BBC74528B5D248 /* DiskDiffUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -151,6 +171,24 @@
 			productReference = 397450B4AAC5D57E40AFDF67 /* DiskDiffTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A9C9A170ED25E93172A77869 /* DiskDiffUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4F96E2BE4C0EB50BB12006A3 /* Build configuration list for PBXNativeTarget "DiskDiffUITests" */;
+			buildPhases = (
+				544A93CDE93724AD93D97A5D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E18C08D470847BA332B48618 /* PBXTargetDependency */,
+			);
+			name = DiskDiffUITests;
+			packageProductDependencies = (
+			);
+			productName = DiskDiffUITests;
+			productReference = 28E478BD89BBC74528B5D248 /* DiskDiffUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		D0F5A9328AF25D3EE8DEA96C /* DiskDiff */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 805481B33C59BF05914A86C7 /* Build configuration list for PBXNativeTarget "DiskDiff" */;
@@ -178,6 +216,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					A9C9A170ED25E93172A77869 = {
+						TestTargetID = D0F5A9328AF25D3EE8DEA96C;
+					};
 				};
 			};
 			buildConfigurationList = 77A047DBDEE92E8F4E67CB61 /* Build configuration list for PBXProject "DiskDiff" */;
@@ -196,6 +237,7 @@
 			targets = (
 				D0F5A9328AF25D3EE8DEA96C /* DiskDiff */,
 				8838FE25E685D740FF9B44A7 /* DiskDiffTests */,
+				A9C9A170ED25E93172A77869 /* DiskDiffUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -242,6 +284,14 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		544A93CDE93724AD93D97A5D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				021147C4BFFBA729DDD21DC1 /* CheckpointUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BE83C2F67FDE8A65A53CE3D3 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -288,6 +338,11 @@
 			target = D0F5A9328AF25D3EE8DEA96C /* DiskDiff */;
 			targetProxy = 5325651727F789808366FE9C /* PBXContainerItemProxy */;
 		};
+		E18C08D470847BA332B48618 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0F5A9328AF25D3EE8DEA96C /* DiskDiff */;
+			targetProxy = 0FD2059C3038BBA5F17312C2 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -311,6 +366,25 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.kgrizz-git.DiskDiff.dev";
 				SDKROOT = macosx;
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../engine/include";
+			};
+			name = Release;
+		};
+		358836F24C05E36DC37E7F6F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.kgrizz-git.DiskDiff.UITests";
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = DiskDiff;
 			};
 			name = Release;
 		};
@@ -397,6 +471,25 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B71A3E87BFBC054766DCCAB2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.kgrizz-git.DiskDiff.UITests";
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = DiskDiff;
 			};
 			name = Debug;
 		};
@@ -505,6 +598,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		4F96E2BE4C0EB50BB12006A3 /* Build configuration list for PBXNativeTarget "DiskDiffUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B71A3E87BFBC054766DCCAB2 /* Debug */,
+				358836F24C05E36DC37E7F6F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		77A047DBDEE92E8F4E67CB61 /* Build configuration list for PBXProject "DiskDiff" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

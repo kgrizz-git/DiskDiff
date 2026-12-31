@@ -61,7 +61,33 @@ targets:
           export PATH="$HOME/.cargo/bin:$PATH"
           cd "$SRCROOT/.." && cargo build --release -p diskscan-engine
 
+  DiskDiffUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: DiskDiffUITests
+    dependencies:
+      - target: DiskDiff
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.kgrizz-git.DiskDiff.UITests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: NO
+        TEST_TARGET_NAME: DiskDiff
+
 schemes:
+  # UI tests have their own scheme: they take over the mouse and keyboard and
+  # need macOS Automation Mode, so the everyday test run leaves them out.
+  DiskDiffUI:
+    build:
+      targets:
+        DiskDiff: all
+        DiskDiffUITests: [test]
+    test:
+      gatherCoverageData: true
+      targets:
+        - DiskDiffUITests
   DiskDiff:
     build:
       targets:

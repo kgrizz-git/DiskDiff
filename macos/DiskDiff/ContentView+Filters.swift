@@ -89,6 +89,7 @@ extension ContentView {
 
     var provenance: some View {
         Text(provenanceText)
+            .accessibilityIdentifier("provenance")
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(Graphite.secondary(increasedContrast: contrast == .increased))
             .lineLimit(3)

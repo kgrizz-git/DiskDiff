@@ -42,6 +42,7 @@ App (`macos/`; regenerate the project after editing `project.yml`):
 ```bash
 cd macos && xcodegen generate
 xcodebuild test -scheme DiskDiff -destination 'platform=macOS'
+xcodebuild test -scheme DiskDiffUI -destination 'platform=macOS'   # GUI tests; need Automation Mode
 swiftlint lint --strict
 swiftformat --lint .
 ```
