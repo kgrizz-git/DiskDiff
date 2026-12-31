@@ -293,17 +293,15 @@ impl Store {
 /// that has to be replaced cannot check the digests written with the lost one,
 /// so every checkpoint stored so far is made unusable first.
 pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
-    // One write transaction, so a second opener cannot replace a secret that
-    // was created after it looked.
+    if has_secret(&store.conn)? {
+        return Ok(());
+    }
+    // Look again under the write lock, so a second opener cannot replace a
+    // secret that was created after it first looked.
     let tx = store
         .conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let present: bool = tx.query_row(
-        "select exists(select 1 from cp_secret where id=1 and length(secret)=32)",
-        [],
-        |r| r.get(0),
-    )?;
-    if present {
+    if has_secret(&tx)? {
         return Ok(());
     }
     let mut secret = [0u8; 32];
@@ -322,6 +320,14 @@ pub(super) fn ensure_secret(store: &mut Store) -> StoreResult<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+fn has_secret(conn: &rusqlite::Connection) -> StoreResult<bool> {
+    Ok(conn.query_row(
+        "select exists(select 1 from cp_secret where id=1 and length(secret)=32)",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 pub(super) fn secret_bytes(conn: &rusqlite::Connection) -> StoreResult<Option<Vec<u8>>> {

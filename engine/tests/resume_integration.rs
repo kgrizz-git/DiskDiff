@@ -53,6 +53,8 @@ impl Hfs {
         let events = mount.join(".fseventsd");
         fs::create_dir_all(&events).unwrap();
         fs::write(events.join("no_log"), b"").unwrap();
+        // Spotlight would otherwise add files while the test compares scans.
+        fs::write(mount.join(".metadata_never_index"), b"").unwrap();
         Self { image, mount }
     }
 }

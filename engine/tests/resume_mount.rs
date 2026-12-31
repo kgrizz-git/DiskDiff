@@ -55,6 +55,8 @@ fn freeze_events(mount: &Path) {
     let dir = mount.join(".fseventsd");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("no_log"), b"").unwrap();
+    // Spotlight would otherwise add files while the test compares scans.
+    fs::write(mount.join(".metadata_never_index"), b"").unwrap();
 }
 
 impl Drop for Hfs {

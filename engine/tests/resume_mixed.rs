@@ -182,11 +182,10 @@ fn cancel_after_both_sightings(
     });
     let visible_ino = fs::metadata(visible).unwrap().ino() as i64;
     let started = Instant::now();
-    let mut run_id = 0;
     let mut released = false;
     while started.elapsed() < Duration::from_secs(40) && !join.is_finished() {
         if db.exists() {
-            run_id = rusqlite::Connection::open(db)
+            let run_id = rusqlite::Connection::open(db)
                 .ok()
                 .and_then(|conn| {
                     conn.query_row(
@@ -215,8 +214,10 @@ fn cancel_after_both_sightings(
     }
     let _ = fs::remove_file(hold);
     cancel.store(true, Ordering::Relaxed);
-    let _ = join.join();
-    assert!(run_id != 0, "scan did not start");
+    join.join().unwrap().expect("scan");
+    // The walk can end before it is seen running. A skipped scan never seals,
+    // so its checkpoint is kept either way.
+    let run_id = latest_run(db);
     assert!(
         both_sightings(db, run_id, visible_ino),
         "checkpoint missed a hardlink sighting"
