@@ -18,6 +18,8 @@ use crate::entry::{Entry, Kind};
 use crate::writer::split_raw;
 
 const COMMIT_ROWS: usize = 512;
+/// Stored non-UTF-8 path samples per run, matching the snapshot writer.
+const NON_UTF8_CAP: usize = 1000;
 const COMMIT_EVERY: Duration = Duration::from_secs(2);
 
 /// Identity and floor for the manifest written with each commit.
@@ -63,6 +65,8 @@ pub(crate) struct CheckpointBuf {
     /// Updated into the checkpoint whenever those rollups flush.
     sub_sums: HashMap<Vec<u8>, (i64, i64)>,
     pending_identity: HashMap<Vec<u8>, usize>,
+    /// Non-UTF-8 path samples this run already holds.
+    non_utf8: usize,
     /// Restored small files that were not the first counted sighting.
     orphans: Vec<CheckpointIdentity>,
     /// Writer-order first-count flags, kept for the whole scan so an identity
@@ -97,6 +101,7 @@ impl CheckpointBuf {
             sub_sums: HashMap::new(),
             pending_identity: HashMap::new(),
             orphans: Vec::new(),
+            non_utf8: 0,
             writer_flags: HashMap::new(),
             counters: CheckpointCounters::default(),
             seq_base: 0,
@@ -268,7 +273,16 @@ impl CheckpointBuf {
         self.dirty_rollups.insert(key);
     }
 
+    /// Samples an earlier walk of this run stored still count toward the cap.
+    pub(crate) fn seed_non_utf8(&mut self, stored: usize) {
+        self.non_utf8 = stored;
+    }
+
     fn note_non_utf8(&mut self, raw: &[u8]) {
+        if self.non_utf8 >= NON_UTF8_CAP {
+            return;
+        }
+        self.non_utf8 += 1;
         let mut hex = String::with_capacity(raw.len() * 2);
         for b in raw {
             hex.push_str(&format!("{b:02x}"));
@@ -496,6 +510,18 @@ mod tests {
         assert!(!buf.due());
         buf.push_entry(file(COMMIT_ROWS));
         assert!(buf.due());
+    }
+
+    #[test]
+    fn non_utf8_samples_stop_at_the_cap_including_stored_ones() {
+        let mut buf = buf();
+        buf.seed_non_utf8(NON_UTF8_CAP - 1);
+        for i in 0..3 {
+            let mut entry = file(i);
+            entry.path.push(0xff);
+            buf.push_entry(entry);
+        }
+        assert_eq!(buf.issues.len(), 1);
     }
 
     #[test]

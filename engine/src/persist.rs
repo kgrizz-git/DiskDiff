@@ -181,6 +181,7 @@ fn write_checkpointed_seeded(
         prune_mounts: cfg.prune_mounts,
     });
     buf.seed_writer(identities);
+    buf.seed_non_utf8(store.stored_non_utf8_count(run)?);
     buf.seed_counters(counters);
     let mut finish = FinishState::new();
     loop {

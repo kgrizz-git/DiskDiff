@@ -265,6 +265,16 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Non-UTF-8 path samples already stored for this run.
+    pub fn stored_non_utf8_count(&self, run_id: i64) -> StoreResult<usize> {
+        let n: i64 = self.conn.query_row(
+            "select count(*) from scan_issues where run_id=?1 and kind='non_utf8_path'",
+            params![run_id],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// Visible scan issues already stored for this run.
     pub fn stored_issues(&self, run_id: i64) -> StoreResult<Vec<crate::issues::ScanIssue>> {
         let mut stmt = self.conn.prepare(
