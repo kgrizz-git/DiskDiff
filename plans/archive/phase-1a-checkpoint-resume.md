@@ -1,14 +1,14 @@
 # Phase 1A — Checkpoint and resume
 
-Last reviewed: 2026-12-30
+Last reviewed: 2026-12-31
 
 **Status:** complete (2026-12-30), with the known limits listed under Implementation status. Branch `phase-1a-checkpoint-resume`, based on `main` at `b4c992e`.
-**Parent plan:** `plans/phase-1a-scan-foundation.md` lists checkpoint/resume as blocking Phase 1A work.
+**Parent plan:** `plans/phase-1a-scan-foundation.md` listed checkpoint/resume as blocking Phase 1A work.
 **Spec refs:** FR-005, FR-006, FR-007, FR-013, FR-023 (scan half), NFR-005, NFR-007. Spec risk: eject or remount invalidates the run, and resume re-validates identity.
 
 ## Goal
 
-A scan that stops early leaves a durable, labeled partial result. The user can resume that scan later, including after relaunch. A resumed or partial result is never shown, queried, or sealed as complete.
+A scan that stops early leaves a durable, labeled partial result. The user can resume that scan later, including after relaunch. A partial result is never shown, queried, or sealed as complete. A resumed scan seals only when its walk finishes cleanly.
 
 ## Implementation status (2026-12-30)
 
@@ -18,7 +18,9 @@ Known limits:
 
 - The root is marked listed, and its delta and mounts stored, only when the whole tree finishes (decisions 2 and 23). Resume re-lists the root, so totals are unaffected.
 - Two processes starting the same container at once can both walk. The loser saves nothing.
-- Start and resume open the store on the caller's thread.
+- Start and resume open the store on the caller's thread. Resume also reads every stored directory row there, so the app's main thread waits before the walk starts.
+- If the engine can read a clone ID for one hardlink of a file but not for another, a resumed scan can leave that file's bytes out.
+- A directory skipped part-way keeps its listed entries, but a resume loses its unreadable count and hidden bytes.
 - Only a test calls `replace_issues_for_relist`. Production replaces issues through payload deletion.
 - A restored result omits files under the 10 MiB floor, and so does a resumed one for finished folders.
 - A finished folder is not read again. Files removed from it between the stop and the resume can stay listed, with their old link counts and shared flag.
