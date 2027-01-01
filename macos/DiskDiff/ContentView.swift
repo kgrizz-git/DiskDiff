@@ -52,15 +52,9 @@ struct ContentView: View {
 
     static func showsIncompleteBanner(for model: ScanModel) -> Bool {
         guard model.hasScanned, !model.running else { return false }
-        // A refused resume or scan replaces the status, but the checkpoint
-        // still holds an incomplete result.
-        return model.canResume || model.checkpointBlocked
-            || model.status == "partial" || model.status == "cancelled"
-            || model.status == "failed" || model.status == "incomplete"
-            || model.status == "interrupted" || model.status == "checkpoint blocked"
-            || model.status.hasPrefix("wait failed")
-            || model.status.hasPrefix("store error")
-            || model.unreadable > 0 || model.skippedDirs > 0
+        // Judge the result on screen, not the status line, which a refused
+        // resume or scan replaces.
+        return !model.complete || model.unreadable > 0 || model.skippedDirs > 0
     }
 
     private var header: some View {

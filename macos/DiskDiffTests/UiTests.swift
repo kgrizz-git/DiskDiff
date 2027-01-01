@@ -83,13 +83,11 @@ final class ViewTests: XCTestCase {
     func testIncompleteBannerStaysWhenAnActionIsRefused() {
         let model = ScanModel()
         model.hasScanned = true
-        model.status = "Not scanned: Time Machine destination (FR-052)"
-        XCTAssertFalse(ContentView.showsIncompleteBanner(for: model))
-        model.canResume = true
+        model.status = "resume refused rc=-5"
         XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
-        model.canResume = false
-        model.status = "resume refused rc=-2"
-        model.checkpointBlocked = true
+        model.lastComplete = true
+        XCTAssertFalse(ContentView.showsIncompleteBanner(for: model))
+        model.unreadable = 1
         XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
     }
 
