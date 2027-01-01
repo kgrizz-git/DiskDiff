@@ -154,65 +154,6 @@ final class CheckpointTests: XCTestCase {
         XCTAssertFalse(model.checkpointBlocked)
     }
 
-    func testRefusedResumeStillRemovesUnsavedRows() throws {
-        try writeSparse("gone.bin", megabytes: 13)
-        _ = try cancelHeldScan()
-        let model = ScanModel()
-        let restored = expectation(description: "restored")
-        model.showCheckpoint(for: tree.path) { restored.fulfill() }
-        wait(for: [restored], timeout: 10)
-        let gone = try XCTUnwrap(model.rows.first { $0.name == "gone.bin" })
-
-        // A cleanup that was dropped: the row is on screen but no longer saved.
-        try run("delete from entries where raw_path like cast('%/gone.bin' as blob)")
-        model.pendingUnsaved = [gone.id]
-        model.checkpointFloor = 1
-        let refused = expectation(description: "refused resume")
-        model.resume { refused.fulfill() }
-        wait(for: [refused], timeout: 10)
-
-        XCTAssertTrue(model.status.hasPrefix("Resume refused"), model.status)
-        waitUntil(timeout: 5) { !model.rows.contains { $0.name == "gone.bin" } }
-        XCTAssertFalse(model.recentRows.contains { $0.name == "gone.bin" })
-        XCTAssertTrue(model.rows.contains { $0.name == "large.bin" })
-    }
-
-    func testAnEarlierLoadDoesNotOverwriteARefusedResume() throws {
-        _ = try cancelHeldScan()
-        let model = ScanModel()
-        let restored = expectation(description: "restored")
-        model.showCheckpoint(for: tree.path) { restored.fulfill() }
-        wait(for: [restored], timeout: 10)
-
-        model.checkpointFloor = 1
-        let reloaded = expectation(description: "reloaded")
-        let refused = expectation(description: "refused resume")
-        model.showCheckpoint(for: tree.path) { reloaded.fulfill() }
-        model.resume { refused.fulfill() }
-        wait(for: [reloaded, refused], timeout: 10)
-
-        XCTAssertTrue(model.status.hasPrefix("Resume refused"), model.status)
-    }
-
-    func testCheckingAgainUnblocksWhenTheCheckpointIsGone() throws {
-        let cancelled = try cancelHeldScan()
-        try markOwnerUnknown(runId: cancelled.checkpointRunId)
-        let model = ScanModel()
-        let restored = expectation(description: "restored")
-        model.restoreLatestCheckpoint { restored.fulfill() }
-        wait(for: [restored], timeout: 10)
-        XCTAssertTrue(model.checkpointBlocked)
-
-        // Someone else discards it while this window still shows it as blocked.
-        try run("delete from checkpoint_meta where run_id = \(cancelled.checkpointRunId)")
-        let checked = expectation(description: "checked again")
-        model.showCheckpoint(for: model.scanRoot) { checked.fulfill() }
-        wait(for: [checked], timeout: 10)
-
-        XCTAssertFalse(model.checkpointBlocked)
-        XCTAssertEqual(model.status, "incomplete")
-    }
-
     func testLateRestoreDoesNotReplaceAStartedScan() throws {
         _ = try cancelHeldScan()
         let other = tree.deletingLastPathComponent().appendingPathComponent("other")
@@ -313,6 +254,65 @@ final class CheckpointTests: XCTestCase {
         model.cancel()
         waitUntil(timeout: 10) { !model.running }
         XCTAssertEqual(model.status, "cancelled")
+    }
+}
+
+extension CheckpointTests {
+    func testRefusedResumeStillRemovesUnsavedRows() throws {
+        try writeSparse("gone.bin", megabytes: 13)
+        _ = try cancelHeldScan()
+        let model = ScanModel()
+        let restored = expectation(description: "restored")
+        model.showCheckpoint(for: tree.path) { restored.fulfill() }
+        wait(for: [restored], timeout: 10)
+        let gone = try XCTUnwrap(model.rows.first { $0.name == "gone.bin" })
+
+        // A cleanup that was dropped: the row is on screen but no longer saved.
+        try run("delete from entries where raw_path like cast('%/gone.bin' as blob)")
+        model.pendingUnsaved = [gone.id]
+        model.checkpointFloor = 1
+        let refused = expectation(description: "refused resume")
+        model.resume { refused.fulfill() }
+        wait(for: [refused], timeout: 10)
+
+        XCTAssertTrue(model.status.hasPrefix("Resume refused"), model.status)
+        waitUntil(timeout: 5) { !model.rows.contains { $0.name == "gone.bin" } }
+        XCTAssertFalse(model.recentRows.contains { $0.name == "gone.bin" })
+        XCTAssertTrue(model.rows.contains { $0.name == "large.bin" })
+    }
+
+    func testAnEarlierLoadDoesNotOverwriteARefusedResume() throws {
+        _ = try cancelHeldScan()
+        let model = ScanModel()
+        let restored = expectation(description: "restored")
+        model.showCheckpoint(for: tree.path) { restored.fulfill() }
+        wait(for: [restored], timeout: 10)
+        model.checkpointFloor = 1
+        let reloaded = expectation(description: "reloaded")
+        let refused = expectation(description: "refused resume")
+        model.showCheckpoint(for: tree.path) { reloaded.fulfill() }
+        model.resume { refused.fulfill() }
+        wait(for: [reloaded, refused], timeout: 10)
+
+        XCTAssertTrue(model.status.hasPrefix("Resume refused"), model.status)
+    }
+
+    func testCheckingAgainUnblocksWhenTheCheckpointIsGone() throws {
+        let cancelled = try cancelHeldScan()
+        try markOwnerUnknown(runId: cancelled.checkpointRunId)
+        let model = ScanModel()
+        let restored = expectation(description: "restored")
+        model.restoreLatestCheckpoint { restored.fulfill() }
+        wait(for: [restored], timeout: 10)
+        XCTAssertTrue(model.checkpointBlocked)
+
+        // Someone else discards it while this window still shows it as blocked.
+        try run("delete from checkpoint_meta where run_id = \(cancelled.checkpointRunId)")
+        let checked = expectation(description: "checked again")
+        model.showCheckpoint(for: model.scanRoot) { checked.fulfill() }
+        wait(for: [checked], timeout: 10)
+        XCTAssertFalse(model.checkpointBlocked)
+        XCTAssertEqual(model.status, "incomplete")
     }
 }
 
