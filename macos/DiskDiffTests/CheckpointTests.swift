@@ -177,6 +177,23 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(model.rows.contains { $0.name == "large.bin" })
     }
 
+    func testAnEarlierLoadDoesNotOverwriteARefusedResume() throws {
+        _ = try cancelHeldScan()
+        let model = ScanModel()
+        let restored = expectation(description: "restored")
+        model.showCheckpoint(for: tree.path) { restored.fulfill() }
+        wait(for: [restored], timeout: 10)
+
+        model.checkpointFloor = 1
+        let reloaded = expectation(description: "reloaded")
+        let refused = expectation(description: "refused resume")
+        model.showCheckpoint(for: tree.path) { reloaded.fulfill() }
+        model.resume { refused.fulfill() }
+        wait(for: [reloaded, refused], timeout: 10)
+
+        XCTAssertTrue(model.status.hasPrefix("Resume refused"), model.status)
+    }
+
     func testCheckingAgainUnblocksWhenTheCheckpointIsGone() throws {
         let cancelled = try cancelHeldScan()
         try markOwnerUnknown(runId: cancelled.checkpointRunId)

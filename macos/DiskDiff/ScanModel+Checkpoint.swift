@@ -118,6 +118,9 @@ extension ScanModel {
         let root = scanRoot
         cancelRequested = false
         running = true
+        // Drop any load or cleanup still in flight. It would otherwise land over
+        // this attempt's outcome. A refused attempt runs the cleanup again.
+        checkpointLoad += 1
         status = "checking Time Machine destinations…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             Self.refreshTimeMachineDestinations(force: true)
@@ -163,9 +166,7 @@ extension ScanModel {
             onFinish?()
             return
         }
-        // A cleanup still pending from an earlier resume must not apply to this one.
-        // Its rows are in `restoredIDs`, so this resume settles them.
-        checkpointLoad += 1
+        // The rows of a pending cleanup are in `restoredIDs`, so this resume settles them.
         pendingUnsaved = []
         watchScan(scanHandle, root: root, onFinish: onFinish)
     }
