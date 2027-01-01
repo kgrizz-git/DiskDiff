@@ -69,6 +69,15 @@ extension ScanModel {
         }
     }
 
+    static func resumeFailure(_ result: Int32) -> String {
+        switch result {
+        case -4: return "Resume did not start: owner identity is unavailable"
+        case -5: return "Resume refused: the folder, volume, mounts, or app version changed,"
+            + " or another scan is running"
+        default: return "resume refused rc=\(result)"
+        }
+    }
+
     /// Read off the main thread. The result is dropped if a scan or a newer
     /// load replaced what is on screen in the meantime.
     private func loadCheckpointInBackground(
@@ -146,9 +155,7 @@ extension ScanModel {
             running = false
             restoredIDs = []
             refreshCheckpointOffer()
-            status = result == -4
-                ? "Resume did not start: owner identity is unavailable"
-                : "resume refused rc=\(result)"
+            status = Self.resumeFailure(result)
             onFinish?()
             return
         }

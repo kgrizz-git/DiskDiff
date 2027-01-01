@@ -1,10 +1,20 @@
 # DiskDiff
 
-Last reviewed: 2026-12-24
+Last reviewed: 2027-01-01
 
 **Disk usage, with a history.** A native macOS GUI for finding large files and folders on the local Mac and attached drives — with filtering and sorting that surface what was *created recently or grew a lot recently*. Growth/delta tracking with attribution is the differentiator; see `dev-docs/` for the full story.
 
 > **Status: very early — not for public use yet.** Phase-1A engine + macOS app code exists, but there is no release or binary yet; remaining 1A work is tracked in `plans/phase-1a-scan-foundation.md`. If you found this repo, come back later. (This disclaimer stays until the first real release — master plan rule 5.)
+
+## Interrupted scans
+
+A scan that is cancelled, fails, or is interrupted keeps a partial result, labeled incomplete, once it has saved a checkpoint. The app shows it again after a relaunch and offers Resume. A partial result can never become a baseline.
+
+The command-line tool saves results only when given both `--db` and `--container`. Add `--resume` to continue an interrupted scan of the same folder:
+
+```bash
+cargo run --release --bin diskscan-cli -- <folder> --db <file> --container <id> [--resume]
+```
 
 ## Where things stand
 
@@ -43,6 +53,7 @@ cargo llvm-cov --workspace --fail-under-lines 85
 ```bash
 (cd macos && xcodegen generate)   # after editing project.yml
 (cd macos && xcodebuild test -scheme DiskDiff -destination 'platform=macOS')
+(cd macos && xcodebuild test -scheme DiskDiffUI -destination 'platform=macOS')  # GUI tests; need Automation Mode
 swiftlint lint --strict
 swiftformat --lint .
 ```
