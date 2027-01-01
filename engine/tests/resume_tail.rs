@@ -1,4 +1,5 @@
-//! Resume edge cases: a cancel on the last batch, and a skipped scan root.
+//! Resume edge cases: a cancel on the last batch, a skipped scan root, and the
+//! capped read of a saved checkpoint.
 
 mod common;
 
@@ -11,8 +12,8 @@ use std::sync::Arc;
 use common::*;
 use diskscan::resume::{persist_checkpointed, resume_scan};
 use diskscan::{
-    diskscan_resume_start, diskscan_scan_free, diskscan_scan_wait, DiskEntry, DiskOptions,
-    DiskStats,
+    diskscan_checkpoint_entries, diskscan_resume_start, diskscan_scan_free, diskscan_scan_wait,
+    DiskEntry, DiskOptions, DiskStats,
 };
 
 /// Ask for a cancel from every batch.
@@ -98,4 +99,59 @@ fn a_skipped_root_stays_empty_after_resume() {
         (first.entries, first.dirs, 1)
     );
     assert!(!resumed.complete);
+}
+
+extern "C" fn keep_names(entries: *const DiskEntry, n: usize, user: *mut c_void) -> i32 {
+    let names = unsafe { &mut *(user as *mut Vec<String>) };
+    for i in 0..n {
+        let entry = unsafe { &*entries.add(i) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(entry.path as *const u8, entry.path_len as usize) };
+        let path = String::from_utf8_lossy(bytes);
+        names.push(path.rsplit('/').next().unwrap_or_default().to_string());
+    }
+    0
+}
+
+fn saved_names(db: &Path, run: i64, limit: u32) -> (Vec<String>, u64) {
+    let db_c = CString::new(db.to_str().unwrap()).unwrap();
+    let mut names: Vec<String> = Vec::new();
+    let (mut total, mut incomplete) = (0u64, 0i32);
+    let user = &mut names as *mut Vec<String> as *mut c_void;
+    let read = unsafe {
+        diskscan_checkpoint_entries(
+            db_c.as_ptr(),
+            run,
+            limit,
+            Some(keep_names),
+            user,
+            &mut total,
+            &mut incomplete,
+        )
+    };
+    assert_eq!((read, incomplete), (0, 1));
+    names.sort();
+    (names, total)
+}
+
+#[test]
+fn a_capped_read_keeps_the_largest_and_newest_files() {
+    let dir = Scratch::new("capped-read");
+    let root = dir.0.join("tree");
+    fs::create_dir_all(root.join("held")).unwrap();
+    write(&root.join("largest"), 8 * FLOOR as usize);
+    write(&root.join("middle"), 2 * FLOOR as usize);
+    // A symlink is stored whatever its size, so a tree can hold any number.
+    std::os::unix::fs::symlink("middle", root.join("newest")).unwrap();
+    let db = dir.0.join("index.db");
+    let stored = "select count(*) >= 3 from entries where kind<>'dir'".to_string();
+    let run = interrupt(&root, &db, &root.join("held"), &[stored]);
+
+    let (names, total) = saved_names(&db, run, 1);
+    assert_eq!(names, ["largest", "newest"]);
+    assert_eq!(total, 3);
+
+    let (all, count) = saved_names(&db, run, 0);
+    assert_eq!(all, ["held", "largest", "middle", "newest"]);
+    assert_eq!(count, 4);
 }

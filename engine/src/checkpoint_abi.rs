@@ -108,6 +108,7 @@ fn status_code(status: &str) -> i32 {
 pub unsafe extern "C" fn diskscan_checkpoint_entries(
     db_path: *const c_char,
     run_id: i64,
+    limit: u32,
     cb: Option<DiskBatchCb>,
     user: *mut c_void,
     out_total: *mut u64,
@@ -122,11 +123,11 @@ pub unsafe extern "C" fn diskscan_checkpoint_entries(
     let Ok(db) = CStr::from_ptr(db_path).to_str() else {
         return -2;
     };
-    let rows = match partial_rows(std::path::Path::new(db), run_id) {
-        Ok(rows) => rows,
+    let (rows, total) = match partial_rows(std::path::Path::new(db), run_id, limit) {
+        Ok(read) => read,
         Err(code) => return code,
     };
-    *out_total = rows.len() as u64;
+    *out_total = total;
     *out_incomplete = 1;
     deliver_entries(&rows, cb, user)
 }

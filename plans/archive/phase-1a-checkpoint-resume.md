@@ -24,7 +24,7 @@ Known limits:
 - Only a test calls `replace_issues_for_relist`. Production replaces issues through payload deletion.
 - A restored result omits files under the 10 MiB floor, and so does a resumed one for finished folders.
 - A finished folder is not read again. Files removed from it between the stop and the resume can stay listed, with their old link counts and shared flag.
-- Launch restore loads every stored row before it applies the 20,000-row cap.
+- Launch restore reads at most the 20,000 largest and 20,000 newest files. Its memory still grows with the number of folders and shared files, as a live scan does. Resume loads every stored row.
 - The GUI tests have their own scheme, `DiskDiffUI`, because they need macOS Automation Mode. They pass in CI but have not been run on the development Mac, and nobody has checked the new UI by hand.
 
 Acceptance cases still without a test:

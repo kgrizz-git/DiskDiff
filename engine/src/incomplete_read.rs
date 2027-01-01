@@ -112,9 +112,17 @@ fn usable_match(
     }))
 }
 
-/// Visible stored rows for an incomplete checkpoint, with other-user paths removed.
-pub(crate) fn partial_rows(db_path: &Path, run_id: i64) -> Result<Vec<Entry>, i32> {
+/// Visible stored rows for an incomplete checkpoint, with other-user paths
+/// removed. A `limit` of 0 gives every row. Otherwise only the `limit` largest
+/// and `limit` newest rows that are not directories are read. The second value
+/// is the number of rows they were chosen from.
+pub(crate) fn partial_rows(
+    db_path: &Path,
+    run_id: i64,
+    limit: u32,
+) -> Result<(Vec<Entry>, u64), i32> {
     let store = Store::open(db_path).map_err(|_| -3)?;
+    let _read = store.read_transaction().map_err(|_| -3)?;
     let target = incomplete_target(&store, run_id)?;
     let manifest = store
         .checkpoint_manifest(run_id)
@@ -122,13 +130,18 @@ pub(crate) fn partial_rows(db_path: &Path, run_id: i64) -> Result<Vec<Entry>, i3
         .ok_or(-4)?;
     let privacy = PrivacyMap::resolve(&PathBuf::from(OsStr::from_bytes(&manifest.root)));
     let home = home_dir().as_bytes();
-    let rows = store
-        .snapshot_entries(target)
-        .map_err(|_| -3)?
-        .into_iter()
-        .filter(|entry| !privacy.hide_details(&entry.path, home))
-        .collect();
-    Ok(rows)
+    let (mut rows, mut total) = if limit == 0 {
+        (store.snapshot_entries(target).map_err(|_| -3)?, 0)
+    } else {
+        store
+            .largest_and_newest_files(target, limit)
+            .map_err(|_| -3)?
+    };
+    rows.retain(|entry| !privacy.hide_details(&entry.path, home));
+    if limit == 0 {
+        total = rows.len() as u64;
+    }
+    Ok((rows, total))
 }
 
 /// Folder totals recomputed from the checkpoint, labeled by the caller as incomplete.
@@ -147,7 +160,19 @@ pub(crate) fn partial_folders(
         .ok_or(-4)?;
     let dirs = store.stored_dirs(run_id).map_err(|_| -3)?;
     let identities = store.stored_identities(run_id).map_err(|_| -3)?;
-    let entries = store.snapshot_entries(snapshot_id).map_err(|_| -3)?;
+    // Only directory rows are kept. The others are summed as they are read, so
+    // memory follows the folder count and not the file count.
+    let mut dir_rows = Vec::new();
+    let mut own = HashMap::new();
+    store
+        .for_each_entry(snapshot_id, |entry| {
+            if entry.kind == Kind::Dir {
+                dir_rows.push(entry);
+            } else {
+                add_own(&mut own, &entry);
+            }
+        })
+        .map_err(|_| -3)?;
     let deltas = store.stored_deltas(run_id).map_err(|_| -3)?;
     let subfloor = store.stored_subfloor(run_id).map_err(|_| -3)?;
     let mounts = store.stored_mounts(run_id).map_err(|_| -3)?;
@@ -160,11 +185,15 @@ pub(crate) fn partial_folders(
         &manifest.root,
         &dirs,
         &mounts,
-        &entries,
+        &dir_rows,
         &privacy,
         home,
     );
-    let own = own_bytes(&entries, &subfloor, &identities, manifest.floor_bytes);
+    for sum in &subfloor {
+        let slot = own.entry(sum.path.clone()).or_insert((0, 0));
+        slot.0 += sum.logical as u64;
+        slot.1 += sum.ondisk as u64;
+    }
     apply_own(&mut tree, &dirs, &own, &deltas);
     let mut seen = Seen::default();
     replay(&mut seen, &tree, &identities);
@@ -265,33 +294,18 @@ fn ensure_ancestors(
     }
 }
 
-/// Own bytes of every stored directory, including an unfinished directory
-/// whose child rows were flushed before the stop.
-fn own_bytes(
-    entries: &[Entry],
-    subfloor: &[crate::db::SubfloorSum],
-    identities: &[CheckpointIdentity],
-    floor: u64,
-) -> HashMap<Vec<u8>, (u64, u64)> {
-    let mut own = HashMap::new();
-    for entry in entries {
-        if entry.kind == Kind::Dir {
-            continue;
-        }
-        if entry.kind == Kind::File && (entry.nlink > 1 || entry.clone_id != 0) {
-            continue;
-        }
-        let slot = own.entry(parent_of(&entry.path).to_vec()).or_insert((0, 0));
-        slot.0 += entry.size_logical;
-        slot.1 += entry.size_ondisk;
+/// Add one stored row to its folder's own bytes. This includes an unfinished
+/// folder whose rows were saved before the stop. Shared files are left to the
+/// identity replay.
+fn add_own(own: &mut HashMap<Vec<u8>, (u64, u64)>, entry: &Entry) {
+    if entry.kind == Kind::Dir
+        || (entry.kind == Kind::File && (entry.nlink > 1 || entry.clone_id != 0))
+    {
+        return;
     }
-    for sum in subfloor {
-        let slot = own.entry(sum.path.clone()).or_insert((0, 0));
-        slot.0 += sum.logical as u64;
-        slot.1 += sum.ondisk as u64;
-    }
-    let _ = (identities, floor);
-    own
+    let slot = own.entry(parent_of(&entry.path).to_vec()).or_insert((0, 0));
+    slot.0 += entry.size_logical;
+    slot.1 += entry.size_ondisk;
 }
 
 fn apply_own(

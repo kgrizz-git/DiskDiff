@@ -20,6 +20,8 @@ struct RestoredCheckpoint {
 struct LoadedCheckpoint {
     var found: RestoredCheckpoint
     var rows: [EntryRow]
+    /// Saved files and other non-folders, including those not in `rows`.
+    var savedFiles: UInt64
     var folders: [EntryRow]
     var visibleFolders: Int
 }
@@ -177,7 +179,8 @@ extension ScanModel {
             DispatchQueue.main.async {
                 defer { completion?() }
                 guard let self, let saved, self.checkpointLoad == load, !self.running else { return }
-                let gone = unseen.subtracting(saved.map(\.id))
+                // A saved row outside the cap is also removed, as a relaunch would.
+                let gone = unseen.subtracting(saved.rows.map(\.id))
                 guard !gone.isEmpty else { return }
                 self.rows.removeAll { !$0.isDir && gone.contains($0.id) }
                 self.recentRows.removeAll { !$0.isDir && gone.contains($0.id) }
@@ -236,18 +239,18 @@ extension ScanModel {
         scannedAt = Date()
         // Keep the same file caps a live scan uses. Folder rows come from the
         // incomplete folder-totals read, which already carries descendant sizes.
-        let filesOnly = rows.filter { !$0.isDir }
-        self.rows = Array(filesOnly.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(Self.rowCap))
-        recentRows = Array(filesOnly.sorted { $0.createdStamp > $1.createdStamp }.prefix(Self.rowCap))
+        // The engine already sent only the largest and newest files.
+        self.rows = Array(rows.sorted { Self.sortValue($0) > Self.sortValue($1) }.prefix(Self.rowCap))
+        recentRows = Array(rows.sorted { $0.createdStamp > $1.createdStamp }.prefix(Self.rowCap))
         let kept = Set(self.rows.map(\.id)).union(recentRows.map(\.id))
-        queryRuntime.filesTrimmed = filesOnly.contains { !kept.contains($0.id) }
+        queryRuntime.filesTrimmed = loaded.savedFiles > UInt64(kept.count)
         entries = found.entries
         logical = found.logical
         ondisk = found.ondisk
         unreadable = found.unreadable
         skippedDirs = found.skipped
         fileCountUnknown = true
-        dirs = UInt64(rows.filter(\.isDir).count)
+        dirs = UInt64(loaded.visibleFolders)
         applyFolderTotals(loaded.folders, visible: loaded.visibleFolders)
         runId = found.runId
         persisted = 0
@@ -290,7 +293,8 @@ extension ScanModel {
               let folders = checkpointFolders(store: store, runId: found.runId, root: found.root)
         else { return nil }
         return LoadedCheckpoint(
-            found: found, rows: rows, folders: folders.rows, visibleFolders: folders.visible
+            found: found, rows: rows.rows, savedFiles: rows.total,
+            folders: folders.rows, visibleFolders: folders.visible
         )
     }
 
@@ -325,18 +329,22 @@ extension ScanModel {
         )
     }
 
-    static func checkpointRows(store: String, runId: Int64, root: String) -> [EntryRow]? {
+    /// The largest and newest saved files, capped like a live list, and how many
+    /// were saved. The cap is applied while reading, so launch memory is bounded.
+    static func checkpointRows(
+        store: String, runId: Int64, root: String
+    ) -> (rows: [EntryRow], total: UInt64)? {
         let collector = QueryCollector(root: root)
         let user = Unmanaged.passUnretained(collector).toOpaque()
         var total: UInt64 = 0
         var incomplete: Int32 = 0
         let result = store.withCString { storeC in
             diskscan_checkpoint_entries(
-                storeC, runId, queryTrampoline, user, &total, &incomplete
+                storeC, runId, UInt32(rowCap), queryTrampoline, user, &total, &incomplete
             )
         }
         guard result == 0, incomplete == 1 else { return nil }
-        return collector.rows
+        return (collector.rows, total)
     }
 
     static func checkpointFolders(

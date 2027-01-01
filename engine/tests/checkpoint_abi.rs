@@ -175,6 +175,7 @@ fn cancelled_checkpoint_is_readable_and_not_queryable() {
             diskscan_checkpoint_entries(
                 db_c.as_ptr(),
                 found.run_id,
+                0,
                 Some(count_batch),
                 &mut delivered as *mut u64 as *mut c_void,
                 &mut rows,
@@ -417,6 +418,7 @@ fn read_incomplete(db: &std::path::Path, run: i64) -> (u64, Vec<String>) {
         diskscan_checkpoint_entries(
             db_c.as_ptr(),
             run,
+            0,
             Some(keep_paths),
             user,
             &mut total,

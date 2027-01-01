@@ -172,11 +172,14 @@ int diskscan_checkpoint_lookup(const char *db_path, const char *root,
                                DiskCheckpoint *out, char *out_root,
                                size_t root_cap);
 /* Stored rows of an incomplete checkpoint. Other-user paths are omitted.
- * out_incomplete is set to 1. Does not make the snapshot queryable.
+ * A limit of 0 streams every row, and out_total is that count. A positive
+ * limit streams only the limit largest plus the limit newest rows that are
+ * not directories, and out_total counts all stored rows that are not
+ * directories. out_incomplete is set to 1. Does not make the snapshot queryable.
  * 0 ok, -1 bad args or callback abort, -2 non-UTF-8, -3 store error,
  * -4 not a usable incomplete checkpoint. */
 int diskscan_checkpoint_entries(const char *db_path, int64_t run_id,
-                                DiskBatchCb cb, void *user, uint64_t *out_total,
+                                uint32_t limit, DiskBatchCb cb, void *user, uint64_t *out_total,
                                 int32_t *out_incomplete);
 /* Recomputed folder totals for an incomplete checkpoint. Other-user folders
  * are omitted. out_incomplete is set to 1. out_visible may be NULL.

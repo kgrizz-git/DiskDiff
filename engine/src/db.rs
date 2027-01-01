@@ -559,6 +559,9 @@ pub(crate) mod checkpoint;
 #[path = "resume_store.rs"]
 pub(crate) mod resume_store;
 
+#[path = "entry_read.rs"]
+mod entry_read;
+
 #[path = "checkpoint_lookup.rs"]
 mod checkpoint_lookup;
 pub use checkpoint_lookup::IncompleteCheckpoint;

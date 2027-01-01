@@ -10,7 +10,6 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use super::checkpoint::{secret_bytes, withheld_digest};
 use super::{Store, StoreResult};
 use crate::db::{CheckpointIdentity, MountRow, WithheldDelta};
-use crate::entry::{Entry, Kind};
 use crate::rawpath::{parent, under};
 
 /// One stored checkpoint directory.
@@ -286,40 +285,6 @@ impl Store {
                 path: r.get(0)?,
                 detail: r.get(1)?,
                 raw: r.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
-
-    /// Visible stored entries for one snapshot, including directory rows.
-    pub fn snapshot_entries(&self, snapshot_id: i64) -> StoreResult<Vec<Entry>> {
-        let mut stmt = self.conn.prepare(
-            "select raw_path, dev, ino, clone_id, kind, nlink, size_logical, size_ondisk,
-                    birth_ns, mtime_ns, ctime, dataless, sparse
-             from entries where snapshot_id=?1 and raw_path is not null",
-        )?;
-        let rows = stmt.query_map(params![snapshot_id], |r| {
-            let kind = match r.get::<_, String>(4)?.as_str() {
-                "dir" => Kind::Dir,
-                "symlink" => Kind::Symlink,
-                "other" => Kind::Other,
-                _ => Kind::File,
-            };
-            Ok(Entry {
-                path: r.get(0)?,
-                dev: r.get::<_, i64>(1)? as u64,
-                ino: r.get::<_, i64>(2)? as u64,
-                clone_id: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
-                kind,
-                nlink: r.get::<_, i64>(5)? as u64,
-                size_logical: r.get::<_, i64>(6)? as u64,
-                size_ondisk: r.get::<_, i64>(7)? as u64,
-                birth_ns: r.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
-                mtime_ns: r.get::<_, Option<i64>>(9)?.unwrap_or(0) as u64,
-                ctime_ns: r.get::<_, i64>(10)? as u64 * 1_000_000_000,
-                dataless: r.get::<_, i64>(11)? != 0,
-                sparse: r.get::<_, i64>(12)? != 0,
-                mount_point: false,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
