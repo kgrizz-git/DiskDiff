@@ -48,29 +48,30 @@ impl Hfs {
             .status()
             .unwrap();
         assert!(status.success(), "hdiutil attach");
+        let volume = Self { image, mount };
         // HFS+ writes `.fseventsd` files after mount. Those files would make a
         // later uninterrupted scan disagree with the resumed scan.
-        let events = mount.join(".fseventsd");
+        let events = volume.mount.join(".fseventsd");
         fs::create_dir_all(&events).unwrap();
         fs::write(events.join("no_log"), b"").unwrap();
         // Spotlight would otherwise add files while the test compares scans.
-        fs::write(mount.join(".metadata_never_index"), b"").unwrap();
+        fs::write(volume.mount.join(".metadata_never_index"), b"").unwrap();
         // fseventsd reads `no_log` when a volume mounts, so mount it again. Any log
         // from the first mount is then on disk before either scan.
         assert!(Command::new("hdiutil")
             .args(["detach", "-force"])
-            .arg(&mount)
+            .arg(&volume.mount)
             .status()
             .unwrap()
             .success());
         assert!(Command::new("hdiutil")
             .args(["attach", "-nobrowse", "-mountpoint"])
-            .arg(&mount)
-            .arg(&image)
+            .arg(&volume.mount)
+            .arg(&volume.image)
             .status()
             .unwrap()
             .success());
-        Self { image, mount }
+        volume
     }
 }
 

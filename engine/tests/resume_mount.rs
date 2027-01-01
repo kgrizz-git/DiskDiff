@@ -45,23 +45,24 @@ impl Hfs {
             .status()
             .unwrap()
             .success());
-        freeze_events(&mount);
+        let volume = Self { image, mount };
+        freeze_events(&volume.mount);
         // fseventsd reads `no_log` when a volume mounts, so mount it again. Any log
         // from the first mount is then on disk before either scan.
         assert!(Command::new("hdiutil")
             .args(["detach", "-force"])
-            .arg(&mount)
+            .arg(&volume.mount)
             .status()
             .unwrap()
             .success());
         assert!(Command::new("hdiutil")
             .args(["attach", "-nobrowse", "-mountpoint"])
-            .arg(&mount)
-            .arg(&image)
+            .arg(&volume.mount)
+            .arg(&volume.image)
             .status()
             .unwrap()
             .success());
-        Self { image, mount }
+        volume
     }
 }
 

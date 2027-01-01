@@ -8,7 +8,7 @@ Last reviewed: 2027-01-01
 
 ## Interrupted scans
 
-A scan that is cancelled, fails, or is interrupted keeps a partial result, labeled incomplete, once it has saved a checkpoint. After a relaunch the app shows it again if the same volume is available, and offers Resume. If another process may still own the scan, the app offers Check again and Discard checkpoint instead. A partial result can never become a baseline.
+A scan that is cancelled, fails, or is interrupted keeps a partial result, labeled incomplete, once it has saved a checkpoint. After a relaunch the app shows the newest saved scan and offers Resume. To see an older one, enter its folder. A saved scan appears only when its folder is at the same path and the system reports the same volume and device for it. If another process may still own the scan, the app offers Check again and Discard checkpoint instead. A partial result can never become a baseline.
 
 The command-line tool saves results only when given both `--db` and `--container`. Add `--resume` to continue an interrupted scan of the same folder:
 
