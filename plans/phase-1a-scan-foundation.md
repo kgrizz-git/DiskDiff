@@ -1,6 +1,6 @@
 # Step 2 — Phase-1A Scan Foundation (no baselines UI)
 
-Last reviewed: 2026-12-24
+Last reviewed: 2027-01-01
 
 **Status:** in progress (2026-12-24) — Phase-1A implementation merged in PR #10, with follow-up work in separate PRs: Rust engine/C ABI, schema v7, persisted filter-query ABI, crash-safe Trash audit + subtree protection, SwiftUI scan-state surfaces, and quality gates (Rust 85% / Swift 75% floors). Remaining blocking 1A scope is listed below.
 **Spec refs:** §7 Phase 1 (1A slice); FR-001–FR-014, FR-023 (scan half), FR-025–FR-027, FR-029–FR-031, FR-033 (P1 portion: launch + virtualized workhorse list), FR-036 (static), FR-040, FR-041–FR-045 as tagged; NFR-004 (≥10,000-row virtualization + VoiceOver/keyboard parity); Q11 cold start.
@@ -37,6 +37,14 @@ Scan honestly and explore current state — no baseline acknowledgement UI, no h
 ## Remaining required work and recorded follow-ups
 
 - **Checkpoint/resume (done 2026-12-30):** see `plans/archive/phase-1a-checkpoint-resume.md` for the known limits.
+- **Checkpoint/resume follow-ups (PR #13, 2027-01-01):**
+  - Before Phase 1A exit: benchmark restore and resume on the measured internal-volume scale (about 1.9M directories, 3.1M hardlinked sightings), including peak memory, latency, many deleted directories, and parity against a fresh scan with unchanged contents. Investigate streaming resume rows, shared-identity memory, and repeated subtree/identity deletion scans; do not relax the completeness or privacy gates.
+  - Move resume admission (store open, completed-directory fetch, canonicalization and mount checks) off the main queue; test cancellation, refusal, and responsiveness while admission is pending.
+  - Preserve unreadable and hidden-byte deltas for a visibly skipped, partially listed directory without storing private paths; keep skipped results incomplete.
+  - Recover a refused resume when releasing its claim encounters a busy store; test persistent lock contention and retry/recheck without restarting the app.
+  - Reconcile stale restored rows against the sealed snapshot even while the saved query is pending or failed; test deleted files and retain the intentional historical values for finished folders.
+  - Add macOS tests for changed withheld digests, other-user mounts, and unavailable owner identity at the ABI/CLI. Check the new checkpoint UI by hand against D1 and exercise a genuinely interrupted/relaunched scan; make the disposable HFS+ fixture's background-file assumptions explicit.
+  - Check mixed clone-ID/hardlink accounting if previously independent counted groups merge late in a live scan; the PR #13 recovery fix prevents missing orphan bytes, not retroactive reassignment of all already counted rollups.
 - **Required 1A work (blocking exit):** scan-state D1 conformance (including NFR-004 ≥10,000-row virtualization + VoiceOver/keyboard parity — the current Top-500 display cap needs an explicit conformance decision); and the <60 s full-scan timing gate. Remaining 1A scope UI items: FR-014 cold-start snapshot reload/what's-new, FR-010 bundle collapse, and FR-029 content-kind/glob/custom-range UI filters.
 - **Done — static folder sizes (SPEC §3.1, 2026-12-24):** the walk computes every folder's logical and on-disk descendant totals, for partial and cancelled scans too. The results list (FR-011, FR-033), size filters and sorting (FR-025, live and saved) use them, and `≥` marks only the folders with uncounted contents. Each hardlink or clone group counts once per folder (DECISIONS.md 2026-12-24). Trash confirmations (FR-042) and the audit log (FR-045) use a fresh measurement that counts shared and nested content once across the selection. After a Trash move, the folders above it give up the item's scanned size. Folder rows show `—` while a scan is running.
 - **Done — list controls (user feedback, 2026-12-24):** column headers sort both ways, with unknown values last; filter menus show their name and value; a note lists active filters, with Clear filters. The size basis now affects only the Size filter, because On disk and Logical sort separately. During a scan or after a partial one, ascending order covers only the loaded rows.

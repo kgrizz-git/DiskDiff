@@ -50,6 +50,23 @@ extern "C" fn hold_batch(_entries: *const DiskEntry, _n: usize, user: *mut c_voi
     0
 }
 
+/// Own the held callback and handle until the engine has stopped, including
+/// when a fixture assertion panics before the normal wait/free.
+struct HeldScan {
+    handle: *mut diskscan::ScanHandle,
+    release: Arc<AtomicBool>,
+}
+
+impl Drop for HeldScan {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { diskscan_scan_cancel(self.handle) };
+            self.release.store(true, Ordering::SeqCst);
+            unsafe { diskscan_scan_free(self.handle) };
+        }
+    }
+}
+
 fn persist_cancel(root: &std::path::Path, db: &std::path::Path) -> DiskStats {
     let root_c = CString::new(root.to_str().unwrap()).unwrap();
     let db_c = CString::new(db.to_str().unwrap()).unwrap();
@@ -77,6 +94,7 @@ fn persist_cancel(root: &std::path::Path, db: &std::path::Path) -> DiskStats {
         },
         0
     );
+    let held = HeldScan { handle, release };
     // A withheld skip is refused and is not recorded.
     let shared = CString::new("/Users/Shared").unwrap();
     assert_eq!(unsafe { diskscan_scan_skip(handle, shared.as_ptr()) }, -5);
@@ -103,10 +121,10 @@ fn persist_cancel(root: &std::path::Path, db: &std::path::Path) -> DiskStats {
     }
     assert!(ready, "checkpoint was not written before cancel");
     unsafe { diskscan_scan_cancel(handle) };
-    release.store(true, Ordering::SeqCst);
+    held.release.store(true, Ordering::SeqCst);
     let mut stats = DiskStats::default();
     assert_eq!(unsafe { diskscan_scan_wait(handle, &mut stats) }, 0);
-    unsafe { diskscan_scan_free(handle) };
+    drop(held);
     stats
 }
 

@@ -27,6 +27,9 @@ pub(crate) struct Seen {
     /// (logical, on-disk) per group. Members of a clone group report equal
     /// sizes; the maximum keeps the result independent of walk order.
     sizes: Vec<(u64, u64)>,
+    /// Whether a sighting actually contributed physical bytes, not merely
+    /// whether its inode or clone ID was encountered.
+    physical_counted: Vec<bool>,
     /// Groups found to be the same content: replaced group -> its replacement.
     merged: HashMap<u32, u32>,
     /// (group, containing folder)
@@ -37,7 +40,7 @@ pub(crate) struct Seen {
 
 struct Orphan {
     link: Option<(u64, u64)>,
-    clone: Option<(u64, u64)>,
+    group: u32,
     ondisk: u64,
 }
 
@@ -56,7 +59,11 @@ impl Seen {
     /// Record a shared file. Returns whether its inode and its clone group
     /// are new. `folder` is None for entries whose details stay private.
     pub(crate) fn record(&mut self, e: &Entry, folder: Option<u32>) -> (bool, bool) {
-        self.observe(e, folder, true, true)
+        let (inode, clone, group) = self.observe(e, folder, true, true);
+        if inode && clone {
+            self.claim_physical_group(group);
+        }
+        (inode, clone)
     }
 
     /// Replay one stored sighting. The group is restored for every row, but a
@@ -69,15 +76,36 @@ impl Seen {
         first_clone: bool,
     ) {
         let link = (e.nlink > 1).then_some((e.dev, e.ino));
-        let clone = (e.clone_id != 0).then_some((e.dev, e.clone_id));
-        if (link.is_some() && !first_inode) || (clone.is_some() && !first_clone) {
+        let group = self.replay_sighting(e, folder, first_inode, first_clone);
+        if (link.is_some() && !first_inode) || (e.clone_id != 0 && !first_clone) {
             self.orphans.push(Orphan {
                 link,
-                clone,
+                group,
                 ondisk: e.size_ondisk,
             });
         }
-        let _ = self.observe(e, folder, first_inode, first_clone);
+    }
+
+    /// Replay the original accounting flags, returning the content group.
+    /// Also used by the rollup writer, which keeps its own orphan paths.
+    pub(crate) fn replay_sighting(
+        &mut self,
+        e: &Entry,
+        folder: Option<u32>,
+        first_inode: bool,
+        first_clone: bool,
+    ) -> u32 {
+        let (_, _, group) = self.observe(e, folder, first_inode, first_clone);
+        if first_inode && first_clone {
+            self.claim_physical_group(group);
+        }
+        group
+    }
+
+    /// True only if no member of the linked/clone group contributed bytes.
+    pub(crate) fn claim_physical_group(&mut self, group: u32) -> bool {
+        let group = self.resolve(group) as usize;
+        !std::mem::replace(&mut self.physical_counted[group], true)
     }
 
     /// Count each restored file whose first sighting was in a directory that
@@ -93,11 +121,7 @@ impl Seen {
                 found.ondisk += orphan.ondisk;
                 found.links += 1;
             }
-            let uncounted = match orphan.clone {
-                Some(key) => self.counted_clones.insert(key),
-                None => new_link,
-            };
-            if uncounted {
+            if self.claim_physical_group(orphan.group) {
                 found.deduped += orphan.ondisk;
             }
         }
@@ -110,7 +134,7 @@ impl Seen {
         folder: Option<u32>,
         first_inode: bool,
         first_clone: bool,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, u32) {
         let clone_key = (e.clone_id != 0).then_some((e.dev, e.clone_id));
         let link_key = (e.nlink > 1).then_some((e.dev, e.ino));
         let by_clone = clone_key.and_then(|k| self.clones.get(&k)).copied();
@@ -120,6 +144,7 @@ impl Seen {
         }
         let group = by_clone.or(by_link).unwrap_or_else(|| {
             self.sizes.push((0, 0));
+            self.physical_counted.push(false);
             (self.sizes.len() - 1) as u32
         });
         if let Some(key) = clone_key {
@@ -138,7 +163,7 @@ impl Seen {
                 self.members.push((group, folder));
             }
         }
-        (new_link, new_clone)
+        (new_link, new_clone, group)
     }
 
     /// One inode can sit in two groups: a directory read without clone IDs
@@ -149,6 +174,7 @@ impl Seen {
             let size = self.sizes[gone as usize];
             let kept = &mut self.sizes[keep as usize];
             *kept = (kept.0.max(size.0), kept.1.max(size.1));
+            self.physical_counted[keep as usize] |= self.physical_counted[gone as usize];
             self.merged.insert(gone, keep);
         }
     }

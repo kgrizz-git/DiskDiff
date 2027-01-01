@@ -18,6 +18,7 @@ use crate::db::{
     CheckpointManifest, CheckpointRollup, Store, StoreResult, SubfloorSum,
 };
 use crate::entry::{Entry, Kind};
+use crate::folder_totals::Seen;
 use crate::writer::split_raw;
 
 const COMMIT_ROWS: usize = 512;
@@ -62,8 +63,7 @@ pub(crate) struct CheckpointBuf {
     root_listed: bool,
     rollups: HashMap<(Vec<u8>, String, MimeBucket), RollupAgg>,
     dirty_rollups: HashSet<(Vec<u8>, String, MimeBucket)>,
-    seen_small: HashSet<(u64, u64)>,
-    seen_small_clones: HashSet<(u64, u64)>,
+    seen_small: Seen,
     /// Non-shared sub-floor sums for directories whose rollups have been seen.
     /// Updated into the checkpoint whenever those rollups flush.
     sub_sums: HashMap<Vec<u8>, (i64, i64)>,
@@ -71,7 +71,7 @@ pub(crate) struct CheckpointBuf {
     /// Non-UTF-8 path samples this run already holds.
     non_utf8: usize,
     /// Restored small files that were not the first counted sighting.
-    orphans: Vec<CheckpointIdentity>,
+    orphans: Vec<(CheckpointIdentity, u32)>,
     /// Writer-order first-count flags, kept for the whole scan so an identity
     /// note can arrive after its entry has already been committed.
     writer_flags: HashMap<Vec<u8>, (bool, bool)>,
@@ -99,8 +99,7 @@ impl CheckpointBuf {
             root_listed: false,
             rollups: HashMap::new(),
             dirty_rollups: HashSet::new(),
-            seen_small: HashSet::new(),
-            seen_small_clones: HashSet::new(),
+            seen_small: Seen::default(),
             sub_sums: HashMap::new(),
             pending_identity: HashMap::new(),
             orphans: Vec::new(),
@@ -203,10 +202,10 @@ impl CheckpointBuf {
     }
 
     fn observe_small(&mut self, entry: &Entry) -> (bool, bool) {
-        let first_inode = entry.nlink <= 1 || self.seen_small.insert((entry.dev, entry.ino));
-        let first_clone =
-            entry.clone_id == 0 || self.seen_small_clones.insert((entry.dev, entry.clone_id));
-        (first_inode, first_clone)
+        if entry.nlink <= 1 && entry.clone_id == 0 {
+            return (true, true);
+        }
+        self.seen_small.record(entry, None)
     }
 
     fn stamp_writer_flags(&mut self, path: &[u8]) {
@@ -397,7 +396,7 @@ impl CheckpointBuf {
     /// was removed and was not seen again. Call once, after the last entry.
     pub(crate) fn orphan_rollup_bytes(&mut self) -> Vec<RollupTopUp> {
         let mut owed = Vec::new();
-        for id in std::mem::take(&mut self.orphans) {
+        for (id, group) in std::mem::take(&mut self.orphans) {
             let Some(path) = id.raw_path.as_deref() else {
                 continue;
             };
@@ -405,14 +404,7 @@ impl CheckpointBuf {
             if name.starts_with(b"._") {
                 continue;
             }
-            let dev = id.dev as u64;
-            let new_link = id.nlink > 1 && self.seen_small.insert((dev, id.ino as u64));
-            let uncounted = if id.clone_id != 0 {
-                self.seen_small_clones.insert((dev, id.clone_id as u64))
-            } else {
-                new_link
-            };
-            if uncounted {
+            if self.seen_small.claim_physical_group(group) {
                 // The identity row has no times, so read them from the file.
                 let file = Path::new(OsStr::from_bytes(path));
                 let month = std::fs::symlink_metadata(file)
@@ -433,21 +425,38 @@ impl CheckpointBuf {
     pub(crate) fn seed_writer(&mut self, identities: &[CheckpointIdentity]) {
         self.seq_base = identities.iter().map(|id| id.seq).max().unwrap_or(0);
         for id in identities {
-            let small = !id.withheld && (id.logical as u64) < self.spec.floor_bytes;
-            let later = (id.nlink > 1 && !id.writer_first_inode)
-                || (id.clone_id != 0 && !id.writer_first_clone);
-            if small && later {
-                self.orphans.push(id.clone());
-            }
-            if id.withheld || !id.writer_first_inode && !id.writer_first_clone {
+            let Some(path) = id.raw_path.as_ref().filter(|_| !id.withheld) else {
+                continue;
+            };
+            let entry = Entry {
+                path: path.clone(),
+                dev: id.dev as u64,
+                ino: id.ino as u64,
+                clone_id: id.clone_id as u64,
+                kind: Kind::File,
+                nlink: id.nlink as u64,
+                size_logical: id.logical as u64,
+                size_ondisk: id.ondisk as u64,
+                birth_ns: 0,
+                mtime_ns: 0,
+                ctime_ns: 0,
+                dataless: false,
+                sparse: false,
+                mount_point: false,
+            };
+            if !is_small(&entry, self.spec.floor_bytes) {
                 continue;
             }
-            if id.writer_first_inode {
-                self.seen_small.insert((id.dev as u64, id.ino as u64));
-            }
-            if id.clone_id != 0 && id.writer_first_clone {
-                self.seen_small_clones
-                    .insert((id.dev as u64, id.clone_id as u64));
+            let group = self.seen_small.replay_sighting(
+                &entry,
+                None,
+                id.writer_first_inode,
+                id.writer_first_clone,
+            );
+            let later = (id.nlink > 1 && !id.writer_first_inode)
+                || (id.clone_id != 0 && !id.writer_first_clone);
+            if later {
+                self.orphans.push((id.clone(), group));
             }
         }
     }
@@ -479,71 +488,5 @@ fn issue_row(issue: &crate::issues::ScanIssue) -> CheckpointIssue {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn buf() -> CheckpointBuf {
-        CheckpointBuf::new(CheckpointSpec {
-            run_id: 1,
-            snapshot_id: 1,
-            container_id: "c".into(),
-            root: b"/r".to_vec(),
-            root_dev: 1,
-            volume_uuid: "u".into(),
-            engine_version: "e".into(),
-            floor_bytes: 1,
-            prune_mounts: true,
-        })
-    }
-
-    fn file(i: usize) -> Entry {
-        Entry {
-            path: format!("/r/{i}").into_bytes(),
-            dev: 1,
-            ino: i as u64,
-            clone_id: 0,
-            kind: Kind::File,
-            nlink: 1,
-            size_logical: 10,
-            size_ondisk: 10,
-            birth_ns: 0,
-            mtime_ns: 0,
-            ctime_ns: 0,
-            dataless: false,
-            sparse: false,
-            mount_point: false,
-        }
-    }
-
-    #[test]
-    fn a_commit_is_due_at_the_row_limit() {
-        let mut buf = buf();
-        for i in 1..COMMIT_ROWS {
-            buf.push_entry(file(i));
-        }
-        assert!(!buf.due());
-        buf.push_entry(file(COMMIT_ROWS));
-        assert!(buf.due());
-    }
-
-    #[test]
-    fn non_utf8_samples_stop_at_the_cap_including_stored_ones() {
-        let mut buf = buf();
-        buf.seed_non_utf8(NON_UTF8_CAP - 1);
-        for i in 0..3 {
-            let mut entry = file(i);
-            entry.path.push(0xff);
-            buf.push_entry(entry);
-        }
-        assert_eq!(buf.issues.len(), 1);
-    }
-
-    #[test]
-    fn a_commit_is_due_after_the_interval() {
-        let mut buf = buf();
-        buf.push_entry(file(1));
-        assert!(!buf.due());
-        buf.last_commit = Instant::now() - COMMIT_EVERY;
-        assert!(buf.due());
-    }
-}
+#[path = "checkpoint_buf_tests.rs"]
+mod tests;

@@ -10,6 +10,10 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 - MIT `LICENSE` — open-source v1 decision (Q14) recorded as DECISIONS.md entry D2 (2026-12-12).
 - Visual design direction **Graphite Instrument** (DECISIONS.md D1) — three-option brainstorm at `dev-docs/brainstorms/BRAINSTORM-2026-12-12T1330-design-options-kimi.md`; master plan rule 7 and Phase-1A design notes make the shared product contract normative.
 
+### Fixed
+
+- Checkpoint resume re-lists a visible ancestor when a private child was skipped, rather than treating the unseen subtree as complete. Restored hardlink/clone accounting and small-file rollups count surviving shared bytes once even when a duplicate was the first to report its clone ID.
+
 ### Internal
 
 - Phase-0 spike reports (2026-12-19) in `dev-docs/spikes/`: P0.1 exFAT deep-directory **GO** (bulk metadata 2.05M entries/s vs 1,261/s for readdir+stat; O(n²) directory mutation confirmed), P0.2 Rust/C ABI + Swift linkage proven (full-volume walk 150k entries/s at 16 threads; <60 s gate not yet met), P0.3 SQLite (~488 B/row; one 5M snapshot ≈ 2.44 GB exceeds NFR-003; growth card 20 s naive vs 24 ms on a true second launch from seal-time rollups), P0.4 identity (APFS container UUID via IOKit; exFAT inodes not remount-stable → matching-disabled; clone-ID ≠ inode), P0.5 TCC/distribution (per-directory FDA confirmed; signing works; notarization blocked on credentials).

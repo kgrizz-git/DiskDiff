@@ -326,3 +326,38 @@ fn a_first_sighting_the_walk_saw_again_is_not_counted_twice() {
     assert_eq!(seen.record(&shared(4, 1, 7), None), (true, true));
     assert_eq!(seen.claim_orphans(), Orphaned::default());
 }
+
+#[test]
+fn mixed_clone_id_orphan_counts_when_first_link_is_gone() {
+    let mut seen = Seen::default();
+    // The first inode sighting had no clone ID and was in a removed folder.
+    // The surviving name was first to report the clone but did not add bytes.
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    assert_eq!(
+        seen.claim_orphans(),
+        Orphaned {
+            ondisk: 10,
+            deduped: 10,
+            links: 1,
+        }
+    );
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn mixed_clone_id_with_counted_link_does_not_add_bytes() {
+    let mut seen = Seen::default();
+    seen.replay(&shared(1, 2, 0), None, true, true);
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn mixed_clone_id_after_first_link_is_seen_again_has_no_orphan() {
+    let mut seen = Seen::default();
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    assert_eq!(seen.record(&shared(1, 2, 0), None), (true, true));
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}

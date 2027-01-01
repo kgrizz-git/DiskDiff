@@ -1,6 +1,6 @@
 # Phase 1A — Checkpoint and resume
 
-Last reviewed: 2026-12-31
+Last reviewed: 2027-01-01
 
 **Status:** complete (2026-12-30), with the known limits listed under Implementation status. Branch `phase-1a-checkpoint-resume`, based on `main` at `b4c992e`.
 **Parent plan:** `plans/phase-1a-scan-foundation.md` listed checkpoint/resume as blocking Phase 1A work.
@@ -19,8 +19,7 @@ Known limits:
 - The root is marked listed, and its delta and mounts stored, only when the whole tree finishes (decisions 2 and 23). Resume re-lists the root, so totals are unaffected.
 - Two processes starting the same container at once can both walk. The loser saves nothing.
 - Start and resume open the store on the caller's thread. Resume also reads every stored directory row there, so the app's main thread waits before the walk starts.
-- If the engine can read a clone ID for one hardlink of a file but not for another, a resumed scan can leave that file's bytes out.
-- A directory skipped part-way keeps its listed entries, but a resume loses its unreadable count and hidden bytes.
+- A visible directory skipped part-way keeps its listed entries, but a resume loses its unreadable count and hidden bytes. A skipped private descendant is not treated as finished: its visible ancestor is re-listed on resume.
 - Only a test calls `replace_issues_for_relist`. Production replaces issues through payload deletion.
 - A restored result omits files under the 10 MiB floor, and so does a resumed one for finished folders.
 - A finished folder is not read again. Files removed from it between the stop and the resume can stay listed, with their old link counts and shared flag.
@@ -34,6 +33,14 @@ Acceptance cases still without a test:
 - Unreadable owner identity at the ABI and CLI, which cannot be injected.
 
 Not measured: resume at the 1.9 million directories in the current behavior notes, and resume after many directories were deleted, which is still more than linear.
+
+### PR #13 follow-up review (2027-01-01)
+
+Two correctness fixes: keep a skipped private subtree open in the checkpoint so its visible ancestor is re-listed rather than silently sealed, and track actually counted shared-content groups separately from inode/clone first sightings during both scan and rollup replay. A surviving hardlink can be the first to report a clone ID without having contributed any physical bytes. The orphan pass now adds those missing bytes once, unless another surviving or newly walked sighting already counted the group.
+
+Remaining actionable follow-ups are tracked in the [Phase-1A foundation plan](../phase-1a-scan-foundation.md#remaining-required-work-and-recorded-follow-ups). The review finding about stale restored file rows after a successful resume is deferred: stored queries exclude deleted rows, but the in-memory fallback can be stale until the query loads or when it fails. The checkpoint ABI test holding a callback now uses an owning cleanup guard.
+
+Review dispositions: the large file-restore allocation, zero default floor, private duplicate-link counter, stale partial-resume cleanup, generation invalidation, vanished blocked checkpoint, scratch cleanup, remount guard, and retention/README wording findings were already addressed by earlier commits. The source review also verified the earlier secret-initialization, manifest unsigned floor, restored root skip, store-join and final-callback fixes. No review thread is treated as a substitute for regression tests.
 
 ## Behavior before this work
 

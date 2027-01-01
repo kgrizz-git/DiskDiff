@@ -179,14 +179,19 @@ impl CheckpointScan {
                 state.ino = ino;
             }
         }
-        if !hidden {
-            self.send(CheckpointNote::Dir(DirNote {
-                path: path.to_vec(),
-                dev: Some(dev as i64),
-                ino: Some(ino as i64),
-                state: "skipped".into(),
-            }));
+        if hidden {
+            // A private skip cannot be persisted by path. Closing it would
+            // let its visible ancestor become completed, and resume could
+            // forget the skip and seal without ever walking this subtree.
+            // Keep the ancestor unfinished so resume re-lists it instead.
+            return;
         }
+        self.send(CheckpointNote::Dir(DirNote {
+            path: path.to_vec(),
+            dev: Some(dev as i64),
+            ino: Some(ino as i64),
+            state: "skipped".into(),
+        }));
         self.finish_subtree(path);
     }
 
@@ -492,4 +497,35 @@ fn mount_identity(path: &[u8]) -> Option<(u64, u64)> {
 fn apple_double(path: &[u8]) -> bool {
     let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
     name.starts_with(b"._")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_hidden_descendant_keeps_visible_parent_open() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let scan = CheckpointScan::new(b"/r".to_vec(), 1, tx);
+        scan.discover_dir(b"/r", b"/r/visible", 1, 2, false);
+        scan.discover_dir(b"/r/visible", b"/r/visible/private", 1, 3, true);
+        scan.listing_finished(b"/r/visible", true);
+        scan.listing_finished(b"/r", true);
+
+        // A visible ancestor was skipped after its own enumeration, while
+        // a private leaf still awaited a walk. No private path can be saved
+        // as a skip, so its visible parent must be walked again on resume.
+        scan.skipped(b"/r/visible/private", 1, 3, true);
+        let inner = scan.inner.lock().unwrap();
+        assert!(!inner.dirs[b"/r/visible".as_slice()].subtree_done);
+        assert!(!inner.dirs[b"/r".as_slice()].subtree_done);
+        drop(inner);
+        let notes: Vec<_> = rx.try_iter().collect();
+        assert_eq!(notes.len(), 1);
+        assert!(matches!(
+            &notes[0],
+            ScanMsg::Note(CheckpointNote::Dir(DirNote { path, state, .. }))
+                if path == b"/r/visible" && state == "open"
+        ));
+    }
 }
