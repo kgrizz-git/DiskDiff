@@ -14,6 +14,10 @@ use diskscan::db::Store;
 use diskscan::resume::{persist_checkpointed, resume_scan, ResumeError};
 use diskscan::scan::ScanOptions;
 
+#[path = "common/hfs_mount.rs"]
+mod hfs_mount;
+use hfs_mount::{assert_mounted, detach_fixture};
+
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
@@ -48,15 +52,12 @@ impl Hfs {
             .unwrap()
             .success());
         let volume = Self { image, mount };
+        assert_mounted(&volume.mount);
         freeze_events(&volume.mount);
         // fseventsd reads `no_log` when a volume mounts, so mount it again. Any log
         // from the first mount is then on disk before either scan.
-        assert!(Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&volume.mount)
-            .status()
-            .unwrap()
-            .success());
+        detach_fixture(&volume.mount).expect("detach fixture before remount");
+        fs::create_dir_all(&volume.mount).unwrap();
         assert!(Command::new("hdiutil")
             .args(["attach", "-nobrowse", "-mountpoint"])
             .arg(&volume.mount)
@@ -64,6 +65,7 @@ impl Hfs {
             .status()
             .unwrap()
             .success());
+        assert_mounted(&volume.mount);
         volume
     }
 }
@@ -73,15 +75,18 @@ fn freeze_events(mount: &Path) {
     let dir = mount.join(".fseventsd");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("no_log"), b"").unwrap();
+    fs::write(mount.join(".metadata_never_index"), b"").unwrap();
 }
 
 impl Drop for Hfs {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&self.mount)
-            .status();
-        let _ = fs::remove_dir_all(self.image.parent().unwrap());
+        // Do not recursively remove a fixture directory if eject failed.
+        match detach_fixture(&self.mount) {
+            Ok(()) => {
+                let _ = fs::remove_dir_all(self.image.parent().unwrap());
+            }
+            Err(err) => eprintln!("fixture cleanup: {err}"),
+        }
     }
 }
 

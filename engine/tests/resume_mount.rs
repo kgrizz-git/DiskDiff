@@ -12,6 +12,10 @@ use diskscan::db::Store;
 use diskscan::resume::{persist_checkpointed, resume_scan, ResumeError};
 use diskscan::scan::ScanOptions;
 
+#[path = "common/hfs_mount.rs"]
+mod hfs_mount;
+use hfs_mount::{assert_mounted, detach_fixture};
+
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tmp/engine-tests")
@@ -46,15 +50,12 @@ impl Hfs {
             .unwrap()
             .success());
         let volume = Self { image, mount };
+        assert_mounted(&volume.mount);
         freeze_events(&volume.mount);
         // fseventsd reads `no_log` when a volume mounts, so mount it again. Any log
         // from the first mount is then on disk before either scan.
-        assert!(Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&volume.mount)
-            .status()
-            .unwrap()
-            .success());
+        detach_fixture(&volume.mount).expect("detach fixture before remount");
+        fs::create_dir_all(&volume.mount).unwrap();
         assert!(Command::new("hdiutil")
             .args(["attach", "-nobrowse", "-mountpoint"])
             .arg(&volume.mount)
@@ -62,6 +63,7 @@ impl Hfs {
             .status()
             .unwrap()
             .success());
+        assert_mounted(&volume.mount);
         volume
     }
 }
@@ -77,11 +79,13 @@ fn freeze_events(mount: &Path) {
 
 impl Drop for Hfs {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&self.mount)
-            .status();
-        let _ = fs::remove_dir_all(self.image.parent().unwrap());
+        // Do not recursively remove a fixture directory if eject failed.
+        match detach_fixture(&self.mount) {
+            Ok(()) => {
+                let _ = fs::remove_dir_all(self.image.parent().unwrap());
+            }
+            Err(err) => eprintln!("fixture cleanup: {err}"),
+        }
     }
 }
 
@@ -205,12 +209,7 @@ fn wait_dir_state(db: &Path, suffix: &[u8], state: &str) -> i64 {
 
 /// Move an image to another mount point and keep its guard pointed at it.
 fn remount(volume: &mut Hfs, to: &Path) {
-    assert!(Command::new("hdiutil")
-        .args(["detach", "-force"])
-        .arg(&volume.mount)
-        .status()
-        .unwrap()
-        .success());
+    detach_fixture(&volume.mount).expect("detach fixture before moving mount");
     assert!(Command::new("hdiutil")
         .args(["attach", "-nobrowse", "-mountpoint"])
         .arg(to)
@@ -220,14 +219,12 @@ fn remount(volume: &mut Hfs, to: &Path) {
         .success());
     // Recorded first, so the volume is detached even if the next step panics.
     volume.mount = to.to_path_buf();
+    assert_mounted(to);
     freeze_events(to);
 }
 
 fn detach(path: &Path) {
-    let _ = Command::new("hdiutil")
-        .args(["detach", "-force"])
-        .arg(path)
-        .status();
+    detach_fixture(path).expect("detach nested fixture");
 }
 
 #[test]
