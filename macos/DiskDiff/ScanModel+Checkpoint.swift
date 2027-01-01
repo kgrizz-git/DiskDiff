@@ -131,6 +131,8 @@ extension ScanModel {
 
     /// Start the engine resume after the Time Machine preflight.
     private func beginResumeScan(root: String, onFinish: (() -> Void)?) {
+        // A cleanup still pending from an earlier resume must not apply to this one.
+        checkpointLoad += 1
         restoredIDs = Set(rows.map(\.id)).union(recentRows.map(\.id))
         status = "resuming \(root)"
         canResume = false

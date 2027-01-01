@@ -16,6 +16,15 @@ use crate::persist::{self, PersistConfig};
 use crate::scan::{scan_checkpointed, ScanOptions, ScanStats};
 use crate::{DbMsg, PersistOutcome};
 
+/// A floor of 0 means the default, which is what a checkpoint stores.
+pub(crate) fn effective_floor(floor_bytes: u64) -> u64 {
+    if floor_bytes == 0 {
+        10 << 20
+    } else {
+        floor_bytes
+    }
+}
+
 /// Run one persist scan that writes checkpoints when the volume identity is readable.
 pub fn persist_checkpointed<F>(
     opts: &ScanOptions,
@@ -35,11 +44,7 @@ where
         prune_mounts: opts.prune_mounts,
         slow_threshold_ms: opts.slow_threshold_ms,
     };
-    let floor = if floor_bytes == 0 {
-        10 << 20
-    } else {
-        floor_bytes
-    };
+    let floor = effective_floor(floor_bytes);
     let cfg = PersistConfig {
         db_path: db_path.to_path_buf(),
         container_id: container_id.to_string(),

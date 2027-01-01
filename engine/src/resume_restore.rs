@@ -265,6 +265,11 @@ fn replay_identities(
             id.ancestor_path.as_deref().and_then(|p| tree.id_of(p))
         };
         seen.replay(&entry, folder, id.scan_first_inode, id.scan_first_clone);
+        // The walk counts a private duplicate link too, and the orphan pass
+        // subtracts it again if it turns out to be the only sighting left.
+        if !id.scan_first_inode {
+            stats.hardlinks_deduped += 1;
+        }
         if id.withheld {
             continue;
         }
@@ -273,8 +278,6 @@ fn replay_identities(
         stats.logical_bytes += id.logical as u64;
         if id.scan_first_inode {
             stats.ondisk_bytes += id.ondisk as u64;
-        } else {
-            stats.hardlinks_deduped += 1;
         }
         if id.scan_first_inode && id.scan_first_clone {
             stats.ondisk_deduped += id.ondisk as u64;
@@ -387,4 +390,41 @@ fn apple_double(path: &[u8]) -> bool {
 
 fn deltas_by_path(deltas: &[WithheldDelta]) -> HashMap<&[u8], &WithheldDelta> {
     deltas.iter().map(|d| (d.path.as_slice(), d)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A private second name whose visible first name was removed must leave
+    /// the duplicate count at zero, not wrap it.
+    #[test]
+    fn a_private_duplicate_link_left_alone_counts_no_duplicate() {
+        let identity = CheckpointIdentity {
+            seq: 1,
+            dev: 1,
+            ino: 2,
+            nlink: 2,
+            clone_id: 0,
+            logical: 5,
+            ondisk: 4096,
+            scan_first_inode: false,
+            scan_first_clone: true,
+            writer_first_inode: false,
+            writer_first_clone: true,
+            raw_path: None,
+            ancestor_path: None,
+            withheld: true,
+        };
+        let mut seen = Seen::default();
+        let mut stats = ScanStats::default();
+        let tree = FolderTree::new(b"/root".to_vec());
+        replay_identities(&mut seen, &tree, &[identity], &mut stats);
+        assert_eq!(stats.hardlinks_deduped, 1);
+        assert_eq!((stats.files, stats.ondisk_bytes), (0, 0));
+
+        let orphaned = seen.claim_orphans();
+        assert_eq!(stats.hardlinks_deduped.checked_sub(orphaned.links), Some(0));
+        assert_eq!(orphaned.ondisk, 4096);
+    }
 }

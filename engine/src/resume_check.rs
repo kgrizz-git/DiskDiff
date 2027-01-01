@@ -70,7 +70,7 @@ pub fn resume_precheck(
         || manifest.root_dev != dev
         || manifest.volume_uuid != uuid
         || manifest.engine_version != crate::ENGINE_VERSION
-        || manifest.floor_bytes != floor_bytes
+        || manifest.floor_bytes != crate::persist_scan::effective_floor(floor_bytes)
         || manifest.prune_mounts != opts.prune_mounts
     {
         return Err(ResumeError::Refused);

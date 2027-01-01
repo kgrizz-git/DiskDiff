@@ -6,7 +6,7 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Added
 
-- A scan that is cancelled, fails, or is interrupted keeps a partial result labeled incomplete. The app shows it again after a relaunch and can resume it, so finished folders are not read again. Resume is refused if the volume or the scan settings changed, if a recorded mount underneath changed, or if something was mounted inside a finished folder. A partial result can never become a baseline. The command-line tool gains `--db`, `--container`, and `--resume`. A resumed result keeps what finished folders held when they were read, so files removed from them before the resume can still be listed.
+- A scan that is cancelled, fails, or is interrupted keeps a partial result labeled incomplete, once it has saved a checkpoint. The app shows it again after a relaunch and can resume it. A resume normally does not read finished folders again. Resume is refused if the volume or the scan settings changed, if a recorded mount underneath changed, or if something was mounted inside a finished folder. A partial result can never become a baseline. The command-line tool gains `--db`, `--container`, and `--resume`, and saves results only when given `--db` and `--container`. A resumed result keeps what finished folders held when they were read, so files removed from them before the resume can still be listed.
 - MIT `LICENSE` — open-source v1 decision (Q14) recorded as DECISIONS.md entry D2 (2026-12-12).
 - Visual design direction **Graphite Instrument** (DECISIONS.md D1) — three-option brainstorm at `dev-docs/brainstorms/BRAINSTORM-2026-12-12T1330-design-options-kimi.md`; master plan rule 7 and Phase-1A design notes make the shared product contract normative.
 

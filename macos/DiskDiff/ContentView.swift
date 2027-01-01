@@ -24,7 +24,7 @@ struct ContentView: View {
             whatsNew
             filters
             provenance
-            if showsIncompleteBanner {
+            if Self.showsIncompleteBanner(for: model) {
                 incompleteBanner
             }
             results
@@ -50,9 +50,12 @@ struct ContentView: View {
         }
     }
 
-    private var showsIncompleteBanner: Bool {
+    static func showsIncompleteBanner(for model: ScanModel) -> Bool {
         guard model.hasScanned, !model.running else { return false }
-        return model.status == "partial" || model.status == "cancelled"
+        // A refused resume or scan replaces the status, but the checkpoint
+        // still holds an incomplete result.
+        return model.canResume || model.checkpointBlocked
+            || model.status == "partial" || model.status == "cancelled"
             || model.status == "failed" || model.status == "incomplete"
             || model.status == "interrupted" || model.status == "checkpoint blocked"
             || model.status.hasPrefix("wait failed")

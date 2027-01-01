@@ -80,6 +80,19 @@ final class ViewTests: XCTestCase {
         XCTAssertTrue(ContentView.incompleteText(for: clean).contains("cannot become a baseline"))
     }
 
+    func testIncompleteBannerStaysWhenAnActionIsRefused() {
+        let model = ScanModel()
+        model.hasScanned = true
+        model.status = "Not scanned: Time Machine destination (FR-052)"
+        XCTAssertFalse(ContentView.showsIncompleteBanner(for: model))
+        model.canResume = true
+        XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
+        model.canResume = false
+        model.status = "resume refused rc=-2"
+        model.checkpointBlocked = true
+        XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
+    }
+
     func testContentViewWithRowsAndPartialState() {
         let model = ScanModel()
         model.createdWindow = .all

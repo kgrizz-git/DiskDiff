@@ -119,6 +119,7 @@ pub(crate) fn claim_resume(
         prune_mounts: opts.prune_mounts,
         slow_threshold_ms: opts.slow_threshold_ms,
     };
+    let floor_bytes = crate::persist_scan::effective_floor(floor_bytes);
     resume_precheck(db_path, run_id, &root_opts, floor_bytes)?;
     let Some((pid, started)) = current_process_identity() else {
         return Err(ResumeError::IdentityUnavailable);

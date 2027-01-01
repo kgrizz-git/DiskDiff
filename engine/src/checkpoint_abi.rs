@@ -214,11 +214,7 @@ pub unsafe extern "C" fn diskscan_resume_start(
     if !owner_ready() {
         return -4;
     }
-    let floor = if o.floor_bytes == 0 {
-        10 << 20
-    } else {
-        o.floor_bytes
-    };
+    let floor = crate::persist_scan::effective_floor(o.floor_bytes);
     let scan_opts = ScanOptions {
         root: crate::rawpath::normalize_root(root),
         threads: o.threads.max(1) as usize,

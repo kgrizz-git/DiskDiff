@@ -202,8 +202,9 @@ fn remount(volume: &mut Hfs, to: &Path) {
         .status()
         .unwrap()
         .success());
-    freeze_events(to);
+    // Recorded first, so the volume is detached even if the next step panics.
     volume.mount = to.to_path_buf();
+    freeze_events(to);
 }
 
 fn detach(path: &Path) {
