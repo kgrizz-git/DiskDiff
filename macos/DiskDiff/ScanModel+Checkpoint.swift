@@ -71,10 +71,12 @@ extension ScanModel {
 
     static func resumeFailure(_ result: Int32) -> String {
         switch result {
+        case -3: return "Resume did not start: the saved scan could not be read"
         case -4: return "Resume did not start: owner identity is unavailable"
-        case -5: return "Resume refused: the folder, volume, mounts, or app version changed,"
+        // -5 covers every refusal, so the wording stays general.
+        case -5: return "Resume refused: something changed since this scan was saved,"
             + " or another scan is running"
-        default: return "resume refused rc=\(result)"
+        default: return "Resume did not start: rc=\(result)"
         }
     }
 

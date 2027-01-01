@@ -226,7 +226,8 @@ final class CheckpointTests: XCTestCase {
         XCTAssertEqual(ScanModel.startFailure(-1), "start failed rc=-1")
         XCTAssertTrue(ScanModel.resumeFailure(-4).contains("owner identity"))
         XCTAssertTrue(ScanModel.resumeFailure(-5).contains("another scan"))
-        XCTAssertEqual(ScanModel.resumeFailure(-3), "resume refused rc=-3")
+        XCTAssertTrue(ScanModel.resumeFailure(-3).contains("could not be read"))
+        XCTAssertEqual(ScanModel.resumeFailure(-1), "Resume did not start: rc=-1")
     }
 
     func testDiscardIsRefusedWhileTheOwnerIsAlive() {
