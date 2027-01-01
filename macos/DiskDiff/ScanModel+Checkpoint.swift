@@ -90,16 +90,20 @@ extension ScanModel {
         let store = Self.storeURL.path
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let loaded = Self.loadCheckpoint(store: store, root: root)
-            let unreadable = loaded == nil
-                && Self.lookupCheckpoint(store: store, root: root) != nil
+            let code = loaded == nil ? Self.lookupCode(store: store, root: root) : 0
             DispatchQueue.main.async {
                 defer { completion?() }
                 guard let self, self.checkpointLoad == token, !self.running else { return }
                 if let loaded {
                     self.applyRestoredCheckpoint(loaded)
                     if let message { self.status = message }
-                } else if unreadable {
+                } else if code == 0 {
                     self.status = "Checkpoint could not be read"
+                } else if code == -6, self.checkpointBlocked, root == self.scanRoot {
+                    // The store was read and holds nothing for this folder. A store
+                    // error keeps the block.
+                    self.checkpointBlocked = false
+                    self.status = message ?? "incomplete"
                 }
             }
         }
@@ -142,8 +146,6 @@ extension ScanModel {
 
     /// Start the engine resume after the Time Machine preflight.
     private func beginResumeScan(root: String, onFinish: (() -> Void)?) {
-        // A cleanup still pending from an earlier resume must not apply to this one.
-        checkpointLoad += 1
         restoredIDs = Set(rows.map(\.id)).union(recentRows.map(\.id))
         status = "resuming \(root)"
         canResume = false
@@ -161,6 +163,10 @@ extension ScanModel {
             onFinish?()
             return
         }
+        // A cleanup still pending from an earlier resume must not apply to this one.
+        // Its rows are in `restoredIDs`, so this resume settles them.
+        checkpointLoad += 1
+        pendingUnsaved = []
         watchScan(scanHandle, root: root, onFinish: onFinish)
     }
 
@@ -183,6 +189,7 @@ extension ScanModel {
             completion?()
             return
         }
+        pendingUnsaved = unseen
         let store = Self.storeURL.path
         let (runId, root, load) = (checkpointRunId, scanRoot, checkpointLoad)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -190,6 +197,7 @@ extension ScanModel {
             DispatchQueue.main.async {
                 defer { completion?() }
                 guard let self, let saved, self.checkpointLoad == load, !self.running else { return }
+                self.pendingUnsaved = []
                 // A saved row outside the cap is also removed, as a relaunch would.
                 let gone = unseen.subtracting(saved.rows.map(\.id))
                 guard !gone.isEmpty else { return }
@@ -239,6 +247,8 @@ extension ScanModel {
         persisted = 0
         snapshotId = 0
         lastComplete = false
+        // A refused or failed action drops a cleanup that lands while it runs.
+        dropUnsavedRows(pendingUnsaved, completion: nil)
     }
 
     private func applyRestoredCheckpoint(_ loaded: LoadedCheckpoint) {
@@ -309,10 +319,16 @@ extension ScanModel {
         )
     }
 
-    static func lookupCheckpoint(store: String, root: String?) -> RestoredCheckpoint? {
+    private static func lookupCode(store: String, root: String?) -> Int32 {
         var found = DiskCheckpoint()
         var rootBuffer = [CChar](repeating: 0, count: 4096)
-        let result: Int32 = store.withCString { storeC in
+        return lookup(store: store, root: root, into: &found, rootBuffer: &rootBuffer)
+    }
+
+    private static func lookup(
+        store: String, root: String?, into found: inout DiskCheckpoint, rootBuffer: inout [CChar]
+    ) -> Int32 {
+        store.withCString { storeC in
             if let root {
                 return root.withCString { rootC in
                     diskscan_checkpoint_lookup(
@@ -322,7 +338,14 @@ extension ScanModel {
             }
             return diskscan_checkpoint_lookup(storeC, nil, &found, &rootBuffer, rootBuffer.count)
         }
-        guard result == 0 else { return nil }
+    }
+
+    static func lookupCheckpoint(store: String, root: String?) -> RestoredCheckpoint? {
+        var found = DiskCheckpoint()
+        var rootBuffer = [CChar](repeating: 0, count: 4096)
+        guard lookup(store: store, root: root, into: &found, rootBuffer: &rootBuffer) == 0 else {
+            return nil
+        }
         let restoredRoot = String(cString: rootBuffer)
         guard !restoredRoot.isEmpty else { return nil }
         return RestoredCheckpoint(

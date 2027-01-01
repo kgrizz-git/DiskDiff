@@ -47,6 +47,8 @@ final class ScanModel: ObservableObject {
     var confirmDiscard: ((String) -> Bool)?
     /// Ids of restored rows that a running resume has not listed again.
     var restoredIDs: Set<String> = []
+    /// Rows a cleanup has still to check against the saved checkpoint.
+    var pendingUnsaved: Set<String> = []
     /// A restored result lists only large files and saves no file count.
     @Published var fileCountUnknown = false
     /// Bumped whenever the shown result changes, so a late checkpoint load is dropped.
@@ -239,6 +241,7 @@ final class ScanModel: ObservableObject {
         checkpointBlocked = false
         checkpointRunId = 0
         restoredIDs = []
+        pendingUnsaved = []
         fileCountUnknown = false
         checkpointLoad += 1
     }
