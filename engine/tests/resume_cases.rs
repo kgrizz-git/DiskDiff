@@ -48,6 +48,21 @@ impl Hfs {
             .unwrap()
             .success());
         freeze_events(&mount);
+        // fseventsd reads `no_log` when a volume mounts, so mount it again. Any log
+        // from the first mount is then on disk before either scan.
+        assert!(Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&mount)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-mountpoint"])
+            .arg(&mount)
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success());
         Self { image, mount }
     }
 }
