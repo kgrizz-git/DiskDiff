@@ -16,6 +16,7 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Internal
 
+- Checkpoint/resume verified on the development machine (2027-01-01): app unit suite, all five GUI checkpoint tests, and a CLI kill-and-resume run whose store came back byte-identical to a fresh scan; the checkpoint surfaces also passed a D1 hand-review. Recorded follow-ups (D1 refinements, CLI graceful Ctrl-C) live in `plans/phase-1a-scan-foundation.md`.
 - Rust CodeQL now uses the native macOS runner and verifies the Rust target before extraction, so macOS-specific filesystem and FFI code is analyzed with native target definitions. Actions analysis remains on Linux; query suites and advisory alert policy are unchanged.
 
 - CodeQL deep SAST (resolves the Phase-1-start deferred decision): the Rust engine (build mode `none`, Linux runner) and this repo's Actions workflows are analyzed on PRs to main and weekly, advisory only. Swift analysis is deferred to Phase 1B because traced Swift builds need a pinned macOS/Xcode runner (broken on macOS 27/Xcode 27).

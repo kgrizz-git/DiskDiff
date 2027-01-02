@@ -16,6 +16,7 @@ The differentiator ships: second baseline + comparison selector, move detection,
 - **Attribution safety is release-blocking:** no VM/media suggestions ever (FR-039), in-flight files protected from Trash (FR-040), suggestion + explicit confirm every time (Q19/FR-044).
 - **Q4 floor outcome (OI-01/OI-02, decided at P0 exit).** Implement the recorded decision (10 MiB floor with month-bucketed rollups, per `DECISIONS.md` 2026-12-19); sub-floor rows stay aggregate-labeled and can't back exact per-file move/gross claims.
 - **Design direction (D1) surfaces owned here** (deferred from 1A per its design note): the historical `Since … ▾` pill mode and its never-moving behavior (FR-032), the 120 pt Δ / 108 pt rate / 88 pt responsibility mono columns, the glyph+sign+text treatment for every delta, and the `What changed` card/copy — all per `BRAINSTORM-2026-12-12T1330-design-options-kimi.md` (Graphite Instrument). Deviation needs a new dated DECISIONS.md entry.
+- **User request (2027-01-01):** a per-item size history view — show how a selected folder or file changed across the snapshots that already exist in the store, drawing on the same baseline/rollup data as the delta columns and `What changed` card. Candidate Phase-2 surface; not a spec obligation until designed, so a DECISIONS entry is only needed if it lands.
 - Treemap (Q5) must have full accessible list parity (FR-034/NFR-004).
 
 ## Exit (spec §7, abbreviated)
