@@ -16,6 +16,9 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Internal
 
+- Rust CodeQL now uses the native macOS runner and verifies the Rust target before extraction, so macOS-specific filesystem and FFI code is analyzed with native target definitions. Actions analysis remains on Linux; query suites and advisory alert policy are unchanged.
+
+- CodeQL deep SAST (resolves the Phase-1-start deferred decision): the Rust engine (build mode `none`, Linux runner) and this repo's Actions workflows are analyzed on PRs to main and weekly, advisory only. Swift analysis is deferred to Phase 1B because traced Swift builds need a pinned macOS/Xcode runner (broken on macOS 27/Xcode 27).
 - HFS+ resume test fixtures now verify the mount actually disappeared, retry transient eject failures, and require a real reattachment before comparing scans. The scan assertions and CI gates are unchanged.
 
 - Phase-0 spike reports (2026-12-19) in `dev-docs/spikes/`: P0.1 exFAT deep-directory **GO** (bulk metadata 2.05M entries/s vs 1,261/s for readdir+stat; O(n²) directory mutation confirmed), P0.2 Rust/C ABI + Swift linkage proven (full-volume walk 150k entries/s at 16 threads; <60 s gate not yet met), P0.3 SQLite (~488 B/row; one 5M snapshot ≈ 2.44 GB exceeds NFR-003; growth card 20 s naive vs 24 ms on a true second launch from seal-time rollups), P0.4 identity (APFS container UUID via IOKit; exFAT inodes not remount-stable → matching-disabled; clone-ID ≠ inode), P0.5 TCC/distribution (per-directory FDA confirmed; signing works; notarization blocked on credentials).
