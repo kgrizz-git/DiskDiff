@@ -16,6 +16,7 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Internal
 
+- Scale benchmark (2027-01-02) at the measured volume's scale (1.92M directories, 6.92M entries, 3.1M hardlink sightings): resumed scans are byte-identical to fresh scans both after a clean mid-walk interrupt and after deleting 20% of the directories between stop and resume. Full-scale costs: fresh scan 359 s wall / 3.26 GB peak RSS / 2.0 GB store; clean resume 427.5 s wall (≈190 s admission); deleted-dirs resume 1,025 s wall (≈925 s recheck — strongly super-linear). Numbers and the follow-ups they quantify are recorded in `plans/phase-1a-scan-foundation.md`.
 - Checkpoint/resume verified on the development machine (2027-01-01): app unit suite, all five GUI checkpoint tests, and a CLI kill-and-resume run whose store came back byte-identical to a fresh scan; the checkpoint surfaces also passed a D1 hand-review. Recorded follow-ups (D1 refinements, CLI graceful Ctrl-C) live in `plans/phase-1a-scan-foundation.md`.
 - Rust CodeQL now uses the native macOS runner and verifies the Rust target before extraction, so macOS-specific filesystem and FFI code is analyzed with native target definitions. Actions analysis remains on Linux; query suites and advisory alert policy are unchanged.
 
