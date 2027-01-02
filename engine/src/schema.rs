@@ -1,7 +1,7 @@
 //! SQL schema for the local store (SPEC §5.3), created and versioned by
 //! `db::Store`. One transaction per migration.
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub const SCHEMA_V1: &str = r#"
 create table containers(
@@ -120,4 +120,92 @@ pub const SCHEMA_V7: &str = r#"
 alter table entries add column folder_logical integer;
 alter table entries add column folder_ondisk integer;
 alter table entries add column folder_partial integer;
+"#;
+
+/// v8: checkpoint tables for an interrupted scan. Paths are raw bytes.
+/// `cp_withheld.dir_path` is the visible directory that owns the digest.
+/// The digest itself is not a path, and no checkpoint table stores a
+/// withheld directory path or a withheld directory's `dev` or `ino`.
+/// Hidden kind counts live on `cp_withheld_agg`, which is that directory's
+/// own delta (decision 6). The store secret is created once, outside
+/// `resume_json`.
+pub const SCHEMA_V8: &str = r#"
+alter table scan_issues add column raw_path blob;
+
+-- Seal writes folder totals and skips stored issues by raw path, once per
+-- folder. Without these both are quadratic.
+create index entries_dir_raw on entries(snapshot_id, raw_path) where kind='dir';
+create index scan_issues_raw on scan_issues(run_id, raw_path);
+
+create table checkpoint_meta(
+  run_id integer primary key,
+  version integer not null,
+  root_listed integer not null default 0
+);
+create table cp_dir(
+  run_id integer not null,
+  path blob not null,
+  dev integer,
+  ino integer,
+  state text not null,
+  primary key(run_id, path)
+);
+create table cp_identity(
+  run_id integer not null,
+  seq integer not null,
+  dev integer not null,
+  ino integer not null,
+  nlink integer not null,
+  clone_id integer not null,
+  logical integer not null,
+  ondisk integer not null,
+  scan_first_inode integer not null,
+  scan_first_clone integer not null,
+  writer_first_inode integer not null,
+  writer_first_clone integer not null,
+  raw_path blob,
+  ancestor_path blob,
+  withheld integer not null,
+  primary key(run_id, seq)
+);
+create table cp_withheld(
+  run_id integer not null,
+  dir_path blob not null,
+  digest text not null,
+  withheld_count integer not null,
+  primary key(run_id, dir_path)
+);
+create table cp_withheld_agg(
+  run_id integer not null,
+  path blob not null,
+  hidden_logical integer not null default 0,
+  du_ondisk integer not null default 0,
+  dedup_ondisk integer not null default 0,
+  hidden_files integer not null default 0,
+  hidden_dirs integer not null default 0,
+  hidden_symlinks integer not null default 0,
+  hidden_others integer not null default 0,
+  mount_boundaries integer not null default 0,
+  unreadable_count integer not null default 0,
+  slow_count integer not null default 0,
+  primary key(run_id, path)
+);
+create table cp_subfloor(
+  run_id integer not null,
+  path blob not null,
+  logical integer not null default 0,
+  ondisk integer not null default 0,
+  primary key(run_id, path)
+);
+create table cp_mount(
+  run_id integer not null,
+  path blob not null,
+  dev integer not null,
+  ino integer not null,
+  primary key(run_id, path)
+);
+create table cp_secret(
+  id integer primary key check(id = 1),
+  secret blob not null
+);
 "#;

@@ -248,7 +248,7 @@ fn retention_is_per_container_and_keeps_baselines() {
     store
         .conn
         .execute(
-            "insert into scan_issues values(?1,'/p','k','d',0)",
+            "insert into scan_issues(run_id, path, kind, detail, skipped) values(?1,'/p','k','d',0)",
             [doomed_run],
         )
         .unwrap();
@@ -457,7 +457,7 @@ fn recent_issues_only_returns_walker_issues() {
     store
         .conn
         .execute(
-            "insert into scan_issues values(?1,'/y','non_utf8_path','display',1)",
+            "insert into scan_issues(run_id, path, kind, detail, skipped) values(?1,'/y','non_utf8_path','display',1)",
             [run],
         )
         .unwrap();

@@ -287,3 +287,77 @@ fn walked_clones_count_once_per_folder() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+fn shared(ino: u64, nlink: u64, clone_id: u64) -> Entry {
+    Entry {
+        ino,
+        nlink,
+        clone_id,
+        ..entry("/r/f", Kind::File, 10)
+    }
+}
+
+#[test]
+fn a_restored_later_sighting_counts_when_the_first_is_gone() {
+    let mut seen = Seen::default();
+    // The second name of a hardlink, and the second file of a clone pair.
+    seen.replay(&shared(1, 2, 0), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    // Two later names of one removed file still count once.
+    seen.replay(&shared(3, 3, 0), None, false, true);
+    seen.replay(&shared(3, 3, 0), None, false, true);
+    assert_eq!(
+        seen.claim_orphans(),
+        Orphaned {
+            ondisk: 20,
+            deduped: 30,
+            links: 2,
+        }
+    );
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn a_first_sighting_the_walk_saw_again_is_not_counted_twice() {
+    let mut seen = Seen::default();
+    seen.replay(&shared(1, 2, 0), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    assert_eq!(seen.record(&shared(1, 2, 0), None), (true, true));
+    assert_eq!(seen.record(&shared(4, 1, 7), None), (true, true));
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn mixed_clone_id_orphan_counts_when_first_link_is_gone() {
+    let mut seen = Seen::default();
+    // The first inode sighting had no clone ID and was in a removed folder.
+    // The surviving name was first to report the clone but did not add bytes.
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    assert_eq!(
+        seen.claim_orphans(),
+        Orphaned {
+            ondisk: 10,
+            deduped: 10,
+            links: 1,
+        }
+    );
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn mixed_clone_id_with_counted_link_does_not_add_bytes() {
+    let mut seen = Seen::default();
+    seen.replay(&shared(1, 2, 0), None, true, true);
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    seen.replay(&shared(2, 1, 7), None, true, false);
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}
+
+#[test]
+fn mixed_clone_id_after_first_link_is_seen_again_has_no_orphan() {
+    let mut seen = Seen::default();
+    seen.replay(&shared(1, 2, 7), None, false, true);
+    assert_eq!(seen.record(&shared(1, 2, 0), None), (true, true));
+    assert_eq!(seen.claim_orphans(), Orphaned::default());
+}

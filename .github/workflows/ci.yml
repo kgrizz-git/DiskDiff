@@ -119,6 +119,14 @@ jobs:
           rm -rf "$RUNNER_TEMP/Test.xcresult"
           xcodebuild test -scheme "$SCHEME" -destination 'platform=macOS' \
             -resultBundlePath "$RUNNER_TEMP/Test.xcresult"
+      - name: xcodebuild GUI tests
+        if: steps.xcode.outputs.present == 'true'
+        timeout-minutes: 20
+        run: |
+          cd "${{ steps.xcode.outputs.path }}"
+          # A separate scheme: these tests drive the real app window.
+          xcodebuild test -scheme DiskDiffUI -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/UITest.xcresult"
       - name: Swift coverage floor (75%)
         if: steps.xcode.outputs.present == 'true'
         run: |

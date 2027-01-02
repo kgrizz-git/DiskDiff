@@ -10,7 +10,6 @@
 //! `size_*` values; their descendant totals (SPEC §3.1) live in the
 //! `folder_*` columns, never taken from directory `st_size`/`st_blocks`.
 
-use std::fmt;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -19,44 +18,9 @@ pub use crate::schema::SCHEMA_VERSION;
 use crate::util::current_process_identity;
 pub use crate::writer::{Finalization, SnapshotWriter};
 
-#[derive(Debug)]
-pub enum StoreError {
-    Sqlite(rusqlite::Error),
-    /// The database was written by a newer engine (NFR-007: fail, never
-    /// destroy the source).
-    FutureSchema {
-        found: i64,
-        supported: i64,
-    },
-    /// Only complete scans can become baselines (FR-015/FR-023).
-    IncompleteSnapshot(i64),
-    /// No snapshot with that id.
-    SnapshotNotFound(i64),
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StoreError::Sqlite(e) => write!(f, "sqlite: {e}"),
-            StoreError::FutureSchema { found, supported } => write!(
-                f,
-                "database schema version {found} is newer than this engine supports ({supported}); refusing to modify it"
-            ),
-            StoreError::IncompleteSnapshot(id) => {
-                write!(f, "snapshot {id} is not complete; it cannot become a baseline")
-            }
-            StoreError::SnapshotNotFound(id) => write!(f, "snapshot {id} does not exist"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-impl From<rusqlite::Error> for StoreError {
-    fn from(e: rusqlite::Error) -> Self {
-        StoreError::Sqlite(e)
-    }
-}
+#[path = "db_error.rs"]
+mod error;
+pub use error::StoreError;
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -184,6 +148,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Make the reads on this store see one commit until the value is dropped.
+    pub(crate) fn read_transaction(&self) -> StoreResult<rusqlite::Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
     pub fn open(path: &Path) -> StoreResult<Store> {
         let conn = Connection::open(path)?;
         Store::init(conn)
@@ -583,3 +552,27 @@ mod migrate;
 
 #[path = "db_trash.rs"]
 mod trash;
+
+#[path = "checkpoint.rs"]
+pub(crate) mod checkpoint;
+
+#[path = "resume_store.rs"]
+pub(crate) mod resume_store;
+
+#[path = "entry_read.rs"]
+mod entry_read;
+
+#[path = "checkpoint_lookup.rs"]
+mod checkpoint_lookup;
+pub use checkpoint_lookup::IncompleteCheckpoint;
+
+#[path = "checkpoint_seal.rs"]
+pub(crate) mod seal;
+pub use checkpoint::{
+    CheckpointCommit, CheckpointCounters, CheckpointDir, CheckpointIdentity, CheckpointIssue,
+    CheckpointManifest, CheckpointRollup, MountRow, SubfloorSum, WithheldCheck, WithheldDelta,
+};
+
+#[cfg(test)]
+#[path = "checkpoint_tests.rs"]
+mod checkpoint_tests;

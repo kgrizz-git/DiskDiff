@@ -89,6 +89,7 @@ extension ContentView {
 
     var provenance: some View {
         Text(provenanceText)
+            .accessibilityIdentifier("provenance")
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(Graphite.secondary(increasedContrast: contrast == .increased))
             .lineLimit(3)
@@ -155,8 +156,14 @@ extension ContentView {
             }
             Spacer()
             Button("Open Full Disk Access Settings…") { openFDASettings() }
-            Button("Recheck") { model.start(root: model.scanRoot) }
-                .disabled(model.running)
+            Button(model.canResume ? "Resume" : "Recheck") {
+                if model.canResume {
+                    model.resume()
+                } else {
+                    model.start(root: model.scanRoot)
+                }
+            }
+            .disabled(model.running || model.checkpointBlocked)
         }
         .padding(8)
         .background(
@@ -175,6 +182,21 @@ extension ContentView {
 
     var incompleteText: String { Self.incompleteText(for: model) }
 
+    /// Banner text for the states a checkpoint adds.
+    static func checkpointText(for status: String) -> String? {
+        switch status {
+        case "failed":
+            return "Scan failed: results are incomplete and cannot become a baseline."
+        case "incomplete", "interrupted":
+            return "Incomplete scan: results are partial and cannot become a baseline."
+        case "checkpoint blocked":
+            return "Checkpoint blocked: resume and a new scan of this folder stay unavailable"
+                + " until the checkpoint is discarded or its owner is proven dead."
+        default:
+            return nil
+        }
+    }
+
     static func incompleteText(for model: ScanModel) -> String {
         if model.status.hasPrefix("wait failed") {
             return "Scan failed: final statistics are unavailable; results are incomplete"
@@ -183,6 +205,7 @@ extension ContentView {
         if model.status.hasPrefix("cancelled") {
             return "Scan cancelled: results are partial and cannot become a baseline."
         }
+        if let text = checkpointText(for: model.status) { return text }
         if model.status.hasPrefix("store error") {
             let detail: String
             if model.unreadable > 0 && model.skippedDirs > 0 {

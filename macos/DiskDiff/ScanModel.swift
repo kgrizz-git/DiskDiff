@@ -19,7 +19,7 @@ final class ScanModel: ObservableObject {
     }
 
     @Published var sort = RowSort(.ondisk)
-    private var mergedCache: [EntryRow] = []
+    var mergedCache: [EntryRow] = []
     var mergedDirty = true
     @Published var entries: UInt64 = 0
     @Published var files: UInt64 = 0
@@ -36,6 +36,23 @@ final class ScanModel: ObservableObject {
     @Published var persisted: Int64 = 0
     @Published var snapshotId: UInt64 = 0
     @Published var runId: Int64 = 0
+    /// True when a finished checkpoint can be resumed.
+    @Published var canResume = false
+    /// True when a running checkpoint cannot be resumed or replaced yet.
+    @Published var checkpointBlocked = false
+    var checkpointRunId: Int64 = 0
+    var checkpointFloor: UInt64 = 10 << 20
+    var checkpointPrune = true
+    /// Confirmation hook for discarding a blocked checkpoint.
+    var confirmDiscard: ((String) -> Bool)?
+    /// Ids of restored rows that a running resume has not listed again.
+    var restoredIDs: Set<String> = []
+    /// Rows a cleanup has still to check against the saved checkpoint.
+    var pendingUnsaved: Set<String> = []
+    /// A restored result lists only large files and saves no file count.
+    @Published var fileCountUnknown = false
+    /// Bumped whenever the shown result changes, so a late checkpoint load is dropped.
+    var checkpointLoad = 0
     @Published var trashMessage: String?
     @Published var issueSamples: [String] = []
     @Published var slowSamples: [String] = []
@@ -62,9 +79,10 @@ final class ScanModel: ObservableObject {
     @Published var maxDepth = 0
 
     var handle: OpaquePointer?
-    private var callbackContext: CallbackContext?
+    /// Held for the life of the scan or resume so the C trampoline stays valid.
+    var callbackContext: CallbackContext?
     private var pending: [EntryRow] = []
-    private var lastComplete = false
+    var lastComplete = false
     var cancelRequested = false
     private var publishedOnce = false
     /// Bounded engine→main handoff: at most four batches wait on main.
@@ -88,8 +106,14 @@ final class ScanModel: ObservableObject {
 
     // MARK: - Scan
 
-    func start(root: String, onFinish: (() -> Void)? = nil) {
+    func start(root typed: String, onFinish: (() -> Void)? = nil) {
         guard !running, !isTrashing else { return }
+        let root = Self.withoutTrailingSlash(typed)
+        if checkpointBlocked, root == scanRoot {
+            status = "Scan blocked: the checkpoint owner is unknown or still running"
+            onFinish?()
+            return
+        }
         cancelRequested = false
         running = true
         status = "checking Time Machine destinations…"
@@ -102,7 +126,13 @@ final class ScanModel: ObservableObject {
                 guard let self else { return }
                 if let reason {
                     self.running = false
-                    self.resetState()
+                    // A refused new scan must not erase an incomplete result
+                    // that is still on screen.
+                    if self.canResume || self.checkpointBlocked {
+                        self.refreshCheckpointOffer()
+                    } else {
+                        self.resetState()
+                    }
                     self.status = "Not scanned: \(reason) (FR-052)"
                     onFinish?()
                     return
@@ -112,12 +142,17 @@ final class ScanModel: ObservableObject {
         }
     }
 
-    private func beginScan(root: String, onFinish: (() -> Void)?) {
+    func beginScan(root: String, onFinish: (() -> Void)?) {
         if cancelRequested {
             cancelRequested = false
             // Do not present a previous scan's completed results as this
-            // cancelled request's partial results.
-            resetState()
+            // cancelled request's partial results. An incomplete checkpoint
+            // already on screen stays, and Resume is offered again.
+            if canResume || checkpointBlocked {
+                refreshCheckpointOffer()
+            } else {
+                resetState()
+            }
             running = false
             status = "cancelled"
             onFinish?()
@@ -135,10 +170,19 @@ final class ScanModel: ObservableObject {
         let result = beginScan(root: root, user: user, handle: &scanHandle)
         guard result == 0, let scanHandle else {
             running = false
-            status = "start failed rc=\(result)"
+            let message = Self.startFailure(result)
+            status = message
+            // The engine refused before a run existed, so a finished
+            // checkpoint for this root is still stored.
+            showCheckpoint(for: root, keeping: message)
             onFinish?()
             return
         }
+        watchScan(scanHandle, root: root, onFinish: onFinish)
+    }
+
+    /// Wait for a started scan or resume, then publish its result.
+    func watchScan(_ scanHandle: OpaquePointer, root: String, onFinish: (() -> Void)?) {
         handle = scanHandle
         isScanning = true
         hasScanned = true
@@ -154,15 +198,18 @@ final class ScanModel: ObservableObject {
                 self.handle = nil
                 self.running = false
                 self.isScanning = false
+                let unseen = self.restoredIDs
+                self.restoredIDs = []
                 self.flushPending()
                 if let folders { self.applyFolderTotals(folders.rows, visible: folders.visible) }
                 self.finishScan(stats: stats, waitResult: waitResult)
-                onFinish?()
+                self.refreshCheckpointOffer()
+                self.dropUnsavedRows(unseen, completion: onFinish)
             }
         }
     }
 
-    private func resetState() {
+    func resetState() {
         rows = []
         recentRows = []
         pending = []
@@ -190,10 +237,72 @@ final class ScanModel: ObservableObject {
         queryRuntime.reset()
         hasScanned = false
         scannedAt = nil
+        canResume = false
+        checkpointBlocked = false
+        checkpointRunId = 0
+        restoredIDs = []
+        pendingUnsaved = []
+        fileCountUnknown = false
+        checkpointLoad += 1
     }
 
-    private func finishScan(stats: DiskStats, waitResult: Int32) {
+    private func flushPending() {
+        guard !pending.isEmpty else { return }
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+
+        rows.append(contentsOf: batch)
+        recentRows.append(contentsOf: batch)
+        let loaded = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let loadedFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
+        if rows.count > Self.rowCap {
+            rows.sort { Self.sortValue($0) > Self.sortValue($1) }
+            rows.removeLast(rows.count - Self.rowCap)
+        }
+        if recentRows.count > Self.rowCap {
+            recentRows.sort { $0.createdStamp > $1.createdStamp }
+            recentRows.removeLast(recentRows.count - Self.rowCap)
+        }
+        // A row dropped from one list is still loaded when the other list kept it.
+        let kept = Set(rows.map(\.id)).union(recentRows.map(\.id))
+        let keptFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
+        if !loaded.isSubset(of: kept) { queryRuntime.rowsTrimmed = true }
+        if !loadedFiles.isSubset(of: keptFiles) { queryRuntime.filesTrimmed = true }
+    }
+
+    /// Called on an engine worker thread with a batch of entries.
+    func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {
+        guard let entries else { return }
+        var batch: [EntryRow] = []
+        batch.reserveCapacity(count)
+        for index in 0 ..< count {
+            if let row = EntryRow(entries[index], root: root) { batch.append(row) }
+        }
+        // Bound queued batches: the engine worker waits for main to drain
+        // when four batches are already in flight (backpressure, not unbounded
+        // main-queue growth).
+        deliverySlots.wait()
+        let slots = deliverySlots
+        DispatchQueue.main.async { [weak self] in
+            defer { slots.signal() }
+            guard let self else { return }
+            let replaced = self.dropReplacedRows(batch)
+            self.pending.append(contentsOf: batch)
+            self.entries += UInt64(count - replaced)
+            // Publish the first entries immediately: a slow directory must
+            // not leave the table empty and unselectable (FR-006).
+            if self.pending.count >= 4096 || !self.publishedOnce {
+                self.publishedOnce = true
+                self.flushPending()
+            }
+        }
+    }
+}
+
+extension ScanModel {
+    func finishScan(stats: DiskStats, waitResult: Int32) {
         if waitResult == 0 {
+            fileCountUnknown = false
             entries = stats.entries
             files = stats.files
             dirs = stats.dirs
@@ -226,30 +335,6 @@ final class ScanModel: ObservableObject {
         loadIssues()
     }
 
-    private func flushPending() {
-        guard !pending.isEmpty else { return }
-        let batch = pending
-        pending.removeAll(keepingCapacity: true)
-
-        rows.append(contentsOf: batch)
-        recentRows.append(contentsOf: batch)
-        let loaded = Set(rows.map(\.id)).union(recentRows.map(\.id))
-        let loadedFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
-        if rows.count > Self.rowCap {
-            rows.sort { Self.sortValue($0) > Self.sortValue($1) }
-            rows.removeLast(rows.count - Self.rowCap)
-        }
-        if recentRows.count > Self.rowCap {
-            recentRows.sort { $0.createdStamp > $1.createdStamp }
-            recentRows.removeLast(recentRows.count - Self.rowCap)
-        }
-        // A row dropped from one list is still loaded when the other list kept it.
-        let kept = Set(rows.map(\.id)).union(recentRows.map(\.id))
-        let keptFiles = Set((rows + recentRows).filter { !$0.isDir }.map(\.id))
-        if !loaded.isSubset(of: kept) { queryRuntime.rowsTrimmed = true }
-        if !loadedFiles.isSubset(of: keptFiles) { queryRuntime.filesTrimmed = true }
-    }
-
     /// Union of the size-capped and recency-capped collections, deduplicated
     /// by the lossless id. Rebuilt lazily so a flush does not sort twice.
     var mergedRows: [EntryRow] {
@@ -264,32 +349,5 @@ final class ScanModel: ObservableObject {
             mergedDirty = false
         }
         return mergedCache
-    }
-
-    /// Called on an engine worker thread with a batch of entries.
-    func receive(_ entries: UnsafePointer<DiskEntry>?, _ count: Int, root: String) {
-        guard let entries else { return }
-        var batch: [EntryRow] = []
-        batch.reserveCapacity(count)
-        for index in 0 ..< count {
-            if let row = EntryRow(entries[index], root: root) { batch.append(row) }
-        }
-        // Bound queued batches: the engine worker waits for main to drain
-        // when four batches are already in flight (backpressure, not unbounded
-        // main-queue growth).
-        deliverySlots.wait()
-        let slots = deliverySlots
-        DispatchQueue.main.async { [weak self] in
-            defer { slots.signal() }
-            guard let self else { return }
-            self.pending.append(contentsOf: batch)
-            self.entries += UInt64(count)
-            // Publish the first entries immediately: a slow directory must
-            // not leave the table empty and unselectable (FR-006).
-            if self.pending.count >= 4096 || !self.publishedOnce {
-                self.publishedOnce = true
-                self.flushPending()
-            }
-        }
     }
 }

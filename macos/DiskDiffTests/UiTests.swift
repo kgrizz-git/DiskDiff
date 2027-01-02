@@ -3,6 +3,23 @@ import SwiftUI
 import XCTest
 
 final class ViewTests: XCTestCase {
+    private var storeDir: URL?
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiskDiffViewStore-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        storeDir = dir
+        ScanModel.storeOverride = dir.appendingPathComponent("index.db")
+    }
+
+    override func tearDown() {
+        ScanModel.storeOverride = nil
+        if let storeDir { try? FileManager.default.removeItem(at: storeDir) }
+        super.tearDown()
+    }
+
     func testContentViewBuildsAndLaysOut() {
         let host = NSHostingView(rootView: ContentView())
         host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)
@@ -61,6 +78,17 @@ final class ViewTests: XCTestCase {
         clean.hasScanned = true
         clean.status = "store error: results were not saved"
         XCTAssertTrue(ContentView.incompleteText(for: clean).contains("cannot become a baseline"))
+    }
+
+    func testIncompleteBannerStaysWhenAnActionIsRefused() {
+        let model = ScanModel()
+        model.hasScanned = true
+        model.status = "resume refused rc=-5"
+        XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
+        model.lastComplete = true
+        XCTAssertFalse(ContentView.showsIncompleteBanner(for: model))
+        model.unreadable = 1
+        XCTAssertTrue(ContentView.showsIncompleteBanner(for: model))
     }
 
     func testContentViewWithRowsAndPartialState() {

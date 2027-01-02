@@ -8,6 +8,15 @@ extension ScanModel {
     /// FR-046: the one per-machine database.
     static var storeURL: URL {
         if let storeOverride { return storeOverride }
+        #if DEBUG
+            // Unit tests run inside the app, which restores a checkpoint at
+            // launch. Keep that away from the user's database.
+            let process = ProcessInfo.processInfo
+            if process.environment["XCTestConfigurationFilePath"] != nil {
+                return FileManager.default.temporaryDirectory
+                    .appendingPathComponent("DiskDiff-tests-\(process.processIdentifier).db")
+            }
+        #endif
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DiskDiff", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

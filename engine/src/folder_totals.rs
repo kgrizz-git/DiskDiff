@@ -9,7 +9,7 @@
 //! once per folder, for both logical and on-disk totals.
 
 use std::collections::hash_map::Entry as Slot;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use crate::entry::{Entry, Kind};
@@ -20,19 +20,121 @@ pub(crate) struct Seen {
     hardlinks: HashMap<(u64, u64), u32>,
     /// Clone IDs are only unique within a volume.
     clones: HashMap<(u64, u64), u32>,
+    /// Inode keys whose scan-order first count has been recorded.
+    counted_links: HashSet<(u64, u64)>,
+    /// Clone keys whose scan-order first count has been recorded.
+    counted_clones: HashSet<(u64, u64)>,
     /// (logical, on-disk) per group. Members of a clone group report equal
     /// sizes; the maximum keeps the result independent of walk order.
     sizes: Vec<(u64, u64)>,
+    /// Whether a sighting actually contributed physical bytes, not merely
+    /// whether its inode or clone ID was encountered.
+    physical_counted: Vec<bool>,
     /// Groups found to be the same content: replaced group -> its replacement.
     merged: HashMap<u32, u32>,
     /// (group, containing folder)
     members: Vec<(u32, u32)>,
+    /// Restored sightings that were not the first count of one of their keys.
+    orphans: Vec<Orphan>,
+}
+
+struct Orphan {
+    link: Option<(u64, u64)>,
+    group: u32,
+    ondisk: u64,
+}
+
+/// Bytes of shared files whose first-counted sighting no longer exists.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Orphaned {
+    /// Missing from the hardlink-deduped total.
+    pub ondisk: u64,
+    /// Missing from the hardlink- and clone-deduped total.
+    pub deduped: u64,
+    /// Sightings restored as duplicate links that are now the only count.
+    pub links: u64,
 }
 
 impl Seen {
     /// Record a shared file. Returns whether its inode and its clone group
     /// are new. `folder` is None for entries whose details stay private.
     pub(crate) fn record(&mut self, e: &Entry, folder: Option<u32>) -> (bool, bool) {
+        let (inode, clone, group) = self.observe(e, folder, true, true);
+        if inode && clone {
+            self.claim_physical_group(group);
+        }
+        (inode, clone)
+    }
+
+    /// Replay one stored sighting. The group is restored for every row, but a
+    /// key is marked counted only when that row was the scan-order first count.
+    pub(crate) fn replay(
+        &mut self,
+        e: &Entry,
+        folder: Option<u32>,
+        first_inode: bool,
+        first_clone: bool,
+    ) {
+        let link = (e.nlink > 1).then_some((e.dev, e.ino));
+        let group = self.replay_sighting(e, folder, first_inode, first_clone);
+        if (link.is_some() && !first_inode) || (e.clone_id != 0 && !first_clone) {
+            self.orphans.push(Orphan {
+                link,
+                group,
+                ondisk: e.size_ondisk,
+            });
+        }
+    }
+
+    /// Replay the original accounting flags, returning the content group.
+    /// Also used by the rollup writer, which keeps its own orphan paths.
+    pub(crate) fn replay_sighting(
+        &mut self,
+        e: &Entry,
+        folder: Option<u32>,
+        first_inode: bool,
+        first_clone: bool,
+    ) -> u32 {
+        let (_, _, group) = self.observe(e, folder, first_inode, first_clone);
+        if first_inode && first_clone {
+            self.claim_physical_group(group);
+        }
+        group
+    }
+
+    /// True only if no member of the linked/clone group contributed bytes.
+    pub(crate) fn claim_physical_group(&mut self, group: u32) -> bool {
+        let group = self.resolve(group) as usize;
+        !std::mem::replace(&mut self.physical_counted[group], true)
+    }
+
+    /// Count each restored file whose first sighting was in a directory that
+    /// was re-listed or removed, and that the resumed walk did not see again.
+    /// Call once, after the walk.
+    pub(crate) fn claim_orphans(&mut self) -> Orphaned {
+        let mut found = Orphaned::default();
+        for orphan in std::mem::take(&mut self.orphans) {
+            let new_link = orphan
+                .link
+                .is_some_and(|key| self.counted_links.insert(key));
+            if new_link {
+                found.ondisk += orphan.ondisk;
+                found.links += 1;
+            }
+            if self.claim_physical_group(orphan.group) {
+                found.deduped += orphan.ondisk;
+            }
+        }
+        found
+    }
+
+    fn observe(
+        &mut self,
+        e: &Entry,
+        folder: Option<u32>,
+        first_inode: bool,
+        first_clone: bool,
+    ) -> (bool, bool, u32) {
         let clone_key = (e.clone_id != 0).then_some((e.dev, e.clone_id));
         let link_key = (e.nlink > 1).then_some((e.dev, e.ino));
         let by_clone = clone_key.and_then(|k| self.clones.get(&k)).copied();
@@ -42,10 +144,17 @@ impl Seen {
         }
         let group = by_clone.or(by_link).unwrap_or_else(|| {
             self.sizes.push((0, 0));
+            self.physical_counted.push(false);
             (self.sizes.len() - 1) as u32
         });
-        let new_clone = clone_key.is_none_or(|k| insert_new(&mut self.clones, k, group));
-        let new_link = link_key.is_none_or(|k| insert_new(&mut self.hardlinks, k, group));
+        if let Some(key) = clone_key {
+            insert_new(&mut self.clones, key, group);
+        }
+        if let Some(key) = link_key {
+            insert_new(&mut self.hardlinks, key, group);
+        }
+        let new_clone = clone_key.is_none_or(|key| first_clone && self.counted_clones.insert(key));
+        let new_link = link_key.is_none_or(|key| first_inode && self.counted_links.insert(key));
         if let Some(folder) = folder {
             let size = &mut self.sizes[group as usize];
             size.0 = size.0.max(e.size_logical);
@@ -54,7 +163,7 @@ impl Seen {
                 self.members.push((group, folder));
             }
         }
-        (new_link, new_clone)
+        (new_link, new_clone, group)
     }
 
     /// One inode can sit in two groups: a directory read without clone IDs
@@ -65,6 +174,7 @@ impl Seen {
             let size = self.sizes[gone as usize];
             let kept = &mut self.sizes[keep as usize];
             *kept = (kept.0.max(size.0), kept.1.max(size.1));
+            self.physical_counted[keep as usize] |= self.physical_counted[gone as usize];
             self.merged.insert(gone, keep);
         }
     }
@@ -148,14 +258,19 @@ impl FolderTotal {
 pub struct FolderTree {
     root: Vec<u8>,
     nodes: Vec<Node>,
+    /// Raw path to node id, so a resumed listing reuses a restored node.
+    index: HashMap<Vec<u8>, u32>,
 }
 
 impl FolderTree {
     pub(crate) const ROOT: u32 = 0;
 
     pub(crate) fn new(root: Vec<u8>) -> FolderTree {
+        let mut index = HashMap::new();
+        index.insert(root.clone(), Self::ROOT);
         FolderTree {
             root,
+            index,
             nodes: vec![Node {
                 name: Box::default(),
                 parent: 0,
@@ -198,7 +313,57 @@ impl FolderTree {
             logical: 0,
             ondisk: 0,
         });
-        (self.nodes.len() - 1) as u32
+        let id = (self.nodes.len() - 1) as u32;
+        self.index.insert(e.path.clone(), id);
+        id
+    }
+
+    /// Raw path of one folder node.
+    pub(crate) fn path_of(&self, id: u32) -> Vec<u8> {
+        self.path(id)
+    }
+
+    /// Reuse a restored folder when the resumed listing rediscovers it.
+    pub(crate) fn add_or_reuse(
+        &mut self,
+        parent: u32,
+        e: &Entry,
+        hidden: bool,
+        mount_point: bool,
+    ) -> u32 {
+        if let Some(id) = self.index.get(&e.path).copied() {
+            // A restored node may predate its own listing. Take the values
+            // the walk just read.
+            let node = &mut self.nodes[id as usize];
+            node.dev = e.dev;
+            node.ino = e.ino;
+            node.dataless = e.dataless;
+            node.nlink = e.nlink;
+            node.birth_ns = e.birth_ns;
+            node.mtime_ns = e.mtime_ns;
+            node.ctime_ns = e.ctime_ns;
+            return id;
+        }
+        self.add(parent, e, hidden, mount_point)
+    }
+
+    /// Look up a restored folder by raw path.
+    pub(crate) fn id_of(&self, path: &[u8]) -> Option<u32> {
+        self.index.get(path).copied()
+    }
+
+    /// Record own bytes on a restored node. Finish folds children later.
+    pub(crate) fn set_own(&mut self, id: u32, logical: u64, ondisk: u64, shared: bool) {
+        let n = &mut self.nodes[id as usize];
+        n.logical = logical;
+        n.ondisk = ondisk;
+        n.shared = shared;
+        n.partial = false;
+    }
+
+    /// Mark a restored node partial without changing its own bytes.
+    pub(crate) fn mark_partial(&mut self, id: u32) {
+        self.nodes[id as usize].partial = true;
     }
 
     /// Fold own bytes into ancestors, then add each shared group once to every

@@ -394,17 +394,21 @@ fn c_abi_cancelled_scan_discards_snapshot() {
     assert_eq!(stats.snapshot_id, 0);
 
     let con = rusqlite::Connection::open(&db).unwrap();
-    for table in ["snapshots", "entries", "small_file_rollups"] {
-        let n: i64 = con
-            .query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 0, "{table} should be empty after a discarded scan");
-    }
+    // A checkpointed cancel keeps the incomplete snapshot.
+    let (snapshots, complete): (i64, i64) = con
+        .query_row(
+            "select count(*), coalesce(max(complete), 0) from snapshots",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(snapshots, 1, "cancelled checkpoint keeps its snapshot");
+    assert_eq!(complete, 0);
     // The run row survives (with its issues) so remediation stays possible.
     let status: String = con
         .query_row("select status from scan_runs", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(status, "partial");
+    assert_eq!(status, "cancelled");
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&db_dir).unwrap();
 }
@@ -519,10 +523,19 @@ fn c_abi_unreadable_scan_discards_snapshot() {
     assert_eq!(stats.persisted, 0, "partial scans are not sealed");
     assert!(stats.run_id > 0);
     let con = rusqlite::Connection::open(&db).unwrap();
-    let snapshots: i64 = con
-        .query_row("select count(*) from snapshots", [], |r| r.get(0))
+    let (snapshots, complete): (i64, i64) = con
+        .query_row(
+            "select count(*), coalesce(max(complete), 0) from snapshots",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    assert_eq!(snapshots, 0);
+    assert_eq!(snapshots, 1, "unreadable checkpoint keeps its snapshot");
+    assert_eq!(complete, 0);
+    let status: String = con
+        .query_row("select status from scan_runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "partial");
     let issues: i64 = con
         .query_row("select count(*) from scan_issues", [], |r| r.get(0))
         .unwrap();
