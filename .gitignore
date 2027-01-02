@@ -13,6 +13,7 @@ node_modules/
 
 # rust engine
 target/
+*.profraw
 
 # swift / xcode
 build/
