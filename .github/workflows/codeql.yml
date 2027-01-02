@@ -1,0 +1,47 @@
+# Deep SAST for the Rust engine and this repo's Actions workflows.
+# Swift is deferred to Phase 1B: traced Swift builds need a pinned macOS/Xcode
+# runner (CodeQL traced extraction is broken on macOS 27/Xcode 27), and the
+# engine is where the unsafe/path/crypto code lives. Revisit with 1B's
+# Trash/restore scope (DECISIONS.md, 2027-01-01). Alerts are advisory; any
+# promotion to a blocking gate is a future dated decision.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 3"   # Wednesdays at 04:00 UTC
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+jobs:
+  analyze:
+    name: CodeQL analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: rust
+            build-mode: none   # database built from source; no cargo build
+          - language: actions
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended,security-and-quality
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"

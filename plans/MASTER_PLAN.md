@@ -1,8 +1,8 @@
 # DiskDiff — Master Plan
 
-Last reviewed: 2026-12-24
+Last reviewed: 2027-01-01
 
-**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 signed off 2026-12-18; Phase 1A in progress, first implementation merged 2026-12-24 in PR #10)
+**Status:** active (repo seeded 2026-12-07; spec rev. 2026-12-08 signed off 2026-12-18; Phase 1A in progress, first implementation merged 2026-12-24 in PR #10; checkpoint/resume merged 2027-01-02 in PR #13)
 **Sources:** `dev-docs/DECISIONS.md` (binding) → `dev-docs/SPEC-2026-12-05T2017-kimi-draft.md` (rev. 2026-12-08, signed off 2026-12-18) → `dev-docs/brainstorms/`.
 
 ## Where we are
@@ -49,6 +49,6 @@ All nine items from the review landed in the follow-up commit; kept here as the 
 
 ## Deferred decisions (recorded per the deferred-items rule)
 
-- **CodeQL (deep SAST):** not adopted at Step 0 — there is no code to analyze yet, and the repo-setup adoption list carried the security lane (gitleaks + TruffleHog + Semgrep + osv-scanner) without it. Decide at **Phase-1 start**: enable for the languages that exist then (Swift is supported; verify Rust support at that time), following the template's `ci/examples/codeql.yml` pattern (PR + weekly schedule, SARIF upload, advisory until promoted). Recorded here 2026-12-12 so it cannot be silently forgotten.
+- **CodeQL (deep SAST):** recorded 2026-12-12 with a "decide at Phase-1 start" trigger — **resolved 2027-01-01**: enabled for the Rust engine (build mode `none`) and this repo's Actions workflows via `.github/workflows/codeql.yml` (PRs + weekly, advisory alerts); Swift analysis deferred to Phase 1B with the runner-pinning rationale recorded in DECISIONS.md (2027-01-01).
 - **User-selectable Q4/storage values (follow-up, requested 2026-12-18 at spec sign-off 5/5):** the size floor (now 10 MiB), the ≤2 GiB/container history budget, and the retention cadence are fixed constants in v1. Tracked follow-up: let the user select these values (a settings surface over the same validated ranges), with defaults = the approved values and the 80%-warning/no-silent-pruning discipline unchanged. Owner: Phase-3 planning (accountable); revisit trigger: when the Phase-3 plan is written, after the P0-exit measurements — do not build the picker speculatively before then. If Phase-3 is descoped, ownership transfers explicitly to a post-v1 settings pass at Phase-2 exit.
 - **User-selectable rollup granularity and retention (follow-up, requested 2026-12-19 with the Q4 P0-exit decision):** rollup history defaults to month buckets and the newest 2 full snapshots plus a rollup-only tail capped at 3. Tracked follow-up: let the user choose **daily, monthly, or no historical rollups** (turning history off keeps the exact current-scan folder totals), **how many full snapshots to retain**, **the tail's decimation cadence and cap**, and the overall budget, with the picker explaining the storage effect of each (measured at 5M discovered entries: month 247 MB, week 579 MB, day 929 MB per full snapshot with the 10 MiB floor; each rollup-only tail snapshot ≈230 MB including folder totals). Owner: Phase-3 planning, alongside the Q4/storage-values settings surface; do not build it speculatively before then. Recorded here so it cannot be silently forgotten.
