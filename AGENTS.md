@@ -67,7 +67,7 @@ Single files adopted from `~/MyCode/project-seed-template`, each with its reason
 | `hooks/scripts/check_doc_freshness.py` | Staleness gates for the doc tree (paths extended to `dev-docs/` + `plans/` for this repo; date-prefixed SPEC documents/brainstorms exempt — they carry their own dating/status) |
 | `hooks/scripts/check_todo_limits.py` | Caps living backlog files before they become zombie checklists |
 | `.github/workflows/ci.yml` + `.github/workflows/security.yml` | Two-lane CI per the template lane table + the security slow lane (TruffleHog history, Semgrep, osv-scanner) |
-| `.github/workflows/codeql.yml` | CodeQL deep SAST for the Rust engine (build mode `none`) and Actions workflows; Swift lane deferred to 1B (Phase-1-start deferred decision, resolved 2027-01-01 — see DECISIONS.md) |
+| `.github/workflows/codeql.yml` | CodeQL deep SAST for the Rust engine (build mode `none`, macOS runner) and Actions workflows (Linux runner); Swift lane deferred to 1B (Phase-1-start deferred decision, resolved 2027-01-01 — see DECISIONS.md) |
 | `.github/dependabot.yml` | Automated Actions updates |
 | `.github/pull_request_template.md` | Required from the first non-seed PR (branch protection makes every change a PR) |
 | changelog convention (public + `### Internal` split) | Started at Step 0 so harness work is recorded from the first commit |

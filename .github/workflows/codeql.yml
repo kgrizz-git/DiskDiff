@@ -1,4 +1,6 @@
 # Deep SAST for the Rust engine and this repo's Actions workflows.
+# Analyze Rust on its actual macOS target so cfg-gated filesystem/FFI code
+# has the native target and libc definitions; Actions stays on Linux.
 # Swift is deferred to Phase 1B: traced Swift builds need a pinned macOS/Xcode
 # runner (CodeQL traced extraction is broken on macOS 27/Xcode 27), and the
 # engine is where the unsafe/path/crypto code lives. Revisit with 1B's
@@ -23,18 +25,28 @@ permissions:
 jobs:
   analyze:
     name: CodeQL analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - language: rust
-            build-mode: none   # database built from source; no cargo build
+            runner: macos-latest
+            build-mode: none   # source extraction, no traced cargo build
           - language: actions
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # no later step needs Git auth
+
+      - name: Verify native Rust analysis target
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          rustc -vV
+          cargo --version
+          rustc --print cfg | grep -Fx 'target_os="macos"'
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7 (same pin as security.yml)

@@ -16,6 +16,8 @@ All notable changes to DiskDiff are documented in this file (Keep a Changelog fo
 
 ### Internal
 
+- Rust CodeQL now uses the native macOS runner and verifies the Rust target before extraction, so macOS-specific filesystem and FFI code is analyzed with native target definitions. Actions analysis remains on Linux; query suites and advisory alert policy are unchanged.
+
 - CodeQL deep SAST (resolves the Phase-1-start deferred decision): the Rust engine (build mode `none`, Linux runner) and this repo's Actions workflows are analyzed on PRs to main and weekly, advisory only. Swift analysis is deferred to Phase 1B because traced Swift builds need a pinned macOS/Xcode runner (broken on macOS 27/Xcode 27).
 - HFS+ resume test fixtures now verify the mount actually disappeared, retry transient eject failures, and require a real reattachment before comparing scans. The scan assertions and CI gates are unchanged.
 
